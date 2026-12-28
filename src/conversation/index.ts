@@ -1,11 +1,10 @@
-export { InMemoryConversationStore } from "./memory-store.ts";
+export { windowMessages } from "../history/window.ts";
 export type {
   Conversation,
+  ConversationEventStore,
   ConversationListResult,
   ConversationPatch,
-  ConversationStore,
   ConversationSummary,
   ListOptions,
   StoredMessage,
 } from "./types.ts";
-export { windowMessages } from "./window.ts";

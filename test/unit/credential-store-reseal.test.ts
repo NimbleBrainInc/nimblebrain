@@ -21,14 +21,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { EngineEvent } from "../../src/engine/types.ts";
+import type { RunEvent } from "../../src/run/types.ts";
 import {
   type CredentialSealer,
   createCredentialSealer,
   parseSealedValue,
 } from "../../src/tools/credential-seal.ts";
 import { type CredentialScope, FileCredentialStore } from "../../src/tools/credential-store.ts";
-import { payloadsOf } from "../helpers/engine-events.ts";
+import { payloadsOf } from "../helpers/run-events.ts";
 import { seedWorkspaceRoot } from "../helpers/test-workspace.ts";
 
 const KEY_A = Buffer.alloc(32, 0x11);
@@ -44,7 +44,7 @@ function fresh(sealer?: CredentialSealer) {
   seedWorkspaceRoot(dir, "ws_0076759dbbe19fcc");
   // The audit stream only: the sweep also announces its outcome, and these tests
   // assert on what an operator reads back from the log.
-  const events: EngineEvent[] = [];
+  const events: RunEvent[] = [];
   const store = new FileCredentialStore(dir, {
     eventSink: { emit: (e) => e.type.startsWith("audit.") && events.push(e) },
     ...(sealer ? { sealer } : {}),
@@ -99,6 +99,25 @@ describe("the sweep converts what is already there", () => {
         expect(readRaw(dir, segments, "acme.key").startsWith("NBS1.")).toBe(true);
         expect((await store.get(scope, "acme.key", READ))?.reveal()).toBe("s3cret");
       }
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("a deleted workspace's secret is re-sealed too, so a restore can open it", async () => {
+    // A put into a deleted workspace is refused; the sweep rewrites a value
+    // already there, which adds nothing to it.
+    const { store, dir, cleanup } = fresh(createCredentialSealer([KEY_A]));
+    try {
+      writeFileSync(
+        join(dir, "workspaces", "ws_0076759dbbe19fcc", "deleted.json"),
+        JSON.stringify({ deletedAt: "2026-01-01T00:00:00.000Z", deletedBy: null }),
+      );
+      seed(dir, SCOPE_DIRS[1][1], "acme.key", "s3cret");
+      await expect(store.put(WS, "other.key", "v")).rejects.toThrow("does not exist");
+      await store.reconcile?.();
+      expect(readRaw(dir, SCOPE_DIRS[1][1], "acme.key").startsWith("NBS1.")).toBe(true);
+      expect((await store.get(WS, "acme.key", READ))?.reveal()).toBe("s3cret");
     } finally {
       cleanup();
     }

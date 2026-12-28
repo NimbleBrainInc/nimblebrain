@@ -1,39 +1,36 @@
-import { afterAll, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, describe, expect, it } from "bun:test";
 import type { Counter } from "prom-client";
-import { MAX_TRACKED_RUNS, MetricsEventSink } from "../../src/adapters/metrics-events.ts";
+import { MetricsEventSink } from "../../src/adapters/metrics-events.ts";
 import {
   connectorCrashedTotal,
   connectorUnhealthy,
   llmCallsTotal,
   llmErrorsTotal,
-  llmInputTokensEstimatedTotal,
   llmRequestDurationSeconds,
   llmTokensTotal,
-  llmTtftSeconds,
   recordConnectorCrash,
   recordLlmUsage,
   registerConnectorHealthGauge,
   toolCallsTotal,
-  toolPromotionsTotal,
 } from "../../src/api/metrics.ts";
-import { log } from "../../src/observability/log.ts";
+import { CUT_OFF_FINISH_RAW } from "../../src/run/types.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import type { ConnectorHealth } from "../../src/tools/health-monitor.ts";
 import {
-  engineEvent,
   llmDonePayload,
+  runEvent,
   runStartPayload,
   toolDonePayload,
-} from "../helpers/engine-events.ts";
+} from "../helpers/run-events.ts";
 
 /** A run's end, with neutral counters. */
 function runDone(runId: string) {
-  return engineEvent("run.done", { runId, stopReason: "complete", iterations: 1, totalMs: 0 });
+  return runEvent("run.done", { runId, stopReason: "complete", iterations: 1, totalMs: 0 });
 }
 
 /** A run's failure. */
 function runError(runId: string) {
-  return engineEvent("run.error", { runId, error: "boom", type: "Error" });
+  return runEvent("run.error", { runId, error: "boom", type: "Error" });
 }
 
 // Read one label-series value off a counter. Tests use deltas (read → act →
@@ -113,14 +110,14 @@ describe("recordLlmUsage", () => {
 });
 
 describe("MetricsEventSink", () => {
-  it("records main-loop tokens, tool outcomes, and promotions", async () => {
+  it("records main-loop tokens and tool outcomes", async () => {
     const sink = new MetricsEventSink();
     const fresh = { direction: "input", kind: "fresh", source: "main", model: "tm-sink" };
 
     const before = {
       fresh: await read(llmTokensTotal, fresh),
-      okTrue: await read(toolCallsTotal, { ok: "true" }),
-      okFalse: await read(toolCallsTotal, { ok: "false" }),
+      okTrue: await read(toolCallsTotal, { ok: "true", door: "run" }),
+      okFalse: await read(toolCallsTotal, { ok: "false", door: "run" }),
     };
 
     sink.emit({
@@ -130,78 +127,44 @@ describe("MetricsEventSink", () => {
         usage: { inputTokens: 200, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
       }),
     });
-    sink.emit(engineEvent("tool.done", toolDonePayload({ runId: "r-sink", name: "a", ok: true })));
-    sink.emit(engineEvent("tool.done", toolDonePayload({ runId: "r-sink", name: "b", ok: false })));
+    sink.emit(runEvent("tool.done", toolDonePayload({ runId: "r-sink", name: "a", ok: true })));
+    sink.emit(runEvent("tool.done", toolDonePayload({ runId: "r-sink", name: "b", ok: false })));
 
     expect((await read(llmTokensTotal, fresh)) - before.fresh).toBe(200);
-    expect((await read(toolCallsTotal, { ok: "true" })) - before.okTrue).toBe(1);
-    expect((await read(toolCallsTotal, { ok: "false" })) - before.okFalse).toBe(1);
+    expect((await read(toolCallsTotal, { ok: "true", door: "run" })) - before.okTrue).toBe(1);
+    expect((await read(toolCallsTotal, { ok: "false", door: "run" })) - before.okFalse).toBe(1);
   });
 
-  it("labels promotions used=true when the promoted tool is called, false otherwise", async () => {
+  it("counts a call outside a run by its door, and not the shell's own REST calls", async () => {
     const sink = new MetricsEventSink();
-    const beforeTrue = await read(toolPromotionsTotal, { used: "true" });
-    const beforeFalse = await read(toolPromotionsTotal, { used: "false" });
-
-    // Run 1: promote two tools, call only one, then finish.
-    sink.emit({ type: "tool.promoted", data: { runId: "r1", toolName: "used-tool" } });
-    sink.emit({ type: "tool.promoted", data: { runId: "r1", toolName: "unused-tool" } });
-    sink.emit(
-      engineEvent("tool.done", toolDonePayload({ runId: "r1", name: "used-tool", ok: true })),
+    const doors = ["mcp", "app", "shell"] as const;
+    const before = Object.fromEntries(
+      await Promise.all(
+        doors.map(async (d) => [d, await read(toolCallsTotal, { ok: "true", door: d })]),
+      ),
     );
-    // Nothing should be counted until the run terminates.
-    expect((await read(toolPromotionsTotal, { used: "true" })) - beforeTrue).toBe(0);
-    sink.emit(runDone("r1"));
-
-    expect((await read(toolPromotionsTotal, { used: "true" })) - beforeTrue).toBe(1);
-    expect((await read(toolPromotionsTotal, { used: "false" })) - beforeFalse).toBe(1);
-  });
-
-  it("does not double-count or leak across interleaved runs; run.error finalizes too", async () => {
-    const sink = new MetricsEventSink();
-    const beforeFalse = await read(toolPromotionsTotal, { used: "false" });
-
-    // Interleaved runs, neither tool called; one ends via run.error.
-    sink.emit({ type: "tool.promoted", data: { runId: "rA", toolName: "tA" } });
-    sink.emit({ type: "tool.promoted", data: { runId: "rB", toolName: "tB" } });
-    sink.emit(runDone("rA"));
-    sink.emit(runError("rB"));
-    // A second terminator for an already-finalized run is a no-op.
-    sink.emit(runDone("rA"));
-
-    expect((await read(toolPromotionsTotal, { used: "false" })) - beforeFalse).toBe(2);
-  });
-
-  it("warns (not silently) and drops the oldest run when the tracked-run cap is exceeded", async () => {
-    const sink = new MetricsEventSink();
-    const warnings: string[] = [];
-    const warnSpy = spyOn(log, "warn").mockImplementation((msg?: unknown) => {
-      warnings.push(String(msg));
-    });
-    try {
-      const before = await read(toolPromotionsTotal, { used: "false" });
-      // The first run is the oldest, so it's evicted once the cap is exceeded.
-      sink.emit({ type: "tool.promoted", data: { runId: "evict-me", toolName: "t" } });
-      for (let i = 0; i <= MAX_TRACKED_RUNS; i++) {
-        sink.emit({ type: "tool.promoted", data: { runId: `filler-${i}`, toolName: "t" } });
-      }
-      // Its terminator now finds no state → no sample recorded (the loss the
-      // warn surfaces).
-      sink.emit(runDone("evict-me"));
-
-      expect((await read(toolPromotionsTotal, { used: "false" })) - before).toBe(0);
-      expect(warnings.some((w) => w.includes("evict-me"))).toBe(true);
-    } finally {
-      warnSpy.mockRestore();
+    for (const via of doors) {
+      sink.emit(
+        runEvent("bridge.tool.done", {
+          name: "x__y",
+          id: `id_${via}`,
+          ok: true,
+          ms: 1,
+          userId: "usr_1",
+          workspaceId: "ws_1",
+          via,
+        }),
+      );
     }
+    expect((await read(toolCallsTotal, { ok: "true", door: "mcp" })) - before.mcp).toBe(1);
+    expect((await read(toolCallsTotal, { ok: "true", door: "app" })) - before.app).toBe(1);
+    expect((await read(toolCallsTotal, { ok: "true", door: "shell" })) - before.shell).toBe(0);
   });
 
   it("ignores events it doesn't track", async () => {
     const sink = new MetricsEventSink();
     // Must not throw on an unrelated event.
-    expect(() =>
-      sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1" }))),
-    ).not.toThrow();
+    expect(() => sink.emit(runEvent("run.start", runStartPayload({ runId: "r1" })))).not.toThrow();
   });
 });
 
@@ -394,56 +357,33 @@ describe("LLM latency + error metrics", () => {
     const beforeSum = await readHistogram("sum", labels);
     // 2400ms call → 2.4s observed.
     sink.emit(
-      engineEvent("llm.done", llmDonePayload({ runId: "r1", model: "tm-latency", llmMs: 2400 })),
+      runEvent("llm.done", llmDonePayload({ runId: "r1", model: "tm-latency", llmMs: 2400 })),
     );
     expect((await readHistogram("count", labels)) - beforeCount).toBe(1);
     expect((await readHistogram("sum", labels)) - beforeSum).toBeCloseTo(2.4, 5);
   });
 
-  // Same shape as readHistogram, against the TTFT histogram.
-  async function readTtft(
-    suffix: "sum" | "count",
-    labels: Record<string, string>,
-  ): Promise<number> {
-    const metric = await llmTtftSeconds.get();
-    const want = `nb_llm_ttft_seconds_${suffix}`;
-    for (const s of metric.values) {
-      if (
-        // biome-ignore lint/suspicious/noExplicitAny: prom-client value shape.
-        (s as any).metricName === want &&
-        Object.entries(labels).every(([k, v]) => s.labels[k] === v)
-      ) {
-        return s.value;
-      }
-    }
-    return 0;
-  }
-
-  it("test_llm_done_observes_ttft_histogram_seconds", async () => {
+  it("test_llm_done_cut_off_or_unmeasured_does_not_observe_latency", async () => {
     const sink = new MetricsEventSink();
-    const labels = { source: "main", model: "tm-ttft" };
-    const beforeCount = await readTtft("count", labels);
-    const beforeSum = await readTtft("sum", labels);
-    // 1800ms to first token → 1.8s observed; the long round-trip (60s) is the
-    // decode this metric deliberately looks past.
-    sink.emit({
-      type: "llm.done",
-      data: llmDonePayload({ runId: "r1", model: "tm-ttft", llmMs: 60000, ttftMs: 1800 }),
-    });
-    expect((await readTtft("count", labels)) - beforeCount).toBe(1);
-    expect((await readTtft("sum", labels)) - beforeSum).toBeCloseTo(1.8, 5);
-  });
-
-  it("test_llm_done_without_ttftMs_does_not_observe_ttft", async () => {
-    const sink = new MetricsEventSink();
-    const labels = { source: "main", model: "tm-no-ttft" };
-    const before = await readTtft("count", labels);
-    // An empty completion (no output part) carries no ttftMs; it must not record
-    // a 0s (or NaN) TTFT sample. The round-trip latency still observes.
+    const labels = { source: "main", model: "tm-no-latency" };
+    const before = await readHistogram("count", labels);
+    // A call a cancel cut off did not run its course, and an external agent's
+    // call carries no latency (0): neither is a round-trip sample.
     sink.emit(
-      engineEvent("llm.done", llmDonePayload({ runId: "r1", model: "tm-no-ttft", llmMs: 5000 })),
+      runEvent(
+        "llm.done",
+        llmDonePayload({
+          runId: "r1",
+          model: "tm-no-latency",
+          llmMs: 4000,
+          finishReasonRaw: CUT_OFF_FINISH_RAW,
+        }),
+      ),
     );
-    expect((await readTtft("count", labels)) - before).toBe(0);
+    sink.emit(
+      runEvent("llm.done", llmDonePayload({ runId: "r1", model: "tm-no-latency", llmMs: 0 })),
+    );
+    expect((await readHistogram("count", labels)) - before).toBe(0);
   });
 
   // The point of the `origin` label is that a p99 can separate a person waiting
@@ -455,30 +395,26 @@ describe("LLM latency + error metrics", () => {
     const sink = new MetricsEventSink();
     const labels = { source: "main", model: "tm-origin-task", origin: "task" };
     const beforeLatency = await readHistogram("count", labels);
-    const beforeTtft = await readTtft("count", labels);
     runWithRequestContext({ identity: null, unattended: true }, () => {
       sink.emit({
         type: "llm.done",
-        data: llmDonePayload({ runId: "r1", model: "tm-origin-task", llmMs: 90000, ttftMs: 1200 }),
+        data: llmDonePayload({ runId: "r1", model: "tm-origin-task", llmMs: 90000 }),
       });
     });
     expect((await readHistogram("count", labels)) - beforeLatency).toBe(1);
-    expect((await readTtft("count", labels)) - beforeTtft).toBe(1);
   });
 
   it("test_latency_histograms_carry_origin_chat_for_interactive_runs", async () => {
     const sink = new MetricsEventSink();
     const labels = { source: "main", model: "tm-origin-chat", origin: "chat" };
     const beforeLatency = await readHistogram("count", labels);
-    const beforeTtft = await readTtft("count", labels);
     runWithRequestContext({ identity: null, conversationId: "conv-1" }, () => {
       sink.emit({
         type: "llm.done",
-        data: llmDonePayload({ runId: "r1", model: "tm-origin-chat", llmMs: 3000, ttftMs: 800 }),
+        data: llmDonePayload({ runId: "r1", model: "tm-origin-chat", llmMs: 3000 }),
       });
     });
     expect((await readHistogram("count", labels)) - beforeLatency).toBe(1);
-    expect((await readTtft("count", labels)) - beforeTtft).toBe(1);
     // And the same model under the other origin stayed empty — the two are
     // genuinely separable, which is the whole reason for the label.
     expect(
@@ -497,95 +433,7 @@ describe("LLM latency + error metrics", () => {
   it("test_llm_done_does_not_increment_error_counter", async () => {
     const sink = new MetricsEventSink();
     const before = await readTotal(llmErrorsTotal);
-    sink.emit(
-      engineEvent("llm.done", llmDonePayload({ runId: "r1", model: "tm-err", llmMs: 100 })),
-    );
+    sink.emit(runEvent("llm.done", llmDonePayload({ runId: "r1", model: "tm-err", llmMs: 100 })));
     expect((await readTotal(llmErrorsTotal)) - before).toBe(0);
-  });
-});
-
-describe("estimate-vs-actual instrumentation", () => {
-  it("test_llm_done_records_estimated_input_tokens", async () => {
-    const sink = new MetricsEventSink();
-    const labels = { source: "main", model: "tm-est" };
-    const before = await read(llmInputTokensEstimatedTotal, labels);
-
-    sink.emit({
-      type: "llm.done",
-      data: llmDonePayload({
-        runId: "r-est",
-        model: "tm-est",
-        // A real llm.done always carries usage; the estimate is only recorded
-        // when its counterpart on the actual side is too.
-        usage: { inputTokens: 800_000, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
-        estimatedInputTokens: 512_000,
-      }),
-    });
-
-    expect((await read(llmInputTokensEstimatedTotal, labels)) - before).toBe(512_000);
-  });
-
-  // The whole point of the counter is to be divided by the actual input-token
-  // counter. Both must move on the same call, or the ratio silently compares
-  // different populations.
-  it("test_llm_done_records_estimate_and_actual_on_the_same_call", async () => {
-    const sink = new MetricsEventSink();
-    const model = "tm-ratio";
-    const actualLabels = { direction: "input", kind: "fresh", source: "main", model };
-    const estLabels = { source: "main", model };
-    const beforeActual = await read(llmTokensTotal, actualLabels);
-    const beforeEst = await read(llmInputTokensEstimatedTotal, estLabels);
-
-    sink.emit({
-      type: "llm.done",
-      data: llmDonePayload({
-        runId: "r-ratio",
-        model,
-        usage: { inputTokens: 800_000, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
-        estimatedInputTokens: 500_000,
-      }),
-    });
-
-    const actual = (await read(llmTokensTotal, actualLabels)) - beforeActual;
-    const estimated = (await read(llmInputTokensEstimatedTotal, estLabels)) - beforeEst;
-    expect(actual).toBe(800_000);
-    expect(estimated).toBe(500_000);
-    // 1.6x — the estimator drift this instrumentation exists to make visible.
-    expect(actual / estimated).toBeCloseTo(1.6, 5);
-  });
-
-  // The actual side records nothing for a zero input, so recording an estimate
-  // there would advance the denominator alone and pull actual/estimated toward
-  // zero — indistinguishable from "the estimator is fine", which is the one
-  // conclusion this metric must never manufacture.
-  it("test_llm_done_with_zero_actual_records_no_estimate", async () => {
-    const sink = new MetricsEventSink();
-    const before = await readTotal(llmInputTokensEstimatedTotal);
-
-    sink.emit({
-      type: "llm.done",
-      data: llmDonePayload({
-        runId: "r-zero-actual",
-        model: "tm-zero-actual",
-        // A stream that ends without a finish part leaves the usage totals at
-        // their zero initializers.
-        usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
-        estimatedInputTokens: 400_000,
-      }),
-    });
-
-    expect(await readTotal(llmInputTokensEstimatedTotal)).toBe(before);
-  });
-
-  it("test_llm_done_with_a_zero_estimate_records_nothing", async () => {
-    const sink = new MetricsEventSink();
-    const before = await readTotal(llmInputTokensEstimatedTotal);
-    // A zero estimate is not a real measurement — recording it would drag the
-    // ratio toward infinity rather than leaving the series untouched.
-    sink.emit({
-      type: "llm.done",
-      data: llmDonePayload({ runId: "r-zero", model: "tm-zero", estimatedInputTokens: 0 }),
-    });
-    expect(await readTotal(llmInputTokensEstimatedTotal)).toBe(before);
   });
 });

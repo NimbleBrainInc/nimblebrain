@@ -11,13 +11,16 @@ import type { ServerHandle } from "../../src/api/server.ts";
 import { startServer } from "../../src/api/server.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { postChatTurn } from "../helpers/chat-turn.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { readJson } from "../helpers/http.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { makeTestWorkDir } from "../helpers/test-workdir.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
+
+/** The scope the dev identity's turns in the test workspace run in. */
+const SCOPE = { workspaceId: TEST_WORKSPACE_ID, ownerId: DEV_IDENTITY.id };
 
 describe("POST /v1/workspaces/:wsId/chat/start — concurrency protection", () => {
   let handle: ServerHandle | null = null;
@@ -62,7 +65,7 @@ describe("POST /v1/workspaces/:wsId/chat/start — concurrency protection", () =
     runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir,
-      languageModel: gatedModel,
+      ...onScriptedAgent(gatedModel),
       logging: { disabled: true },
     });
     await provisionTestWorkspace(runtime);
@@ -84,7 +87,7 @@ describe("POST /v1/workspaces/:wsId/chat/start — concurrency protection", () =
       body: JSON.stringify({ message: "holding the run", conversationId: convId }),
     });
     expect(first.status).toBe(200);
-    expect(runtime.isTurnActive(convId)).toBe(true);
+    expect(runtime.isTurnActive(SCOPE, convId)).toBe(true);
 
     // A second start on the same conversation is refused with a JSON 409.
     const res = await fetch(`${baseUrl}/v1/workspaces/${TEST_WORKSPACE_ID}/chat/start`, {
@@ -100,7 +103,7 @@ describe("POST /v1/workspaces/:wsId/chat/start — concurrency protection", () =
 
     // Release the gate and let the held turn finish so teardown is clean.
     release();
-    while (runtime.isTurnActive(convId)) await new Promise((r) => setTimeout(r, 10));
+    while (runtime.isTurnActive(SCOPE, convId)) await new Promise((r) => setTimeout(r, 10));
   });
 
   test("concurrent starts produce exactly one run; the rest are refused with 409", async () => {
@@ -108,7 +111,7 @@ describe("POST /v1/workspaces/:wsId/chat/start — concurrency protection", () =
     runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
     });
     await provisionTestWorkspace(runtime);

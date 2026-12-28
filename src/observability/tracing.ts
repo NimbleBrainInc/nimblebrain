@@ -167,6 +167,15 @@ export async function withSpan<T>(
 }
 
 /**
+ * Add an event to the active span (inside a {@link withSpan} callback, the span
+ * that callback runs in). No-op outside any span. Attributes follow the same
+ * rule as span attributes: never secrets, prompts, or contents.
+ */
+export function addSpanEvent(name: string, attrs: SpanAttrs): void {
+  trace.getActiveSpan()?.addEvent(name, attrs);
+}
+
+/**
  * Run `fn` as an active span continued from an inbound `traceparent` (e.g. the
  * mcp-edge -> runtime hop). With no inbound context present it opens a fresh
  * root span. Used by the HTTP middleware.
@@ -212,4 +221,15 @@ export function injectTraceparent<T extends Headers | Record<string, string>>(he
     else (headers as Record<string, string>)[k] = v;
   }
   return headers;
+}
+
+/**
+ * The active span's W3C `traceparent`, or undefined outside any span: for a carrier
+ * that is not headers, such as an MCP request's `_meta.traceparent`. Correlation,
+ * never authority.
+ */
+export function currentTraceparent(): string | undefined {
+  const carrier: Record<string, string> = {};
+  propagation.inject(context.active(), carrier);
+  return carrier.traceparent;
 }

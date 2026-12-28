@@ -1,4 +1,4 @@
-import type { ToolCall, ToolResult, ToolRouter, ToolSchema } from "../engine/types.ts";
+import type { ToolCall, ToolResult, ToolRouter, ToolSchema } from "../run/types.ts";
 
 /** Returns a fixed set of tools with a configurable handler. For testing. */
 export class StaticToolRouter implements ToolRouter {

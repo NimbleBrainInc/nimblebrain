@@ -1,6 +1,6 @@
 # 0015. The catalog lists what can be activated, never what is loaded
 
-- Status: Accepted
+- Status: Accepted; amended by ADR-0088 (no runtime promotes tools, and `nb__manage_tools` is gone)
 - Date: 2026-09-03
 - Serves: manage skills
 
@@ -53,6 +53,13 @@ One name, one skill, one delivery.
 
 Disabled skills are dropped at collection: the catalog must not offer something
 an operator muted.
+
+**Every run that has a catalog can open it.** `nb__use_skill` passes any
+`allowedTools` list, beside `nb__search` and `nb__manage_tools`, because loading
+guidance the workspace already offers reaches nothing the list exists to
+bound. A task that must not depend on the model choosing to load a skill names
+it in `skills`, and every run is given it before its first model call
+(ADR-0053).
 
 ## Consequences
 

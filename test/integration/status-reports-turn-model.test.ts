@@ -15,9 +15,10 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { EngineEvent, EventSink } from "../../src/engine/types.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
+import type { EventSink, RunEvent } from "../../src/run/types.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { makeIdentity } from "../helpers/identity.ts";
@@ -25,7 +26,7 @@ import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-works
 
 /** Auto-title generation is async and shares the model queue; wait it out. */
 async function waitForTitle(runtime: Runtime, conversationId: string, timeoutMs = 5000) {
-  const store = await runtime.resolveConversationStore(conversationId);
+  const store = await runtime.resolveConversationStore(TEST_WORKSPACE_ID, conversationId, USER.id);
   if (!store) throw new Error(`no conversation store for ${conversationId}`);
   const start = Date.now();
   for (;;) {
@@ -72,7 +73,7 @@ function statusThenReply(id: string) {
  * model queue, so anything that changes how many slots it takes would silently
  * shift array indices and re-point every assertion at the wrong turn.
  */
-function statusOutput(events: EngineEvent[], callId: string): string {
+function statusOutput(events: RunEvent[], callId: string): string {
   const done = events.find(
     (e) => e.type === "tool.done" && e.data.name === "nb__status" && e.data.id === callId,
   );
@@ -85,22 +86,17 @@ describe("what nb__status reports about the running model", () => {
     const workDir = join(testDir, "status-turn-model");
     mkdirSync(workDir, { recursive: true });
 
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const sink: EventSink = { emit: (e) => events.push(e) };
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       events: [sink],
-      languageModel: createEchoModel({
-        responses: [
-          ...statusThenReply("call_1"),
-          // The auto-title call lands between the two turns and draws from
-          // this same queue; without a slot of its own it would eat turn 2's
-          // tool call.
-          { text: "A title" },
-          ...statusThenReply("call_2"),
-        ],
-      }),
+      ...onScriptedAgent(
+        createEchoModel({
+          responses: [...statusThenReply("call_1"), ...statusThenReply("call_2")],
+        }),
+      ),
       logging: { disabled: true },
       workDir,
       models: { default: PINNED, fast: PINNED },
@@ -118,8 +114,8 @@ describe("what nb__status reports about the running model", () => {
       const first = statusOutput(events, "call_1");
       expect(first).toContain(`Running on: ${PINNED}`);
 
-      // Let the title generation take its queue slot before turn 2, so the
-      // second turn's tool call is not racing it.
+      // Let the first turn's title finish before turn 2, so its write does not
+      // race the second turn.
       await waitForTitle(runtime, conv.conversationId);
 
       // The scenario that produced the wrong answer: the default moves while
@@ -150,13 +146,13 @@ describe("what nb__status reports about the running model", () => {
     const workDir = join(testDir, "status-task-model");
     mkdirSync(workDir, { recursive: true });
 
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const sink: EventSink = { emit: (e) => events.push(e) };
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       events: [sink],
-      languageModel: createEchoModel({ responses: statusThenReply("t_1") }),
+      ...onScriptedAgent(createEchoModel({ responses: statusThenReply("t_1") })),
       logging: { disabled: true },
       workDir,
       // Default deliberately differs from what the run is told to use, or the
@@ -199,32 +195,32 @@ describe("what nb__status reports about the running model", () => {
     const workDir = join(testDir, "status-overview-model");
     mkdirSync(workDir, { recursive: true });
 
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const sink: EventSink = { emit: (e) => events.push(e) };
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       events: [sink],
-      languageModel: createEchoModel({
-        responses: [
-          // Turn 1 binds the conversation, before the default moves.
-          { text: "hello" },
-          // Auto-title takes the next slot.
-          { text: "A title" },
-          // Turn 2 asks, after the default has moved away from the pin.
-          {
-            text: "checking",
-            toolCalls: [
-              {
-                toolCallId: "o_1",
-                toolName: "nb__status",
-                input: JSON.stringify({ scope: "overview" }),
-              },
-            ],
-          },
-          { text: "answered" },
-        ],
-      }),
+      ...onScriptedAgent(
+        createEchoModel({
+          responses: [
+            // Turn 1 binds the conversation, before the default moves.
+            { text: "hello" },
+            // Turn 2 asks, after the default has moved away from the pin.
+            {
+              text: "checking",
+              toolCalls: [
+                {
+                  toolCallId: "o_1",
+                  toolName: "nb__status",
+                  input: JSON.stringify({ scope: "overview" }),
+                },
+              ],
+            },
+            { text: "answered" },
+          ],
+        }),
+      ),
       logging: { disabled: true },
       workDir,
       models: { default: PINNED, fast: PINNED },

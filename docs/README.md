@@ -10,7 +10,7 @@ Documentation site for [NimbleBrain](https://nimblebrain.ai) — the composable 
 
 ## Local Development
 
-Prerequisites: [Bun](https://bun.sh) (or Node.js 22+)
+Prerequisites: [Bun](https://bun.sh), and [uv](https://docs.astral.sh/uv/) for the Server SDK pages.
 
 ```bash
 bun install
@@ -19,9 +19,14 @@ bun run build     # Production build to dist/
 bun run preview   # Preview the production build
 ```
 
+`dev` and `build` first run `bun run reference`, which writes the Server SDK API reference
+(`src/content/docs/server-sdk/reference/`, not in git) from the docstrings in
+`../packages/server-sdk-py`. The Server SDK guides import their code from that package's
+`examples/`, which its test suite runs, so edit an example there, not in a page.
+
 ## Deployment
 
-Pushes to `main` automatically deploy to GitHub Pages via the [deploy workflow](.github/workflows/deploy.yml).
+The site deploys to GitHub Pages through the [docs workflow](../.github/workflows/docs-pages.yml) on push to `main`.
 
 ## License
 

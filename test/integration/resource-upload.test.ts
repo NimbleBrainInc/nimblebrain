@@ -6,8 +6,8 @@ import type { ApiErrorBody, UploadResourceResponse } from "../../src/api/schemas
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { readJson } from "../helpers/http.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
@@ -24,7 +24,7 @@ beforeAll(async () => {
   mkdirSync(testDir, { recursive: true });
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: testDir,
     files: {
@@ -60,18 +60,15 @@ describe("POST /v1/workspaces/:wsId/resources", () => {
     const entry = body.files[0];
     expect(entry.id).toMatch(/^fl_[0-9a-f]{24}$/);
     expect(entry.filename).toBe("hello.txt");
-    // Browsers may append parameters like `;charset=utf-8`; we keep the
-    // raw Content-Type as-given so we don't lie about the upload.
-    expect(entry.mimeType.split(";")[0]).toBe("text/plain");
+    // The record keeps the type as sent, parameters and all (CONTRACT.md §5).
+    expect(entry.mimeType).toBe("text/plain;charset=utf-8");
     expect(entry.size).toBe(11);
 
-    // Bytes land under the workspace store (files are workspace-owned) — keyed by the
-    // workspace in the request path with the uploader as
-    // the owner sub-partition: `workspaces/{wsId}/files/{ownerId}/`. The dev
-    // server authenticates as DEV_IDENTITY.
-    const filesDir = join(testDir, "workspaces", TEST_WORKSPACE_ID, "files", DEV_IDENTITY.id);
-    const onDisk = readdirSync(filesDir);
-    expect(onDisk.some((name) => name.startsWith(`${entry.id}_`))).toBe(true);
+    // The files plugin holds the body; the workspace in the request path serves it,
+    // under the recorded type: the allowlist is judged on the bare type.
+    const served = await fetch(`${baseUrl}/v1/workspaces/${TEST_WORKSPACE_ID}/files/${entry.id}`);
+    expect(served.headers.get("content-type")).toBe("text/plain;charset=utf-8");
+    expect(await served.text()).toBe("hello world");
   });
 
   it("accepts multiple files in a single request", async () => {
@@ -167,6 +164,21 @@ describe("POST /v1/workspaces/:wsId/resources", () => {
     const body = await readJson<ApiErrorBody>(res);
     expect(body.error).toBe("file_upload_error");
     expect((body.details?.errors as string[] | undefined)?.[0]).toContain("disallowed type");
+  });
+
+  it("stores a .csv a browser on Windows typed as a legacy Excel workbook, as text/csv", async () => {
+    const form = new FormData();
+    const csv = new Blob(["site,amount\nNorth,12.50\n"], { type: "application/vnd.ms-excel" });
+    form.append("file", csv, "ledger.csv");
+
+    const res = await fetch(`${baseUrl}/v1/workspaces/${TEST_WORKSPACE_ID}/resources`, {
+      method: "POST",
+      body: form,
+    });
+    expect(res.status).toBe(200);
+    const body = await readJson<UploadResourceResponse>(res);
+    expect(body.files[0]?.filename).toBe("ledger.csv");
+    expect(body.files[0]?.mimeType).toBe("text/csv");
   });
 
   it("rejects a multipart request with no files", async () => {

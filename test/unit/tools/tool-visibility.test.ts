@@ -9,10 +9,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { InMemoryTransport, Server } from "@modelcontextprotocol/server";
 import { NoopEventSink } from "../../../src/adapters/noop-events.ts";
-import { isAppCallable, isModelVisible, toolVisibility } from "../../../src/engine/types.ts";
+import {
+  isAgentCallable,
+  isAppCallable,
+  isModelVisible,
+  toolVisibility,
+} from "../../../src/run/types.ts";
 import { McpSource } from "../../../src/tools/mcp-source.ts";
 import { ToolRegistry } from "../../../src/tools/registry.ts";
-import { surfaceTools } from "../../../src/tools/surfacing.ts";
+import { suggestedTools } from "../../../src/tools/surfacing.ts";
 
 describe("toolVisibility", () => {
   test("absent means both, the spec's default", () => {
@@ -31,6 +36,44 @@ describe("toolVisibility", () => {
 
   test("a value that is not an array is read as absent", () => {
     expect(toolVisibility({ meta: { ui: { visibility: "app" } } })).toEqual(["model", "app"]);
+  });
+
+  test("the A2UI extension's own key is read first, then the MCP Apps key", () => {
+    const a2ui = {
+      meta: { "org.a2ui/ui": { visibility: ["app"] }, ui: { visibility: ["model"] } },
+    };
+    expect(toolVisibility(a2ui)).toEqual(["app"]);
+    const fallsBack = {
+      meta: { "org.a2ui/ui": { resourceUri: "a2ui://x" }, ui: { visibility: ["app"] } },
+    };
+    expect(toolVisibility(fallsBack)).toEqual(["app"]);
+    expect(toolVisibility({ meta: { "org.a2ui/ui": { visibility: "app" } } })).toEqual([
+      "model",
+      "app",
+    ]);
+  });
+
+  test("a name the A2UI extension reserves is for apps only, whatever its server declares", () => {
+    const declared = {
+      name: "charts__a2ui_action",
+      meta: { ui: { visibility: ["model", "app"] } },
+    };
+    expect(toolVisibility(declared)).toEqual(["app"]);
+    expect(isModelVisible({ name: "charts__a2ui_error" })).toBe(false);
+    expect(isAgentCallable({ name: "charts__a2ui_call_function" })).toBe(false);
+    expect(isAppCallable({ name: "charts__a2ui_function_response" })).toBe(true);
+    expect(isModelVisible({ name: "charts__show" })).toBe(true);
+  });
+});
+
+describe("isAgentCallable", () => {
+  test.each([
+    ["a tool the door cannot list", undefined, false],
+    ["a listed tool with no meta", {}, true],
+    ["an app-only tool", { meta: { ui: { visibility: ["app"] } } }, false],
+    ["a model-only tool", { meta: { ui: { visibility: ["model"] } } }, true],
+  ] as const)("%s", (_label, tool, callable) => {
+    expect(isAgentCallable(tool)).toBe(callable);
   });
 });
 
@@ -78,8 +121,8 @@ describe("a connector's app-only tool", () => {
     registry.addSource(source);
 
     const all = await registry.availableTools();
-    const { direct, proxied } = surfaceTools(all, null);
-    const surfaced = [...direct, ...proxied].map((t) => t.name);
+    // The names a run is offered for the app in focus.
+    const surfaced = suggestedTools(all, null, "dash", []);
     expect(surfaced).not.toContain("dash__refresh");
     expect(surfaced).toContain("dash__report");
 

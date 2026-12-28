@@ -7,6 +7,7 @@
  */
 
 import { join } from "node:path";
+import type { CatalogEntriesReader } from "../connectors/catalog/binding.ts";
 import {
   type ManagedConnectorRegistry,
   managedConnectorRegistryOf,
@@ -15,15 +16,21 @@ import {
   brokeredConnectionPresent,
   connectorHasStaticAuth,
 } from "../connectors/runtime/connector-auth.ts";
-import { resolveConnectorDataDirForRef, serverNameFromRef } from "../connectors/runtime/paths.ts";
+import {
+  isReservedServerName,
+  isUsableConnectorRef,
+  resolveConnectorDataDirForRef,
+  serverNameFromRef,
+} from "../connectors/runtime/paths.ts";
 import { setPendingAuth } from "../connectors/runtime/pending-auth-buffer.ts";
 import type { ConnectorMcpDeps } from "../connectors/runtime/startup.ts";
 import { startConnectorSource } from "../connectors/runtime/startup.ts";
 import type { ConnectorRef, LocalConnectorMeta } from "../connectors/runtime/types.ts";
-import type { EventSink } from "../engine/types.ts";
 import { log } from "../observability/log.ts";
+import type { PermissionStore } from "../permissions/permission-store.ts";
+import type { EventSink } from "../run/types.ts";
 import { hasMcpOAuthTokens } from "../tools/mcp-oauth-records.ts";
-import { ToolRegistry } from "../tools/registry.ts";
+import { type ConnectorAdminDenial, ToolRegistry } from "../tools/registry.ts";
 import { createServerNotificationRelay } from "../tools/server-notifications.ts";
 import type { ToolSource } from "../tools/types.ts";
 import { mapWithConcurrency } from "../util/concurrency.ts";
@@ -95,11 +102,22 @@ export function buildProcessInventory(
       // per-entry break ("that entry no longer starts") true, and the warn
       // names the row so it can be fixed.
       const serverName = serverNameFromRef(connector);
-      if (serverName === null || !isHttpUrl(connector.url)) {
+      if (serverName === null || !isUsableConnectorRef(connector)) {
         log.warn(
           `[connectors] ${ws.id}: skipping a connector entry it cannot start — ` +
             `${describeUnusableRef(connector)}. ` +
             "Re-install it from the catalog against the server's endpoint.",
+        );
+        continue;
+      }
+      // A row named after a platform app or the system tools is never started or
+      // seeded, so it cannot take that name in this workspace. Install refuses
+      // such names, but a stored workspace record can still hold one; skipping
+      // it here leaves the record untouched and the row inert.
+      if (isReservedServerName(serverName)) {
+        log.warn(
+          `[connectors] ${ws.id}: skipping connector "${serverName}" — the name is reserved ` +
+            "for a platform app or system tools. Re-install it under a different name.",
         );
         continue;
       }
@@ -122,14 +140,24 @@ export function buildProcessInventory(
 // ---------------------------------------------------------------------------
 
 /**
+ * What a workspace registry checks before it dispatches a call: the operator's
+ * permission policy and the connector gate (`lifecycle` handlers, `adminTools`).
+ * The Runtime passes one for every registry it serves, however the registry
+ * came to exist (start, first reach, restore).
+ */
+export interface WorkspaceToolGate {
+  permissionStore: PermissionStore;
+  adminDenial: ConnectorAdminDenial;
+}
+
+/**
  * Create a ToolRegistry for a workspace with platform sources and the system source.
  *
  * Both boot-time startup and JIT workspace provisioning use this function to
  * ensure consistent registry contents. Platform and system sources are added
- * directly (no SharedSourceRef wrapper) — `McpSource.stop()` is idempotent
- * (after the first call client/transport/server are nulled and subsequent
- * calls early-return), so the only place this matters is `Runtime.shutdown()`,
- * which already wants the source closed exactly once.
+ * `shared`: one instance sits in every workspace registry, so no workspace's
+ * registry may stop it. `removeSource` leaves a shared source registered and
+ * running, and `Runtime.shutdown()` stops each one once.
  *
  * Every workspace registry relays its own sources' server notifications to
  * those servers' views (`createServerNotificationRelay`), stamped with this
@@ -140,14 +168,22 @@ export function buildProcessInventory(
  * none, so their notifications name no workspace and are not relayed.
  * Personal-connector and identity registries are not built here and relay
  * nothing.
+ *
+ * `toolGate` is required so no caller builds a workspace registry without
+ * deciding what it checks. Pass `null` only for a registry that dispatches
+ * unchecked on purpose (a test with no Runtime).
  */
 export function createWorkspaceRegistry(
   wsId: string,
   platformSources: ToolSource[],
   systemSource: ToolSource | null,
   eventSink: EventSink,
+  toolGate: WorkspaceToolGate | null,
 ): ToolRegistry {
   const wsRegistry = new ToolRegistry();
+  if (toolGate) {
+    wsRegistry.setPermissionContext(wsId, toolGate.permissionStore, toolGate.adminDenial);
+  }
   wsRegistry.setServerNotificationListener(createServerNotificationRelay(wsId, eventSink));
 
   for (const src of platformSources) {
@@ -235,14 +271,14 @@ function unstartedUrlConnectorEntry(
  * Returns a Map<wsId, ToolRegistry> plus the inventory entries for lifecycle seeding.
  */
 export async function startWorkspaceConnectors(
-  workspaceStore: WorkspaceStore,
+  workspaceStore: Pick<WorkspaceStore, "list">,
   platformSources: ToolSource[],
   systemSource: ToolSource | null,
   // Required. Propagated to every McpSource so task-augmented tool calls
   // can emit `tool.task_status` and a source its `connector.health`.
   // Pass `new NoopEventSink()` only if intentionally discarding events.
   eventSink: EventSink,
-  opts?: {
+  opts: {
     allowInsecureRemotes?: boolean;
     workDir?: string;
     /**
@@ -254,6 +290,13 @@ export async function startWorkspaceConnectors(
      * through here.
      */
     getConnectorMcpDeps?: (wsId: string) => ConnectorMcpDeps | undefined;
+    /**
+     * The operator catalog, which a minted fleet connector needs to start: its
+     * credential settings come from its catalog entry (`resolveRefTransport`).
+     * One the catalog no longer offers fails to start and is kept as an
+     * unstarted entry carrying the reason.
+     */
+    readCatalog: CatalogEntriesReader;
     /**
      * Fired when a boot-started URL connector's connection later loses its
      * authorization mid-session (a tool call hit `UnauthorizedError`). Unlike
@@ -270,6 +313,12 @@ export async function startWorkspaceConnectors(
      * connector falls back to the generic static-auth / persisted-token check.
      */
     managedConnectors?: ManagedConnectorRegistry;
+    /**
+     * The gate each registry built here enforces on dispatch (`WorkspaceToolGate`).
+     * Required; `null` builds registries that dispatch unchecked, for a test with
+     * no Runtime.
+     */
+    toolGate: ((wsId: string) => WorkspaceToolGate) | null;
   },
 ): Promise<{ registries: Map<string, ToolRegistry>; entries: ProcessInventoryEntry[] }> {
   const workDir = opts?.workDir ?? join(process.env.NB_WORK_DIR ?? "", ".nimblebrain");
@@ -294,7 +343,16 @@ export async function startWorkspaceConnectors(
 
   const registries = new Map<string, ToolRegistry>();
   for (const wsId of byWorkspace.keys()) {
-    registries.set(wsId, createWorkspaceRegistry(wsId, platformSources, systemSource, eventSink));
+    registries.set(
+      wsId,
+      createWorkspaceRegistry(
+        wsId,
+        platformSources,
+        systemSource,
+        eventSink,
+        opts.toolGate?.(wsId) ?? null,
+      ),
+    );
   }
 
   // Flatten (wsId, entry) pairs and start them through a bounded worker pool.
@@ -321,12 +379,12 @@ export async function startWorkspaceConnectors(
     if (!wsRegistry) return; // unreachable: registries is keyed by every wsId in byWorkspace
 
     // URL connectors without persisted tokens skip auto-start at boot —
-    // there's nothing to connect with. The Connection sits in
-    // `not_authenticated` until the user clicks Connect (which triggers
-    // `lifecycle.startAuth`). This is what keeps a fresh install silent
-    // — no surprise OAuth banner on a connector the user added but hasn't
-    // authenticated yet. `seedInstance` consults the same token check to
-    // set state.
+    // there's nothing to connect with. Their Connection state is the seed's
+    // to derive (`seedInstance`): `not_authenticated` until the user clicks
+    // Connect (which triggers `lifecycle.startAuth`), or `reauth_required`
+    // when the tokens were deleted because the credential was rejected
+    // (`auth_lost`). This is what keeps a fresh install silent — no surprise
+    // OAuth banner on a connector the user added but hasn't authenticated yet.
     //
     // A brokered connector's readiness is its provider's answer, not a token file
     // — mirrors the discriminator in `lifecycle.seedUrlConnectionState`, which
@@ -344,7 +402,7 @@ export async function startWorkspaceConnectors(
       ))
     ) {
       log.info(
-        `[connectors] Skipping boot start for URL connector "${entry.serverName}" — no tokens yet (state: not_authenticated)`,
+        `[connectors] Skipping boot start for URL connector "${entry.serverName}" — no tokens are stored`,
       );
       resultEntries[idx] = unstartedUrlConnectorEntry(entry, entry.connector);
       return;
@@ -375,13 +433,7 @@ export async function startWorkspaceConnectors(
         // installed with host-resources support don't silently lose the
         // capability across platform restarts.
         connectorMcp: opts?.getConnectorMcpDeps?.(entry.wsId),
-        // Boot is the one caller that wants a failed URL start to stay in the
-        // registry. Nobody is watching this start, the dependency being
-        // unreachable for the few seconds the loop runs says nothing about
-        // whether the connector works, and an unregistered source is invisible to
-        // HealthMonitor — so dropping it converts a transient outage into a
-        // connector that stays gone until the next restart.
-        keepRegisteredOnStartFailure: true,
+        readCatalog: opts.readCatalog,
       });
       // Use the actual source name from the registry (may differ from path-derived name)
       resultEntries[idx] = { ...entry, serverName: result.sourceName, meta: result.meta };
@@ -394,24 +446,13 @@ export async function startWorkspaceConnectors(
       // often transient — a dependency that was mid-roll when this loop ran, and
       // is reachable seconds later. Two things keep it recoverable, and it needs
       // BOTH: the inventory entry survives (see `unstartedUrlConnectorEntry`) so the
-      // lifecycle instance and its placements live on, and
-      // `keepRegisteredOnStartFailure` above leaves the source itself in the
-      // registry so `HealthMonitor` reconnects it without anyone asking. The
-      // seeder still reads `startError` and records the connection `dead`, not
-      // `running` — the connector is registered, but its connection is honestly down
-      // until a reconnect succeeds.
-      //
-      // Named/path connectors stay dropped, for two reasons. The decisive one:
-      // only a URL ref reaches `seedUrlConnectionState`, and
-      // `buildSeededInstance` hardcodes `state: "running"` — so a surviving
-      // named entry would seed a permanently *running* instance for a dead
-      // connector, which is worse than absence, not better. Second, re-spawning
-      // one needs the credential-resolving `startConnectorSource` path that
-      // `tryRecoverSource` declines, so the entry would promise a recovery that
-      // never comes.
-      if ("url" in entry.connector) {
-        resultEntries[idx] = unstartedUrlConnectorEntry(entry, entry.connector, msg);
-      }
+      // lifecycle instance and its placements live on, and `startConnectorSource`
+      // leaves the source itself in the registry so `HealthMonitor` reconnects it
+      // without anyone asking. The seeder still reads `startError` and records the
+      // connection `dead`, not `running`: the connector is registered, but its
+      // connection is honestly down until a restart reconnects it, which records
+      // `running` (`recordSourceRecovered`).
+      resultEntries[idx] = unstartedUrlConnectorEntry(entry, entry.connector, msg);
     }
   });
 

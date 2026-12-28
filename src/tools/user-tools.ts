@@ -1,14 +1,15 @@
-import { textContent } from "../engine/content-helpers.ts";
-import type { ToolResult } from "../engine/types.ts";
-import type {
-  CreateUserResult,
-  IdentityProvider,
-  UpdateUserInput,
-  UserEditField,
-  UserIdentity,
+import {
+  type CreateUserResult,
+  type IdentityProvider,
+  type UpdateUserInput,
+  type UserEditField,
+  type UserIdentity,
+  updateUserRecord,
 } from "../identity/provider.ts";
 import { ORG_ADMIN_ROLES, type OrgRole } from "../identity/types.ts";
 import { type User, UserConflictError, type UserStore } from "../identity/user.ts";
+import { textContent } from "../run/content-helpers.ts";
+import type { ToolResult } from "../run/types.ts";
 import type { InProcessTool } from "./in-process-app.ts";
 import { WORKSPACE_OPTIONAL_META } from "./workspace-optional.ts";
 
@@ -313,16 +314,10 @@ async function handleUpdate(
       return refusal(refused);
     }
 
-    // A provider with its own directory writes it as well as the local
-    // profile, or its next sync would put the old value back.
-    const updated = ctx.provider.updateUser
-      ? await ctx.provider.updateUser(userId, patch)
-      : await ctx.userStore.update(userId, patch);
+    const updated = await updateUserRecord(ctx.provider, ctx.userStore, userId, patch);
     if (!updated) {
       return userNotFoundResult(userId);
     }
-    // A cached identity carries the old role; drop it so the change applies now.
-    ctx.provider.invalidateUser?.(userId);
 
     const userData = {
       user: {

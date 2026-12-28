@@ -44,16 +44,24 @@ describe("build inputs are pinned", () => {
     const versions = {
       Dockerfile: read("Dockerfile").match(/^ARG BUN_VERSION=(\S+)/m)?.[1],
       "web/Dockerfile": read("web/Dockerfile").match(/^FROM oven\/bun:([0-9.]+)-/m)?.[1],
+      "commit-checks.yml": read(".github/workflows/commit-checks.yml").match(
+        /bun-version:\s*"([^"]+)"/,
+      )?.[1],
       "docs-ci.yml": read(".github/workflows/docs-ci.yml").match(/bun-version:\s*"([^"]+)"/)?.[1],
       "docs-pages.yml": read(".github/workflows/docs-pages.yml").match(
         /bun-version:\s*"([^"]+)"/,
+      )?.[1],
+      "mcp-conformance.yml": read(".github/workflows/mcp-conformance.yml").match(
+        /^\s*BUN_VERSION:\s*"([^"]+)"/m,
       )?.[1],
     };
     expect(versions).toEqual({
       Dockerfile: ci,
       "web/Dockerfile": ci,
+      "commit-checks.yml": ci,
       "docs-ci.yml": ci,
       "docs-pages.yml": ci,
+      "mcp-conformance.yml": ci,
     });
   });
 
@@ -75,5 +83,31 @@ describe("build inputs are pinned", () => {
       manifests.map((path) => [path, JSON.parse(read(path)).packageManager]),
     );
     expect(pins).toEqual(Object.fromEntries(manifests.map((path) => [path, `bun@${ci}`])));
+  });
+
+  // The release's Compose file runs the agent worker beside the runtime, and
+  // the parity test runs the nimblebrain-agent pin against this runtime, so the
+  // two are one release: Renovate moves them in one PR (its nimblebrain-agent
+  // group).
+  // The docs pages that print a Compose file are held to the same tag.
+  test("the Compose file's agent image is the nimblebrain-agent pin", () => {
+    const pin = JSON.parse(read("package.json")).devDependencies["nimblebrain-agent"];
+    const tag = String(pin).match(/#(v\d+\.\d+\.\d+)$/)?.[1];
+    expect(tag).toBeDefined();
+    const files = [
+      "docker-compose.yml",
+      "docs/src/content/docs/quickstart.mdx",
+      "docs/src/content/docs/installation.mdx",
+      "docs/src/content/docs/deploy/docker.mdx",
+    ];
+    const tags = Object.fromEntries(
+      files.map((path) => [
+        path,
+        read(path).match(
+          /^\s*image:\s*ghcr\.io\/nimblebraininc\/nimblebrain-agent:(\S+)\s*$/m,
+        )?.[1],
+      ]),
+    );
+    expect(tags).toEqual(Object.fromEntries(files.map((path) => [path, tag])));
   });
 });

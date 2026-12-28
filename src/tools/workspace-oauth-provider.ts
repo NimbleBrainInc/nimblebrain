@@ -1,27 +1,25 @@
 import { createHash, randomBytes } from "node:crypto";
 import type {
-  AuthorizationServerMetadata,
   OAuthClientInformationContext,
   OAuthClientInformationFull,
   OAuthClientInformationMixed,
   OAuthClientMetadata,
   OAuthClientProvider,
   OAuthTokens,
+  StoredOAuthTokens,
 } from "@modelcontextprotocol/client";
-import {
-  type FetchLike,
-  selectClientAuthMethod,
-  UnauthorizedError,
-} from "@modelcontextprotocol/client";
+import { type FetchLike, isHttpsUrl, UnauthorizedError } from "@modelcontextprotocol/client";
 import { DEFAULT_OAUTH_CLIENT_IDENTITY, type OAuthClientIdentity } from "../brand/index.ts";
+import { loopbackDial } from "../connectors/runtime/host-loopback.ts";
 import { validateConnectorUrl } from "../connectors/runtime/url-validator.ts";
 import type { ConnectorOwner } from "../identity/connector-owner.ts";
-import { buildTenantAssertion } from "../oauth/fleet-assertion.ts";
 import { log } from "../observability/log.ts";
 import { validateAdditionalAuthorizationParams } from "../util/oauth-params.ts";
 import type { WorkspaceContext } from "../workspace/context.ts";
+import { CredentialSealError } from "./credential-seal.ts";
 import { McpOAuthRecords } from "./mcp-oauth-records.ts";
 import {
+  type AuthorizationResponse,
   abandonFlow as abandonInteractiveFlow,
   DEFAULT_FLOW_TTL_MS,
   type FlowOwner,
@@ -38,6 +36,12 @@ import {
   namesAccount,
   parseIdTokenClaims,
 } from "./oauth-identity.ts";
+import {
+  refreshTokenHash,
+  refreshTokenRefusal,
+  refreshTokenTag,
+  spentRefreshTokenHash,
+} from "./oauth-refresh-fetch.ts";
 import { createSsrfGuardedFetch } from "./ssrf-guarded-fetch.ts";
 
 /**
@@ -186,6 +190,15 @@ export interface WorkspaceOAuthProviderOptions {
     tokenEndpointAuthMethod?: "none" | "client_secret_post" | "client_secret_basic";
   };
   /**
+   * URL of this instance's Client ID Metadata Document, from
+   * `mcpClientMetadataUrl()`. With it set, a server that advertises
+   * `client_id_metadata_document_supported` gets this URL as the `client_id`
+   * and no registration call; every other server is registered with
+   * dynamically. Omit when the instance serves no document. Ignored with a
+   * `staticClient`.
+   */
+  clientMetadataUrl?: string;
+  /**
    * OAuth scopes this connection requests. Set as the authorize URL's
    * `scope` in `redirectToAuthorization`, replacing whatever the SDK
    * resolved, and mirrored into `clientMetadata.scope`. Omit to request
@@ -203,8 +216,8 @@ export interface WorkspaceOAuthProviderOptions {
    * AbortSignal threaded into every outbound `fetch()` the provider
    * makes — the redirect-probe loop in `redirectToAuthorization` and
    * the revocation requests in `revokeAndDeleteTokens`. Lifecycle
-   * aborts this when its 15s `startAuth` timeout fires (or when the
-   * race resolves cleanly), so an unresponsive auth server's TCP
+   * aborts this when a `startAuth` attempt fails or Disconnect's 15s
+   * revocation deadline expires, so an unresponsive auth server's TCP
    * read doesn't outlive the user's intent.
    *
    * Optional — flows started outside the lifecycle path (CLI utilities,
@@ -230,18 +243,6 @@ export interface WorkspaceOAuthProviderOptions {
    * the connector is known-headless.
    */
   headlessAuthProbe?: boolean;
-  /**
-   * Issuer URL of the MCP fleet authorizer, e.g.
-   * `https://fleet-authorizer.internal`. When set, the provider attaches a
-   * signed tenant assertion to the `/token` request — but ONLY when
-   * the token endpoint belongs to this issuer. It is NEVER attached to a vendor
-   * authorization server (Granola, Google, …): a tenant key signature must not
-   * leak to a third party. Leave unset for every provider except the one
-   * driving the fleet-token flow. The fleet authorizer refuses a token request
-   * without an assertion, so a missing tenant key (`NB_MCP_AUTHORIZER_TENANT_KEY`)
-   * fails the request here with that cause rather than sending it unasserted.
-   */
-  fleetAuthorizerIssuer?: string;
 }
 
 /**
@@ -281,62 +282,6 @@ function applyConfiguredScopes(url: URL, scopes: string[] | undefined): void {
   }
 }
 
-/** Lowercased origin of a URL string, or undefined if it doesn't parse. */
-function originOf(value: string | URL): string | undefined {
-  try {
-    return new URL(value).origin.toLowerCase();
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Apply OAuth 2.1 client authentication to a token request. This mirrors the
- * MCP SDK's internal `applyClientAuthentication` (in
- * `@modelcontextprotocol/client`), which the SDK runs by default
- * but which is NOT exported. We reproduce it because defining
- * `addClientAuthentication` on the provider REPLACES the SDK's default for
- * every token endpoint — so the provider must re-apply client auth itself.
- * The method-selection half (`selectClientAuthMethod`) IS exported and is
- * reused. Kept faithful to RFC 6749 §2.3.1; pinned against the SDK by
- * fleet-assertion.test.ts ("fleet hook — SDK client-auth parity"), which
- * exercises all three auth methods. If the SDK changes its apply logic, update
- * this mirror and those tests together.
- */
-function applyClientAuthentication(
-  method: ReturnType<typeof selectClientAuthMethod>,
-  clientInformation: OAuthClientInformationMixed,
-  headers: Headers,
-  params: URLSearchParams,
-): void {
-  const { client_id, client_secret } = clientInformation;
-  switch (method) {
-    case "client_secret_basic":
-      if (!client_secret) {
-        throw new Error("client_secret_basic authentication requires a client_secret");
-      }
-      headers.set("Authorization", `Basic ${btoa(`${client_id}:${client_secret}`)}`);
-      return;
-    case "client_secret_post":
-      params.set("client_id", client_id);
-      if (client_secret) params.set("client_secret", client_secret);
-      return;
-    case "none":
-      params.set("client_id", client_id);
-      return;
-    default: {
-      // Compile-time drift canary. `method` is the SDK's exported
-      // `ClientAuthMethod` union; once the three cases above are handled it
-      // narrows to `never` here. If a future SDK bump adds an auth method, this
-      // assignment stops compiling and the typecheck job fails — forcing this
-      // mirror to be updated alongside the SDK, rather than silently throwing at
-      // runtime in a fleet deployment.
-      const unsupported: never = method;
-      throw new Error(`Unsupported client authentication method: ${String(unsupported)}`);
-    }
-  }
-}
-
 /**
  * Discover the OAuth authorization-server origins for a resource (the MCP
  * connector URL). Tries RFC 9728 (Protected Resource Metadata) first to
@@ -350,20 +295,17 @@ function applyClientAuthentication(
  * preserving order.
  *
  * Best-effort — network errors at the protected-resource layer return
- * just the connector-origin fallback. SSRF-validated by the caller (the
- * fetcher itself doesn't enforce, since revocation discovery happens
- * post-auth in a trusted context).
+ * just the connector-origin fallback. `fetchImpl` is the caller's
+ * SSRF-guarded fetch, which validates the URL and every redirect hop.
  */
 async function discoverAuthorizationServerOrigins(
-  fetchImpl: typeof fetch,
+  fetchImpl: FetchLike,
   connectorOrigin: string,
-  allowInsecure: boolean,
 ): Promise<string[]> {
   const origins = new Set<string>();
   // 1. RFC 9728 — Protected Resource Metadata.
   try {
     const prMetadataUrl = `${connectorOrigin}/.well-known/oauth-protected-resource`;
-    validateConnectorUrl(new URL(prMetadataUrl), { allowInsecure });
     const res = await fetchImpl(prMetadataUrl);
     if (res.ok) {
       const body = (await res.json()) as { authorization_servers?: unknown };
@@ -402,7 +344,7 @@ async function discoverAuthorizationServerOrigins(
  * "none"` skip the secret).
  */
 async function postRevoke(
-  fetchImpl: typeof fetch,
+  fetchImpl: FetchLike,
   endpoint: string,
   token: string,
   tokenTypeHint: "access_token" | "refresh_token",
@@ -479,6 +421,23 @@ interface Deferred<T> {
   reject: (err: Error) => void;
 }
 
+/** The redirect URIs a stored client was registered with, when it carries any. */
+function registeredRedirectUris(info: OAuthClientInformationMixed): string[] | undefined {
+  const uris = "redirect_uris" in info ? info.redirect_uris : undefined;
+  return Array.isArray(uris) ? uris : undefined;
+}
+
+/**
+ * Whether a stored client is a Client ID Metadata Document client: its
+ * `client_id` is the document's `https` URL and it carries no redirect URIs of
+ * its own, the shape the SDK saves when a server takes a URL as the
+ * `client_id`. A registered client always carries the URIs it registered.
+ */
+function isMetadataDocumentClient(info: OAuthClientInformationMixed): boolean {
+  const uris = registeredRedirectUris(info);
+  return (uris === undefined || uris.length === 0) && isHttpsUrl(info.client_id);
+}
+
 function deferred<T>(): Deferred<T> {
   let resolve!: (value: T) => void;
   let reject!: (err: Error) => void;
@@ -490,6 +449,27 @@ function deferred<T>(): Deferred<T> {
 }
 
 /**
+ * `tokens` bound to `issuer` when they carry no `issuer` stamp of their own
+ * (SEP-2352; tokens saved before the SDK stamped them). The SDK binds an
+ * unstamped credential by saving its own copy back with the stamp, and that
+ * copy is a read from before any rotation a sibling landed since: saved, it
+ * would write a spent refresh token over the newer stored one. Stamping on
+ * read binds the credential the same way with no write. The stored record
+ * takes its stamp at the next refresh, whose result the SDK stamps.
+ */
+function withIssuerStamp(
+  tokens: OAuthTokens | undefined,
+  issuer: string | undefined,
+): StoredOAuthTokens | undefined {
+  if (!tokens || issuer === undefined) return tokens;
+  const stamped: StoredOAuthTokens = tokens;
+  return typeof stamped.issuer === "string" ? stamped : { ...stamped, issuer };
+}
+
+/** How many recently served refresh tokens a provider remembers (see `servedRefreshTokens`). */
+const SERVED_REFRESH_TOKENS_KEPT = 8;
+
+/**
  * OAuthClientProvider scoped to an `(owner, serverName)` pair. It owns the
  * OAuth state machine; {@link McpOAuthRecords} owns where the records it
  * persists live — the credential store, at the owner's scope, under the keys
@@ -497,7 +477,9 @@ function deferred<T>(): Deferred<T> {
  *
  *   mcp-oauth.<serverName>.client     — DCR result (OAuthClientInformationFull),
  *                                       carrying a `client_secret` for a
- *                                       confidential client
+ *                                       confidential client; or `{client_id,
+ *                                       issuer}` naming this instance's
+ *                                       client metadata document
  *   mcp-oauth.<serverName>.tokens     — OAuthTokens (access + refresh)
  *   mcp-oauth.<serverName>.verifier   — PKCE verifier. Overwritten by
  *                                       `saveCodeVerifier` on the next flow;
@@ -601,22 +583,35 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    */
   private interactiveAuthAllowed = false;
   private readonly staticClient?: WorkspaceOAuthProviderOptions["staticClient"];
+  private readonly metadataDocumentUrl?: string;
   private readonly scopes?: string[];
   private readonly additionalAuthorizationParams?: Record<string, string>;
   private readonly abortSignal?: AbortSignal;
   private readonly headlessAuthProbe: boolean;
-  /** Canonical origin of the fleet authorizer issuer, or undefined (off). */
-  private readonly fleetAuthorizerOrigin?: string;
-  /**
-   * SDK token-auth hook. Left `undefined` unless the fleet feature is
-   * configured (see constructor) — when unset, the SDK runs its own default
-   * client authentication and NO fleet code touches the token path. Assigned
-   * to {@link fleetTokenAuth} only when `fleetAuthorizerOrigin` is pinned.
-   */
-  addClientAuthentication?: NonNullable<OAuthClientProvider["addClientAuthentication"]>;
   /** Cached DCR result + tokens to avoid redundant store reads within a flow. */
-  private cachedClientInfo: OAuthClientInformationFull | null = null;
+  private cachedClientInfo: OAuthClientInformationMixed | null = null;
   private cachedTokens: OAuthTokens | null = null;
+  /**
+   * Counts every change to `cachedTokens` (a save caching its tokens, an
+   * invalidation or a dropped result clearing them). A store read fills the
+   * cache only when no change landed while it ran, so a read that began before
+   * a save never overwrites the newer tokens that save cached.
+   */
+  private cachedTokensGeneration = 0;
+  /**
+   * The tail of this provider's token saves. Saves run one at a time, so a
+   * save's stale check never reads the store before a sibling's write lands:
+   * a sibling sets `cachedTokens` before its write, and a caller that refreshed
+   * from that cache would otherwise see the older stored token, drop the newer
+   * result as stale, and let the sibling's older write win.
+   */
+  private savingTokens: Promise<void> = Promise.resolve();
+  /**
+   * The refresh tokens recent `tokens()` calls handed the SDK, most recent last.
+   * An `invalid_grant` the SDK answers by invalidating was for one of these; the
+   * refresh fetch records which (`refreshTokenRefusal`).
+   */
+  private readonly servedRefreshTokens = new Set<string>();
   /**
    * In-flight DCR coalesce. Set in `clientInformation()` just before it
    * returns `undefined` (which tells the SDK to do DCR). Resolved by the
@@ -631,7 +626,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    * so the `pendingFlow`-keyed coalesce (state/verifier/url) can't cover
    * it — DCR needs its own coalesce slot. Cleared after first save.
    */
-  private dcrInFlight: Deferred<OAuthClientInformationFull | undefined> | null = null;
+  private dcrInFlight: Deferred<OAuthClientInformationMixed | undefined> | null = null;
   /**
    * The in-flight OAuth flow. Set by `state()` to a provider-local deferred
    * (used by headless flows that resolve in `redirectToAuthorization`). On
@@ -658,8 +653,8 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    * it atomic — no lock primitives needed.
    */
   private pendingFlow: {
-    promise: Promise<string>;
-    deferred?: Deferred<string>;
+    promise: Promise<AuthorizationResponse>;
+    deferred?: Deferred<AuthorizationResponse>;
     /** First saveCodeVerifier wins; subsequent concurrent calls no-op. */
     verifier?: string;
     /** First redirectToAuthorization wins; subsequent calls throw without re-capturing. */
@@ -686,6 +681,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     this.onInteractiveAuthRequired = opts.onInteractiveAuthRequired;
     this.onAuthLost = opts.onAuthLost;
     this.staticClient = opts.staticClient;
+    this.metadataDocumentUrl = opts.clientMetadataUrl;
     this.scopes = opts.scopes;
     // Validate at construction so a bad config fails fast — same boundary
     // discipline as `assertSafeOwnerId`.
@@ -693,26 +689,6 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     this.additionalAuthorizationParams = opts.additionalAuthorizationParams;
     this.abortSignal = opts.abortSignal;
     this.headlessAuthProbe = opts.headlessAuthProbe === true;
-    // Pin the fleet authorizer's origin once, at construction — the token-auth
-    // hook compares against this and never against caller-supplied values, so a
-    // vendor token endpoint can't trick the provider into attaching the assertion.
-    this.fleetAuthorizerOrigin = opts.fleetAuthorizerIssuer
-      ? originOf(opts.fleetAuthorizerIssuer)
-      : undefined;
-    if (opts.fleetAuthorizerIssuer && !this.fleetAuthorizerOrigin) {
-      // Configured but unparseable: the feature disables itself (fails closed).
-      // Warn so a misconfigured NB_FLEET_AUTHORIZER_ISSUER is visible, not silent.
-      log.warn(
-        `[oauth] fleetAuthorizerIssuer is set but not a valid URL (${opts.fleetAuthorizerIssuer}) — fleet tenant assertion disabled`,
-      );
-    }
-    // Install the token-auth hook ONLY when the fleet feature is active. The SDK
-    // uses this hook IN PLACE OF its default client auth, so leaving it undefined
-    // for non-fleet (every local / self-host) deployments keeps them on the SDK's
-    // own tested path — no fleet code in the token exchange at all.
-    if (this.fleetAuthorizerOrigin) {
-      this.addClientAuthentication = this.fleetTokenAuth;
-    }
 
     // Owner id and server name both compose into a credential-store key.
     // Callers pre-validate (`validateServerName` /
@@ -766,7 +742,33 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     // for the cases that actually reach it, the stored value equals callbackUrl
     // (a host-drifted client is re-registered for the current host before its
     // interactive flow runs; see `clientInformation`).
-    return this.cachedClientInfo?.redirect_uris?.[0] ?? this.callbackUrl;
+    const stored = this.cachedClientInfo
+      ? registeredRedirectUris(this.cachedClientInfo)
+      : undefined;
+    return stored?.[0] ?? this.callbackUrl;
+  }
+
+  /**
+   * How this client authenticates at the token endpoint: the static client's
+   * configured method, else `client_secret_post` when it has a secret, else
+   * `none` (public PKCE client, and every DCR registration). One source for
+   * both `clientMetadata` and the static `clientInformation()`.
+   */
+  private get tokenEndpointAuthMethod(): "none" | "client_secret_post" | "client_secret_basic" {
+    return (
+      this.staticClient?.tokenEndpointAuthMethod ??
+      (this.staticClient?.clientSecret ? "client_secret_post" : "none")
+    );
+  }
+
+  /**
+   * The SDK reads this when it holds no client for the server: it uses the URL
+   * as the `client_id` when the server's metadata advertises
+   * `client_id_metadata_document_supported`, and registers dynamically
+   * otherwise. A pre-registered client is never replaced by either.
+   */
+  get clientMetadataUrl(): string | undefined {
+    return this.staticClient ? undefined : this.metadataDocumentUrl;
   }
 
   get clientMetadata(): OAuthClientMetadata {
@@ -780,9 +782,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
       redirect_uris: [this.callbackUrl],
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
-      token_endpoint_auth_method:
-        this.staticClient?.tokenEndpointAuthMethod ??
-        (this.staticClient?.clientSecret ? "client_secret_post" : "none"),
+      token_endpoint_auth_method: this.tokenEndpointAuthMethod,
     };
     // Track A: requested OAuth scopes flow into the SDK's authorize URL
     // build via the standard `scope` field on clientMetadata. Joined with
@@ -810,7 +810,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     // `redirectToAuthorization`. The interactive branch replaces the
     // promise with the flow-registry's promise so the HTTP callback route
     // is the resolver.
-    const d = deferred<string>();
+    const d = deferred<AuthorizationResponse>();
     this.pendingFlow = { promise: d.promise, deferred: d };
     this.currentState = s;
     this.identityScopesRefused = false;
@@ -841,6 +841,12 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
         ...(this.staticClient.clientSecret
           ? { client_secret: this.staticClient.clientSecret }
           : {}),
+        // The SDK picks token-request client auth from the client information
+        // alone (`selectClientAuthMethod`), never from `clientMetadata`. Without
+        // the method here, a client with a secret gets `client_secret_basic`
+        // whenever the server advertises it, which some servers accept on the
+        // code exchange and reject on the refresh grant.
+        token_endpoint_auth_method: this.tokenEndpointAuthMethod,
       };
       return info;
     }
@@ -852,7 +858,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     // scope: every member authenticates as the same NimbleBrain OAuth client.)
     const data =
       this.cachedClientInfo ??
-      (await this.records.read<OAuthClientInformationFull>("client", {
+      (await this.records.read<OAuthClientInformationMixed>("client", {
         caller: "oauth:client",
         purpose: `client authentication for ${this.serverName}`,
       }));
@@ -872,7 +878,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     // undefined so the SDK's auth() chain fails cleanly rather than seeding
     // a deferred no one will resolve.
     if (this.abortSignal?.aborted) return undefined;
-    const d = deferred<OAuthClientInformationFull | undefined>();
+    const d = deferred<OAuthClientInformationMixed | undefined>();
     this.dcrInFlight = d;
     // Liveness: tie the deferred to the lifecycle's abortSignal so an
     // abort (timeout, explicit cancel, lifecycle teardown after a failed
@@ -913,8 +919,9 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    * Performs the discard side effects (cache clear + delete) inline.
    */
   private async resolveStoredClient(
-    data: OAuthClientInformationFull,
-  ): Promise<OAuthClientInformationFull | null> {
+    data: OAuthClientInformationMixed,
+  ): Promise<OAuthClientInformationMixed | null> {
+    if (isMetadataDocumentClient(data)) return this.resolveMetadataDocumentClient(data);
     if (!this.hasUsableRedirectUris(data)) {
       // Structurally corrupt (missing / empty / non-array redirect_uris):
       // unusable at /authorize. Drop it so the SDK re-registers.
@@ -935,7 +942,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
         log.debug(
           "mcp",
           `[oauth] ${this.serverName} honoring registered redirect_uri ${
-            data.redirect_uris?.[0]
+            registeredRedirectUris(data)?.[0]
           } (current callback ${this.callbackUrl}) — registration is immutable; refresh reuses client_id`,
         );
       }
@@ -951,8 +958,35 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     // discard-on-every-read that caused the crash loop.
     log.warn(
       `[oauth] ${this.serverName} redirect_uri drift on user-initiated reauth (registered=${
-        data.redirect_uris?.[0] ?? "<none>"
+        registeredRedirectUris(data)?.[0] ?? "<none>"
       }, current=${this.callbackUrl}) — re-registering for the current host`,
+    );
+    this.cachedClientInfo = null;
+    await this.records.delete("client");
+    return null;
+  }
+
+  /**
+   * The fate of a stored client whose `client_id` is a metadata document's
+   * URL. It carries no `redirect_uris`: they are the document's, which lists
+   * this instance's callback. The rule is the registered client's, keyed on
+   * the document URL instead of the redirect URI: honor it while it names the
+   * document this instance serves, and on every background path, since a
+   * refresh sends only the `client_id`; on a user-initiated flow that finds
+   * another URL (the public origin moved, or the document was turned off),
+   * discard it so the SDK picks a client for the current origin.
+   */
+  private async resolveMetadataDocumentClient(
+    data: OAuthClientInformationMixed,
+  ): Promise<OAuthClientInformationMixed | null> {
+    if (data.client_id === this.clientMetadataUrl || !this.interactiveAuthAllowed) {
+      this.cachedClientInfo = data;
+      return data;
+    }
+    log.warn(
+      `[oauth] ${this.serverName} stored client names metadata document ${data.client_id}, not the one this instance serves (${
+        this.clientMetadataUrl ?? "none"
+      }) — discarding on user-initiated reauth so the next flow uses the current one`,
     );
     this.cachedClientInfo = null;
     await this.records.delete("client");
@@ -972,8 +1006,8 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    * the silent/background path; re-register only on a user-initiated interactive
    * reauth). See {@link redirectUriMatchesCurrent}.
    */
-  private hasUsableRedirectUris(info: OAuthClientInformationFull): boolean {
-    const uris = info.redirect_uris;
+  private hasUsableRedirectUris(info: OAuthClientInformationMixed): boolean {
+    const uris = registeredRedirectUris(info);
     return Array.isArray(uris) && uris.length > 0;
   }
 
@@ -984,8 +1018,8 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    * and to decide whether a USER-INITIATED interactive reauth must re-register
    * against the current host.
    */
-  private redirectUriMatchesCurrent(info: OAuthClientInformationFull): boolean {
-    const uris = info.redirect_uris;
+  private redirectUriMatchesCurrent(info: OAuthClientInformationMixed): boolean {
+    const uris = registeredRedirectUris(info);
     if (!Array.isArray(uris) || uris.length === 0) return false;
     return uris.some((u) => {
       try {
@@ -996,7 +1030,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     });
   }
 
-  async saveClientInformation(info: OAuthClientInformationFull): Promise<void> {
+  async saveClientInformation(info: OAuthClientInformationMixed): Promise<void> {
     // Track A: pre-registered clients are immutable from the SDK's
     // perspective — DCR is the only path that calls saveClientInformation,
     // and we don't run DCR when staticClient is set. No-op here so a
@@ -1041,8 +1075,9 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    *
    * `ctx.issuer` is the authorization server a provider would key persisted
    * credentials by. This one has nothing to key: a provider instance is already
-   * scoped to one (workspace, server) pair and holds exactly one token set, so
-   * the parameter is accepted and ignored.
+   * scoped to one (workspace, server) pair and holds exactly one token set. It
+   * only stamps that issuer on tokens stored without one (`withIssuerStamp`),
+   * so the SDK never saves a stamped copy of a read back over a rotation.
    *
    * Every SDK-side read is a `"transport"` read for audit purposes: one
    * `tokens()` serves both presenting the access token and exchanging the
@@ -1050,23 +1085,65 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    * after the read — so a separate `"refresh"` purpose would be a guess. The
    * one call site that knows better goes through `readTokens` directly.
    */
-  async tokens(_ctx?: OAuthClientInformationContext): Promise<OAuthTokens | undefined> {
-    return this.readTokens("transport");
+  async tokens(ctx?: OAuthClientInformationContext): Promise<StoredOAuthTokens | undefined> {
+    const tokens = withIssuerStamp(await this.readTokens("transport"), ctx?.issuer);
+    const refresh = tokens?.refresh_token;
+    if (refresh) {
+      this.servedRefreshTokens.delete(refresh);
+      this.servedRefreshTokens.add(refresh);
+      if (this.servedRefreshTokens.size > SERVED_REFRESH_TOKENS_KEPT) {
+        const oldest = this.servedRefreshTokens.values().next().value;
+        if (oldest !== undefined) this.servedRefreshTokens.delete(oldest);
+      }
+    }
+    return tokens;
   }
 
-  /** The token read proper. `purpose` is what the audit line says it was for. */
+  /**
+   * The token read proper. `purpose` is what the audit line says it was for.
+   *
+   * A store read that a cache change overtook is read again: the change may be
+   * a save whose newer tokens the read predates, or an invalidation of the
+   * tokens the read returned. Caching that read would serve a superseded token.
+   */
   private async readTokens(purpose: "transport" | "revoke"): Promise<OAuthTokens | undefined> {
-    if (this.cachedTokens) return this.cachedTokens;
-    const data = await this.records.read<OAuthTokens>("tokens", {
-      caller: "oauth:tokens",
-      purpose: `${purpose} ${this.serverName}`,
-    });
-    if (data) this.cachedTokens = data;
-    return data ?? undefined;
+    for (;;) {
+      if (this.cachedTokens) return this.cachedTokens;
+      const generation = this.cachedTokensGeneration;
+      const data = await this.records.read<OAuthTokens>("tokens", {
+        caller: "oauth:tokens",
+        purpose: `${purpose} ${this.serverName}`,
+      });
+      if (this.cachedTokensGeneration !== generation) continue;
+      if (data) this.cachedTokens = data;
+      return data ?? undefined;
+    }
   }
 
-  async saveTokens(tokens: OAuthTokens): Promise<void> {
+  /** Set or clear the token cache, marking the change for reads in flight. */
+  private setCachedTokens(tokens: OAuthTokens | null): void {
     this.cachedTokens = tokens;
+    this.cachedTokensGeneration++;
+  }
+
+  saveTokens(tokens: OAuthTokens): Promise<void> {
+    const saved = this.savingTokens.then(() => this.saveTokensInTurn(tokens));
+    this.savingTokens = saved.catch(() => {});
+    return saved;
+  }
+
+  private async saveTokensInTurn(tokens: OAuthTokens): Promise<void> {
+    // A refresh result answers for the refresh token its exchange spent, which
+    // the refresh fetch recorded against the token the result carries. When the
+    // store holds neither the spent token nor this result's, the result is for
+    // a stale copy (a replayed exchange, or one that settled after a later
+    // rotation landed): writing it would roll the credential back to a token the
+    // vendor has since revoked. Drop this provider's copy so its next read takes
+    // the stored one.
+    const received = tokens.refresh_token;
+    const spent = this.exchangingCode || !received ? undefined : spentRefreshTokenHash(received);
+    if (await this.droppedStaleResult(received, spent)) return;
+    this.setCachedTokens(tokens);
     // Fresh tokens landed — a subsequent auth loss is a NEW episode, so
     // re-arm the one-shot `notifyAuthLost` guard. Without this, a connection
     // that went reauth_required, reconnected, then expired again would never
@@ -1079,8 +1156,8 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
       await this.records.delete("auth_lost");
     }
 
-    // Connector OAuth health — redacted (booleans + lifetime only, never token
-    // values). A token response carrying no refresh_token means the connection
+    // Connector OAuth health — token hash tags and lifetime only, never token
+    // values. A token response carrying no refresh_token means the connection
     // CANNOT refresh: it dies at access-token expiry and needs a full reconnect
     // every time. That silently degrades scheduled tasks (a daily run
     // lands after the access token has expired → dead connector). The usual
@@ -1092,13 +1169,13 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     // here means the connection stays refreshable across refreshes, and the warn
     // fires only for a genuinely non-refreshable connection, at connect time, by
     // name.
-    const hasRefreshToken =
-      typeof tokens.refresh_token === "string" && tokens.refresh_token.length > 0;
-    if (hasRefreshToken) {
-      log.debug(
-        "mcp",
-        `[oauth] ${this.serverName} tokens saved: refreshable=true expires_in=${tokens.expires_in ?? "?"}`,
-      );
+    if (received) {
+      this.logRefreshOutcome("saved", {
+        grant: this.savedGrant(spent),
+        spent_refresh_hash: spent?.slice(0, 8),
+        received_refresh_hash: refreshTokenTag(received),
+        expires_in: tokens.expires_in,
+      });
     } else {
       log.warn(
         `[oauth] ${this.serverName} token exchange returned NO refresh_token ` +
@@ -1249,7 +1326,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
   }
 
   /**
-   * Run `finish` — the transport's `finishAuth(code)`, which exchanges the
+   * Run `finish` — the transport's `finishAuth(code, iss)`, which exchanges the
    * authorization code and lands the tokens through `saveTokens` — marked as a
    * code exchange, so `saveTokens` treats the tokens as a new sign-in.
    */
@@ -1349,68 +1426,6 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     if (!data) throw new Error("PKCE code verifier missing — OAuth flow corrupted");
     return data.codeVerifier;
   }
-
-  /**
-   * Fleet token-auth hook. Installed as `addClientAuthentication` ONLY when the
-   * fleet feature is configured (see constructor) — never on a local / self-host
-   * deployment. The SDK calls `addClientAuthentication` IN PLACE OF its built-in
-   * client authentication (auth.js executeTokenRequest:
-   * `if (addClientAuthentication) … else <default> …`), so once installed this
-   * provider owns client auth on EVERY token endpoint it talks to. We therefore:
-   *   1. always apply the standard OAuth 2.1 client auth the SDK would have
-   *      (client_id / client_secret per the negotiated method), then
-   *   2. additionally present the fleet tenant assertion — but ONLY to the
-   *      fleet authorizer's token endpoint.
-   * Because it's only installed in fleet deployments, none of this runs (and the
-   * {@link applyClientAuthentication} SDK-mirror carries no drift risk) for the
-   * local path.
-   *
-   * The assertion binds this tenant's identity to the flow's PKCE
-   * `code_challenge` (= SHA256(code_verifier)); the authorizer verifies the MAC
-   * and mints the proven `tenant_id`. A tenant-key signature must never leak to
-   * a vendor token endpoint, hence the origin guard.
-   *
-   * A bound arrow property, NOT a prototype method: the SDK's `auth()` flow
-   * destructures it off the provider
-   * (`addClientAuthentication: provider.addClientAuthentication`) and invokes it
-   * unbound, so a plain method would lose `this`.
-   */
-  private readonly fleetTokenAuth = async (
-    headers: Headers,
-    params: URLSearchParams,
-    url: string | URL,
-    metadata?: AuthorizationServerMetadata,
-  ): Promise<void> => {
-    // (1) Reproduce the SDK's default client authentication. Without this, the
-    // token request would carry no client_id/secret and every exchange fails.
-    const clientInformation = await this.clientInformation();
-    if (clientInformation) {
-      const supported = metadata?.token_endpoint_auth_methods_supported ?? [];
-      applyClientAuthentication(
-        selectClientAuthMethod(clientInformation, supported),
-        clientInformation,
-        headers,
-        params,
-      );
-    }
-
-    // (2) Fleet tenant assertion — only for the fleet authorizer's endpoint.
-    if (!this.fleetAuthorizerOrigin) return;
-    // The token endpoint we're POSTing to must belong to the fleet authorizer.
-    if (originOf(url) !== this.fleetAuthorizerOrigin) return;
-
-    // `inner` binds the assertion to THIS PKCE flow. The token request already
-    // carries `code_verifier`; the bound challenge is its S256 hash, which is
-    // exactly what the authorizer stored at /authorize. The SDK also invokes
-    // this hook on the refresh grant, which has no `code_verifier` — so refresh
-    // requests are intentionally left unasserted (PKCE binding can't exist on
-    // refresh). The fleet authorizer must not require an assertion on refresh.
-    const verifier = params.get("code_verifier");
-    if (!verifier) return;
-    const inner = createHash("sha256").update(verifier).digest("base64url");
-
-    params.set("tenant_assertion", buildTenantAssertion({ inner }));
-  };
 
   async redirectToAuthorization(url: URL): Promise<void> {
     if (!this.pendingFlow) {
@@ -1611,7 +1626,10 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    * through to the interactive branch. Throws (rejecting `d`) for authz-server
    * errors and SSRF blocks; swallows network failures and returns `false`.
    */
-  private async probeHeadlessRedirect(url: URL, d: Deferred<string> | undefined): Promise<boolean> {
+  private async probeHeadlessRedirect(
+    url: URL,
+    d: Deferred<AuthorizationResponse> | undefined,
+  ): Promise<boolean> {
     if (!this.headlessAuthProbe) return false;
     const MAX_HOPS = 10;
     let current = url;
@@ -1645,17 +1663,20 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    */
   private async followHeadlessHop(
     current: URL,
-    d: Deferred<string> | undefined,
+    d: Deferred<AuthorizationResponse> | undefined,
     hop: number,
   ): Promise<{ resolved?: boolean; next?: URL }> {
     this.validateProbeHop(current);
     // Honor lifecycle's timeout: when the controller aborts, the in-flight TCP
     // read terminates with an AbortError instead of running its full network
     // timeout in the background.
-    const res = await fetch(current.toString(), {
+    // Dialed at the host alias on a local install; the hop was validated, and
+    // the next one resolves, against `current` as stored.
+    const dial = loopbackDial(current, {
       redirect: "manual",
       ...(this.abortSignal ? { signal: this.abortSignal } : {}),
     });
+    const res = await fetch(dial.url.toString(), dial.init);
     // Non-redirect response — provider sent us a login page (200) or an error
     // (4xx/5xx). Not headless.
     if (res.status < 300 || res.status >= 400) return {};
@@ -1695,17 +1716,18 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    */
   private consumeHeadlessCallback(
     next: URL,
-    d: Deferred<string> | undefined,
+    d: Deferred<AuthorizationResponse> | undefined,
     hop: number,
   ): boolean {
     const code = next.searchParams.get("code");
+    const iss = next.searchParams.get("iss");
     const errParam = next.searchParams.get("error");
     if (code) {
       log.debug(
         "mcp",
         `[oauth] headless flow: ${this.serverName} got code=${code.slice(0, 8)}… after ${hop + 1} hop(s)`,
       );
-      d?.resolve(code);
+      d?.resolve(iss === null ? { code } : { code, iss });
       return true;
     }
     if (errParam) {
@@ -1750,9 +1772,13 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
         this.dcrInFlight = null;
       }
     }
+    if (scope === "tokens" && (await this.keptStoredTokens())) return;
     if (scope === "all" || scope === "tokens") {
-      this.cachedTokens = null;
+      this.setCachedTokens(null);
       await this.records.delete("tokens");
+      // A read that began during the delete may have cached the tokens it was
+      // deleting; clearing again drops that copy and sends such a read round.
+      this.setCachedTokens(null);
       // The identity record is bound 1:1 with tokens — when tokens go, the
       // captured identity is no longer meaningful (the user might
       // re-auth as someone else next time).
@@ -1764,16 +1790,108 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     // 'discovery' is SDK-internal metadata; we don't persist it.
   }
 
+  /**
+   * Drop a refresh result answering for a token the store has moved past: the
+   * store holds neither `spent` (the hash of the token its exchange spent) nor
+   * `received` (the token it carries). True when dropped.
+   */
+  private async droppedStaleResult(
+    received: string | undefined,
+    spent: string | undefined,
+  ): Promise<boolean> {
+    if (received === undefined || spent === undefined) return false;
+    const stored = await this.storedRefreshToken("save");
+    if (stored === undefined || stored === received || refreshTokenHash(stored) === spent) {
+      return false;
+    }
+    this.setCachedTokens(null);
+    this.logRefreshOutcome("dropped-stale", {
+      spent_refresh_hash: spent.slice(0, 8),
+      received_refresh_hash: refreshTokenTag(received),
+      stored_refresh_hash: refreshTokenTag(stored),
+    });
+    return true;
+  }
+
+  /** The grant a saved token response came from, when known. */
+  private savedGrant(spent: string | undefined): string | undefined {
+    if (this.exchangingCode) return "authorization_code";
+    return spent === undefined ? undefined : "refresh_token";
+  }
+
+  /**
+   * Whether an invalidation of the tokens keeps the stored ones. The SDK answers
+   * `invalid_grant` by invalidating the tokens and authorizing again, and the
+   * refresh fetch recorded which token the vendor refused. When that was a
+   * token this provider served and the store holds a different, unrefused one,
+   * the refused token was a copy someone else had since rotated (a stale cache,
+   * another transport, another pod), and the stored credential is good: drop
+   * only this provider's copy, so the SDK's retry reads the stored tokens and
+   * refreshes with those.
+   */
+  private async keptStoredTokens(): Promise<boolean> {
+    const stored = await this.storedRefreshToken("invalidate");
+    if (stored === undefined) return false;
+    const storedRefusal = refreshTokenRefusal(stored);
+    const refusedServed = [...this.servedRefreshTokens]
+      .reverse()
+      .find((token) => refreshTokenRefusal(token) !== undefined);
+    if (storedRefusal !== undefined || refusedServed === undefined) {
+      this.logRefreshOutcome("invalidated", {
+        error: storedRefusal,
+        stored_refresh_hash: refreshTokenTag(stored),
+      });
+      return false;
+    }
+    this.setCachedTokens(null);
+    this.logRefreshOutcome("kept-stored", {
+      error: refreshTokenRefusal(refusedServed),
+      spent_refresh_hash: refreshTokenTag(refusedServed),
+      stored_refresh_hash: refreshTokenTag(stored),
+    });
+    return true;
+  }
+
+  /**
+   * The stored refresh token, read from the store past the cache: it reflects a
+   * rotation that landed after this provider read its copy.
+   */
+  private async storedRefreshToken(purpose: "save" | "invalidate"): Promise<string | undefined> {
+    const stored = await this.records.read<OAuthTokens>("tokens", {
+      caller: "oauth:tokens",
+      purpose: `${purpose} ${this.serverName}`,
+    });
+    return stored?.refresh_token;
+  }
+
+  /**
+   * One info line per refresh outcome, attributed to this connector and owner.
+   * Tokens appear only as hash tags (`refreshTokenTag`), never as values.
+   */
+  private logRefreshOutcome(
+    outcome: "saved" | "dropped-stale" | "invalidated" | "kept-stored",
+    fields: Record<string, string | number | undefined>,
+  ): void {
+    log.info(`[oauth] ${this.serverName} refresh ${outcome}`, {
+      connector: this.serverName,
+      owner_type: this.owner.type,
+      owner_id: this.owner.type === "workspace" ? this.owner.wsId : this.owner.userId,
+      outcome,
+      ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)),
+    });
+  }
+
   // ── Extensions used by McpSource.start() ──────────────────────────
 
   /**
-   * Await the in-flight authorization to yield an authorization code.
-   * Called by `McpSource.start()` after catching `UnauthorizedError` so it
-   * can then call `transport.finishAuth(code)` and retry `connect()`.
+   * Await the in-flight authorization to yield its response: the code and,
+   * from an RFC 9207 server, its `iss`. Called by `McpSource.start()` after
+   * catching `UnauthorizedError` so it can then call
+   * `transport.finishAuth(code, iss)` and retry `connect()`.
    *
    * Fails fast if the flow was rejected (e.g., interactive OAuth).
    */
-  async awaitPendingFlow(): Promise<string> {
+  async awaitPendingFlow(): Promise<AuthorizationResponse> {
     if (!this.pendingFlow) {
       throw new Error(
         "[workspace-oauth-provider] awaitPendingFlow called with no active flow — " +
@@ -1802,7 +1920,9 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    * Order of operations:
    *
    *   1. Read the stored tokens + DCR client info (or static client
-   *      from `oauthClient` / cached in-memory).
+   *      from `oauthClient` / cached in-memory). A sealed record that
+   *      cannot open skips revocation and goes straight to step 4,
+   *      clearing every record and reporting `error`.
    *   2. Discover the AS's `revocation_endpoint` via the well-known
    *      OAuth metadata path: `<server-origin>/.well-known/oauth-authorization-server`.
    *      We bind discovery to the connector URL's origin since that's the
@@ -1838,11 +1958,18 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     // No caller in this path sets its own `init.signal`, so the spread
     // is unambiguous.
     const signal = this.abortSignal;
-    const fetcher: typeof fetch = signal
-      ? (((input, init) => baseFetcher(input, { ...init, signal })) as typeof fetch)
-      : baseFetcher;
-    const tokens = await this.readTokens("revoke");
-    const clientInfo = await this.clientInformation();
+    const fetcher: FetchLike = (input, init) =>
+      baseFetcher(input, signal ? { ...init, signal } : init);
+    // Discovery URLs come from the connector and from remote metadata, so
+    // discovery runs through the guard every connector request uses: each URL
+    // and each redirect hop is validated, and only same-origin hops are
+    // followed. The RFC 7009 POSTs carry credentials and follow no redirect
+    // at all (`postRevoke`), so they use `fetcher` against an endpoint
+    // validated in `fetchRevocationEndpoint`.
+    const discoveryFetch = createSsrfGuardedFetch(fetcher, {
+      allowInsecure: this.allowInsecureRemotes,
+      fleetInternal: false,
+    });
     const result: {
       revoked: { access?: boolean; refresh?: boolean };
       deletedLocal: boolean;
@@ -1851,6 +1978,24 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
       revoked: {},
       deletedLocal: false,
     };
+    let tokens: OAuthTokens | undefined;
+    let clientInfo: OAuthClientInformationMixed | undefined;
+    try {
+      tokens = await this.readTokens("revoke");
+      clientInfo = await this.clientInformation();
+    } catch (err) {
+      if (!(err instanceof CredentialSealError)) throw err;
+      // Disconnect deliberately discards local credentials. A sealed record
+      // that cannot open prevents upstream revocation, but must not strand the
+      // connection in a state where Connect reads the same broken record.
+      log.warn(
+        `[oauth] ${this.serverName} skipping upstream revoke: stored credentials could not open (${err.reason}). Local records will be cleared.`,
+      );
+      await this.invalidateCredentials("all");
+      result.deletedLocal = true;
+      result.error = "Stored OAuth credentials could not be opened; upstream revocation skipped";
+      return result;
+    }
 
     // No tokens to revoke — just clear local state.
     if (!tokens) {
@@ -1862,7 +2007,10 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
 
     // Discover the revocation endpoint (best-effort — undefined when the server
     // advertises none, in which case there's nothing to revoke upstream).
-    const revocationEndpoint = await this.discoverRevocationEndpoint(fetcher, opts.connectorUrl);
+    const revocationEndpoint = await this.discoverRevocationEndpoint(
+      discoveryFetch,
+      opts.connectorUrl,
+    );
 
     if (!clientInfo) {
       // `clientInformation()` returned undefined despite tokens being
@@ -1917,16 +2065,12 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    *      that co-locate the AS with the resource (Granola, Notion, HubSpot).
    */
   private async discoverRevocationEndpoint(
-    fetcher: typeof fetch,
+    fetcher: FetchLike,
     connectorUrl: string,
   ): Promise<string | undefined> {
     try {
       const connectorOrigin = new URL(connectorUrl).origin;
-      const asOrigins = await discoverAuthorizationServerOrigins(
-        fetcher,
-        connectorOrigin,
-        this.allowInsecureRemotes,
-      );
+      const asOrigins = await discoverAuthorizationServerOrigins(fetcher, connectorOrigin);
       // Try each AS in order. First one that advertises a usable
       // revocation_endpoint (a well-formed URL that passes SSRF/scheme
       // validation) wins. An AS whose endpoint is malformed, relative, or
@@ -1949,21 +2093,18 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    * undefined (SSRF-blocked, unreachable, non-2xx, or not advertised).
    */
   private async fetchRevocationEndpoint(
-    fetcher: typeof fetch,
+    fetcher: FetchLike,
     asOrigin: string,
   ): Promise<string | undefined> {
     const metadataUrl = `${asOrigin}/.well-known/oauth-authorization-server`;
     try {
-      validateConnectorUrl(new URL(metadataUrl), {
-        allowInsecure: this.allowInsecureRemotes,
-      });
       const res = await fetcher(metadataUrl);
       if (!res.ok) return undefined;
       const meta = (await res.json()) as { revocation_endpoint?: unknown };
       if (typeof meta.revocation_endpoint === "string") {
         // The endpoint is a URL lifted from the (attacker-influenceable) AS
         // metadata *body* — an independent target from the metadata URL
-        // validated above, and one we POST the refresh token + client_secret
+        // the guarded fetch validated, and one we POST the refresh token + client_secret
         // to. Re-validate it against the same SSRF/scheme rules so a
         // malicious server can't point revocation at a private/metadata
         // address or a non-HTTPS host. A malformed or rejected endpoint
@@ -1995,7 +2136,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    * `result.error` so disconnect continues to local cleanup.
    */
   private async revokeTokenPair(
-    fetcher: typeof fetch,
+    fetcher: FetchLike,
     endpoint: string,
     tokens: OAuthTokens,
     clientInfo: OAuthClientInformationMixed,

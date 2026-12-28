@@ -19,7 +19,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { ACTION_METHOD } from "../../web/src/bridge/extensions.ts";
+import { OPEN_CONNECTOR_SETTINGS_METHOD, OPEN_METHOD } from "../../web/src/bridge/extensions.ts";
 import { buildHostCapabilities } from "../../web/src/bridge/host-capabilities.ts";
 import { validateAppToHostMessage } from "../../web/src/bridge/validate.ts";
 
@@ -202,12 +202,17 @@ function expectAllCapturedValid(): void {
 describe("Synapse SDK ⇄ host bridge schema parity", () => {
   it("ui/initialize handshake envelope passes the bridge validator", async () => {
     const { connect } = await import("@nimblebrain/synapse");
-    void connect({ name: "test-app", version: "1.0.0" });
+    const pending = connect({ name: "test-app", version: "1.0.0" });
     await flush();
     const init = lastEnvelopeWithMethod("ui/initialize");
     expect(init, "SDK must emit ui/initialize on instantiation").toBeDefined();
     const v = validateAppToHostMessage(init);
     expect(v.ok, `initialize: ${v.reason}`).toBe(true);
+    // `ui/initialize` carries the SDK's 60s request deadline. Left unanswered,
+    // `connect()` rejects a minute later, in whichever test file is running
+    // then, and bun fails that test for an error it did not raise.
+    completeHandshake();
+    await pending;
   });
 
   it("ui/notifications/initialized notification passes the validator", async () => {
@@ -291,27 +296,41 @@ describe("Synapse SDK ⇄ host bridge schema parity", () => {
     expect(v.ok, `ui/message: ${v.reason}`).toBe(true);
   });
 
-  it("action() emits a schema-valid ai.nimblebrain/action envelope", async () => {
-    const { action } = await import("@nimblebrain/synapse");
+  it("open() emits a schema-valid ai.nimblebrain/open request", async () => {
+    const { open } = await import("@nimblebrain/synapse");
     const app = await connectAndHandshake();
 
-    action(app, "openConversation", { id: "abc-123" });
+    void open(app, "conversation://abc-123");
+    await flush();
 
-    const env = lastEnvelopeWithMethod(ACTION_METHOD);
+    const env = lastEnvelopeWithMethod(OPEN_METHOD);
     expect(env).toBeDefined();
     const v = validateAppToHostMessage(env);
-    expect(v.ok, `${ACTION_METHOD}: ${v.reason}`).toBe(true);
+    expect(v.ok, `${OPEN_METHOD}: ${v.reason}`).toBe(true);
+  });
+
+  it("openConnectorSettings() emits a schema-valid request", async () => {
+    const { openConnectorSettings } = await import("@nimblebrain/synapse");
+    const app = await connectAndHandshake();
+
+    void openConnectorSettings(app);
+    await flush();
+
+    const env = lastEnvelopeWithMethod(OPEN_CONNECTOR_SETTINGS_METHOD);
+    expect(env).toBeDefined();
+    const v = validateAppToHostMessage(env);
+    expect(v.ok, `${OPEN_CONNECTOR_SETTINGS_METHOD}: ${v.reason}`).toBe(true);
   });
 
   it("every envelope captured during a typical session validates", async () => {
-    // Aggregate check: nothing the SDK emits across init + a call + an action
+    // Aggregate check: nothing the SDK emits across init + a call + an open
     // is allowed to be malformed. This catches drift in envelopes we didn't
     // think to test individually (e.g., size-changed notifications).
-    const { action } = await import("@nimblebrain/synapse");
+    const { open } = await import("@nimblebrain/synapse");
     const app = await connectAndHandshake();
 
     void app.callTool("report", {});
-    action(app, "openConversation", { id: "x" });
+    void open(app, "conversation://x");
     await flush();
 
     expectAllCapturedValid();

@@ -33,15 +33,12 @@ import {
   _resetSmitheryConfigForTest,
   validateSmitheryConfig,
 } from "../../src/connectors/providers/smithery/config.ts";
-import { _resetBouncerModeForTest } from "../../src/oauth/bouncer-config.ts";
 
 const ENV_KEYS = [
   "COMPOSIO_API_KEY",
   "COMPOSIO_API_BASE_URL",
   "COMPOSIO_MONITOR_ENABLED",
   "NB_TENANT_ID",
-  "NB_OAUTH_BOUNCER_CALLBACK_URL",
-  "NB_OAUTH_BOUNCER_TENANT_KEY",
   "SMITHERY_API_KEY",
   "SMITHERY_NAMESPACE",
   "SMITHERY_API_BASE_URL",
@@ -53,7 +50,6 @@ beforeEach(() => {
   for (const k of ENV_KEYS) delete process.env[k];
   _resetConnectorsConfigForTest();
   _resetComposioConfigForTest();
-  _resetBouncerModeForTest();
   _resetComposioVendorForTest();
   _resetSmitheryConfigForTest();
 });
@@ -65,7 +61,6 @@ afterEach(() => {
   }
   _resetConnectorsConfigForTest();
   _resetComposioConfigForTest();
-  _resetBouncerModeForTest();
   _resetComposioVendorForTest();
   _resetSmitheryConfigForTest();
 });

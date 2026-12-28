@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { handleReadResource } from "../../../src/api/handlers.ts";
 import { artifactResolutionsTotal } from "../../../src/api/metrics.ts";
 import type { ApiErrorBody, ReadResourceResponse } from "../../../src/api/schemas/responses.ts";
+import { DEFAULT_FILE_CONFIG } from "../../../src/files/types.ts";
 import {
   ArtifactNotFoundError,
   type ArtifactResolver,
@@ -10,18 +11,28 @@ import {
   setArtifactResolver,
 } from "../../../src/host-resources/artifacts/index.ts";
 import type { Runtime } from "../../../src/runtime/runtime.ts";
-import type { ResourceData } from "../../../src/tools/types.ts";
+import type { ToolRegistry } from "../../../src/tools/registry.ts";
+import type { ResourceData, ToolSource } from "../../../src/tools/types.ts";
 import { bytesToBase64 } from "../../../src/util/base64.ts";
+import type { WorkspaceStore } from "../../../src/workspace/workspace-store.ts";
+import { createFakeFilesHost } from "../../helpers/fake-files-host.ts";
 import { readJson } from "../../helpers/http.ts";
+import { makeIdentity } from "../../helpers/identity.ts";
+import { stub } from "../../helpers/stub.ts";
+import { makeWorkspace } from "../../helpers/test-workspace.ts";
 
 /**
  * Inject a fake `artifact://` resolver whose `read` runs `impl`. Only `read` is
- * exercised by the handler, so a partial cast is the whole seam.
+ * exercised by the handler, so a stub with `read` alone is the whole seam.
  */
-function stubArtifactResolver(impl: (uri: string, ws: string) => unknown): void {
-  setArtifactResolver({
-    read: async (uri: string, ws: string) => impl(uri, ws),
-  } as unknown as ArtifactResolver);
+function stubArtifactResolver(
+  impl: (uri: string, ws: string) => Awaited<ReturnType<ArtifactResolver["read"]>>,
+): void {
+  setArtifactResolver(
+    stub<ArtifactResolver>({
+      read: async (uri: string, ws: string) => impl(uri, ws),
+    }),
+  );
 }
 
 interface StubOptions {
@@ -45,12 +56,13 @@ function makeStubRuntime(opts: StubOptions = {}): Runtime {
   const identitySources = new Set(opts.identitySources ?? []);
   const memberOf = opts.memberOf ?? [];
   const recoverable = new Set(opts.recoverable ?? []);
-  const registry = {
+  const registry = stub<ToolRegistry>({
     hasSource: (name: string) => sources.has(name),
     hasEstablishedSource: (name: string) => sources.has(name),
-  };
-  return {
-    getIdentitySource: (name: string) => (identitySources.has(name) ? { name } : undefined),
+  });
+  return stub<Runtime>({
+    getIdentitySource: (name: string) =>
+      identitySources.has(name) ? stub<ToolSource>({ name }) : undefined,
     ensureWorkspaceRegistry: async () => registry,
     // Mirrors the real contract: true when already registered, otherwise a
     // best-effort re-spawn reporting whether the source is registered after it.
@@ -60,9 +72,10 @@ function makeStubRuntime(opts: StubOptions = {}): Runtime {
       sources.add(name);
       return true;
     },
-    getWorkspaceStore: () => ({
-      getWorkspacesForUser: async () => memberOf.map((id) => ({ id })),
-    }),
+    getWorkspaceStore: () =>
+      stub<WorkspaceStore>({
+        getWorkspacesForUser: async () => memberOf.map((id) => makeWorkspace({ id })),
+      }),
     readAppResource: async (server: string, uri: string, workspaceId: string) => {
       opts.captureCall?.({ server, uri, workspaceId });
       return opts.resource === undefined ? null : opts.resource;
@@ -71,7 +84,7 @@ function makeStubRuntime(opts: StubOptions = {}): Runtime {
       opts.captureIdentityCall?.({ server, uri });
       return opts.resource === undefined ? null : opts.resource;
     },
-  } as unknown as Runtime;
+  });
 }
 
 function req(body: unknown): Request {
@@ -189,33 +202,42 @@ describe("handleReadResource", () => {
     ]);
   });
 
-  it("routes an identity source to readIdentityAppResource, resolving files in the focused workspace", async () => {
-    const calls: Array<{ server: string; uri: string }> = [];
-    const runtime = makeStubRuntime({
-      identitySources: ["files"],
-      resource: { text: "hello world\n", mimeType: "text/plain" },
-      captureIdentityCall: (c) => calls.push(c),
+  it("answers files:// itself, as the caller in the path's workspace, whichever server it names", async () => {
+    const files = createFakeFilesHost();
+    const mine = files.seed(
+      { workspaceId: "ws_00079598e311c160", ownerId: "usr_me" },
+      { filename: "a.txt", mimeType: "text/plain", body: "hello world\n" },
+    );
+    const runtime = stub<Runtime>({
+      getFiles: () => files,
+      getFilesConfig: () => ({ ...DEFAULT_FILE_CONFIG }),
+      resolveRequestUserId: () => "usr_me",
     });
-    // Files are workspace-owned: the source is still reached through the identity
-    // door (no workspace registry), but the read resolves in the focused workspace,
-    // threaded via workspaceId.
-    const res = await handleReadResource(req({ server: "files", uri: "files://fl_abc" }), runtime, {
-      workspaceId: "ws_00079598e311c160",
-    });
-    expect(res.status).toBe(200);
-    const body = await readJson<ReadResourceResponse>(res);
-    expect(body.contents[0].text).toBe("hello world\n");
-    expect(calls).toEqual([{ server: "files", uri: "files://fl_abc" }]);
+    for (const server of ["files", "anything"]) {
+      const res = await handleReadResource(req({ server, uri: `files://${mine.id}` }), runtime, {
+        workspaceId: "ws_00079598e311c160",
+      });
+      expect(res.status).toBe(200);
+      const body = await readJson<ReadResourceResponse>(res);
+      expect(body.contents[0].text).toBe("hello world\n");
+    }
+    // Another workspace is not found, as an absent file is.
+    const elsewhere = await handleReadResource(
+      req({ server: "files", uri: `files://${mine.id}` }),
+      runtime,
+      { workspaceId: "ws_001c32f121060ff3" },
+    );
+    expect(elsewhere.status).toBe(404);
+    expect((await readJson<ApiErrorBody>(elsewhere)).error).toBe("resource_not_found");
   });
 
-  it("returns 404 when an identity resource is missing", async () => {
-    const runtime = makeStubRuntime({ identitySources: ["files"], resource: null });
+  it("answers files_disabled for a files:// read while no files plugin is bound", async () => {
+    const runtime = stub<Runtime>({ getFiles: () => null, resolveRequestUserId: () => "usr_me" });
     const res = await handleReadResource(req({ server: "files", uri: "files://fl_x" }), runtime, {
       workspaceId: "ws_00079598e311c160",
     });
     expect(res.status).toBe(404);
-    const body = await readJson<ApiErrorBody>(res);
-    expect(body.error).toBe("resource_not_found");
+    expect((await readJson<ApiErrorBody>(res)).error).toBe("files_disabled");
   });
 
   it("returns 400 for invalid JSON body", async () => {
@@ -246,7 +268,7 @@ describe("handleReadResource", () => {
     const res = await handleReadResource(
       req({ server: "ws_0073c806fc50dc07-synapse-collateral", uri: "collateral://exports/e.pdf" }),
       runtime,
-      { workspaceId: "ws_007dc0488ce56f9e", identity: { id: "u1" } as never },
+      { workspaceId: "ws_007dc0488ce56f9e", identity: makeIdentity({ id: "u1" }) },
     );
     expect(res.status).toBe(400);
     const body = await readJson<ApiErrorBody>(res);
@@ -270,7 +292,7 @@ describe("handleReadResource", () => {
     const res = await handleReadResource(
       req({ server: "synapse-collateral", uri: "collateral://exports/e.pdf" }),
       runtime,
-      { workspaceId: "ws_0073c806fc50dc07", identity: { id: "u1" } as never },
+      { workspaceId: "ws_0073c806fc50dc07", identity: makeIdentity({ id: "u1" }) },
     );
     expect(res.status).toBe(200);
     expect(calls).toEqual([

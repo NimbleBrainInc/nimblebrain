@@ -85,12 +85,12 @@ function derivedCandidates(): { file: string; selector: string }[] {
 const GUARDED = [
   {
     what: "tasks running dot",
-    file: join(REPO, "src", "platform", "tasks", "ui", "src", "styles.ts"),
+    file: join(REPO, "packages", "tasks", "ui", "src", "styles.ts"),
     selector: ".dot-running",
   },
   {
     what: "conversations live dot",
-    file: join(REPO, "src", "platform", "conversations", "ui", "src", "index.css"),
+    file: join(REPO, "packages", "conversations", "ui", "src", "index.css"),
     selector: ".conv-streaming-dot",
   },
 ];
@@ -110,10 +110,11 @@ const EXEMPT: Record<string, string> = Object.fromEntries(
   ].map(([connector, sel, why]) => [`${connector}::${sel}`, why]),
 );
 
-/** Key an exemption the way GUARDED is keyed: per connector, not per name. */
+/** Key an exemption the way GUARDED is keyed: per app (the directory holding its `ui/`), not per name. */
 function exemptKey(file: string, selector: string): string {
-  const connector = relative(REPO, file).split("/")[2] ?? relative(REPO, file);
-  return `${connector}::${selector}`;
+  const parts = relative(REPO, file).split("/");
+  const app = parts[parts.indexOf("ui") - 1] ?? relative(REPO, file);
+  return `${app}::${selector}`;
 }
 
 /**
@@ -123,7 +124,7 @@ function exemptKey(file: string, selector: string): string {
  * `tasks/ui/src/styles.ts` is one big template literal and a stray
  * backtick in a comment terminates it. That is not theoretical: it happened,
  * and nothing caught it — `vite build` connectors without evaluating, the root
- * tsconfig excludes `src/platform/*&#47;ui`, and a `readFileSync` guard is
+ * tsconfig excludes the app UIs, and a `readFileSync` guard is
  * perfectly happy to parse a file the runtime cannot load. Importing it means a
  * connector that would render a blank iframe fails here instead.
  */
@@ -371,4 +372,60 @@ describe("reduced-motion overrides are placed where they win", () => {
       expect(dead).toEqual([]);
     });
   }
+});
+
+/**
+ * Every infinite animation in every themed tree has a reduced-motion override
+ * declared after it.
+ *
+ * The block above only covers the indicators in GUARDED. A looping shimmer
+ * anywhere else (files `.skel`, `.detail-shimmer`) would run forever with no
+ * override and no failing test, so this sweeps every looping rule instead.
+ * Placement is checked here too: an override above its rule is inert, see the
+ * note on the block above.
+ */
+describe("every looping animation has a later reduced-motion override", () => {
+  const LOOPING_RULE = /([^{}@]+)\{([^{}]*animation:[^;{}]*\binfinite\b[^{}]*)\}/g;
+  const OVERRIDE_BLOCK = /@media\s*\([^)]*prefers-reduced-motion[^)]*\)\s*\{/g;
+
+  /** Selector -> offset of the reduced-motion block that sets it to `animation: none`. */
+  function overrides(css: string): Map<string, number> {
+    const out = new Map<string, number>();
+    for (const media of css.matchAll(OVERRIDE_BLOCK)) {
+      const start = media.index as number;
+      const body = blockBody(css, start, "reduced-motion block");
+      for (const rule of body.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+        if (!/animation:\s*none/.test(rule[2] as string)) continue;
+        for (const sel of (rule[1] as string).split(",").map((s) => s.trim())) {
+          if (sel) out.set(sel, start);
+        }
+      }
+    }
+    return out;
+  }
+
+  test("no looping selector in a themed tree is left running under reduced motion", () => {
+    const unguarded: string[] = [];
+    for (const { dir } of themedTrees) {
+      for (const file of sourceFiles(dir)) {
+        // Comments stripped first: prose like "loops forever." ahead of a rule
+        // would otherwise be read as part of that rule's selector.
+        const css = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+        const off = overrides(css);
+        for (const m of css.matchAll(LOOPING_RULE)) {
+          const at = m.index as number;
+          for (const sel of (m[1] as string).split(",").map((s) => s.trim())) {
+            if (!sel) continue;
+            const placedAfter = (off.get(sel) ?? -1) > at;
+            if (!placedAfter) {
+              unguarded.push(
+                `${sel} loops forever with no prefers-reduced-motion override after it — ${relative(REPO, file)}`,
+              );
+            }
+          }
+        }
+      }
+    }
+    expect(unguarded).toEqual([]);
+  });
 });

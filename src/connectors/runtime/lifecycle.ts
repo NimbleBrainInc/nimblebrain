@@ -1,24 +1,22 @@
 import { rmSync } from "node:fs";
-import { join } from "node:path";
 import { oauthClientIdentity } from "../../brand/index.ts";
-import { resolveConnectorSkillsConfig } from "../../config/connector-skills.ts";
 import type { AccountLookup } from "../../connectors/catalog/account-lookup.ts";
+import type { CatalogEntriesReader } from "../../connectors/catalog/binding.ts";
+import type { ConnectorRecordsOwner } from "../../connectors/catalog/connector-identity.ts";
 import type { ManagedConnectorProvider } from "../../connectors/providers/managed-provider.ts";
 import {
   type ManagedConnectorRegistry,
   managedConnectorRegistryOf,
 } from "../../connectors/providers/registry.ts";
-import type { EventSink } from "../../engine/types.ts";
 import type { ConnectorOwner } from "../../identity/connector-owner.ts";
 import { IdentityConnectorStore } from "../../identity/connector-store.ts";
-import { fleetIssuerOption } from "../../oauth/fleet-assertion.ts";
+import { mcpClientMetadataUrl } from "../../oauth/client-metadata.ts";
 import { mcpAuthCallbackUrl } from "../../oauth/mcp-callback-url.ts";
 import { log } from "../../observability/log.ts";
+import type { EventSink } from "../../run/types.ts";
 import type { PlacementRegistry } from "../../runtime/placement-registry.ts";
-import { resolveOverlay } from "../../skills/connector-skill-resolver.ts";
 import {
   CONNECTOR_SKILLS_SUBDIR,
-  materializeConnectorSkill,
   removeConnectorSkillsForServer,
 } from "../../skills/connector-skill-store.ts";
 import { personalConnectorWireName } from "../../tools/identity-sources.ts";
@@ -27,6 +25,7 @@ import {
   hasMcpOAuthAuthLost,
   hasMcpOAuthTokens,
   McpOAuthRecords,
+  setMcpOAuthAuthLost,
 } from "../../tools/mcp-oauth-records.ts";
 import { McpSource } from "../../tools/mcp-source.ts";
 import {
@@ -51,8 +50,9 @@ import {
 } from "./connection.ts";
 import { brokeredConnectionPresent, connectorHasStaticAuth } from "./connector-auth.ts";
 import { sanitizePlacements } from "./defaults.ts";
+import { catalogIdFor, catalogTransportOptions } from "./in-band-auth-errors.ts";
 import { resolveStaticOAuthClient, type StaticOAuthClient } from "./oauth-static-client.ts";
-import { defaultWorkDir, validateServerName } from "./paths.ts";
+import { defaultWorkDir, isUsableConnectorRef, validateServerName } from "./paths.ts";
 import { consumePendingAuth } from "./pending-auth-buffer.ts";
 import {
   buildUrlOAuthProvider,
@@ -61,13 +61,7 @@ import {
   resolveRefTransport,
   startConnectorSource,
 } from "./startup.ts";
-import type {
-  BrokeredRef,
-  ConnectorInstance,
-  ConnectorRef,
-  ConnectorSkillLockEntry,
-  ConnectorUiMeta,
-} from "./types.ts";
+import type { BrokeredRef, ConnectorInstance, ConnectorRef, ConnectorUiMeta } from "./types.ts";
 
 /**
  * The message a person reads when a connect attempt fails.
@@ -89,6 +83,7 @@ export function userFacingStartError(err: unknown, raw: string): string {
 
 /** What an unbound lifecycle reads: no workspace has a registry. */
 const NO_WORKSPACE_REGISTRIES: ReadonlyMap<string, ToolRegistry> = new Map();
+const DISCONNECT_REVOKE_TIMEOUT_MS = 15_000;
 
 /** Manifest-derived metadata `seedInstance` accepts for a connector it is seeding,
  *  running or not. */
@@ -117,6 +112,14 @@ export class ConnectorBusyError extends Error {
     this.name = "ConnectorBusyError";
     this.serverName = serverName;
     this.userId = userId;
+  }
+}
+
+/** A workspace connector is already running; changing its account requires a disconnect first. */
+export class ConnectorAlreadyConnectedError extends Error {
+  constructor(serverName: string) {
+    super(`[lifecycle] "${serverName}" is already connected — disconnect before reconnecting`);
+    this.name = "ConnectorAlreadyConnectedError";
   }
 }
 
@@ -248,6 +251,30 @@ export class ConnectorLifecycleManager {
   private getConnectorMcpDeps: ((wsId: string) => ConnectorMcpDeps) | null = null;
 
   /**
+   * Reads the operator catalog. Set by Runtime after construction
+   * (`setCatalogReader`). Every path here that builds a connection from an
+   * installed ref passes it to `resolveRefTransport`, which a minted fleet
+   * connector needs: its credential settings come from its catalog entry at
+   * every start. Read only through {@link catalogReader}.
+   */
+  private readCatalog: CatalogEntriesReader | null = null;
+
+  /**
+   * The wired catalog reader, or one that rejects when none is wired. This is
+   * the one runtime guard left on the catalog: the reader arrives after
+   * construction (`setCatalogReader`, the lifecycle's settable-dependency
+   * pattern), so the type cannot require it here. An unwired reader rejects,
+   * which `resolveRefTransport` reads as an unreadable catalog, so a minted
+   * connector fails to start rather than mint from its stored copy.
+   */
+  private catalogReader(): CatalogEntriesReader {
+    return (
+      this.readCatalog ??
+      (() => Promise.reject(new Error("catalog reader not wired (setCatalogReader)")))
+    );
+  }
+
+  /**
    * Notified when a workspace connection reaches `running`.
    *
    * Wired by the runtime at construction ({@link setConnectionRunningObserver})
@@ -261,13 +288,6 @@ export class ConnectorLifecycleManager {
    * transition on the hot connection path.
    */
   private onConnectionRunning: ((wsId: string, serverName: string) => void) | null = null;
-
-  /**
-   * Fetch used to resolve curated connector-skill overlays. Defaults to
-   * global `fetch`; tests inject a fixture via {@link setConnectorSkillFetch}
-   * so overlay binding stays hermetic (no network).
-   */
-  private connectorSkillFetch: typeof fetch = fetch;
 
   /**
    * The runtime's resolved work directory (`resolveWorkDir(config)`), wired by
@@ -298,11 +318,6 @@ export class ConnectorLifecycleManager {
     private eventSink: EventSink,
     private allowInsecureRemotes = false,
   ) {}
-
-  /** Inject the fetch used for connector-skill overlay resolution (tests). */
-  setConnectorSkillFetch(fetchImpl: typeof fetch): void {
-    this.connectorSkillFetch = fetchImpl;
-  }
 
   /** Wire the runtime's resolved work directory (called by Runtime after construction). */
   setWorkDir(workDir: string): void {
@@ -348,7 +363,7 @@ export class ConnectorLifecycleManager {
    * disconnect tool refuses an established connection where it is false.
    */
   isDisconnectable(ref: ConnectorRef | undefined): boolean {
-    if (!ref || !("url" in ref)) return false;
+    if (!ref) return false;
     const brokered = brokeredRef(ref);
     if (brokered) {
       const provider = this.managedConnectors.get(brokered.provider);
@@ -370,6 +385,11 @@ export class ConnectorLifecycleManager {
    */
   setConnectorMcpDepsFactory(factory: (wsId: string) => ConnectorMcpDeps): void {
     this.getConnectorMcpDeps = factory;
+  }
+
+  /** Wire the operator catalog reader. See {@link readCatalog}. */
+  setCatalogReader(reader: CatalogEntriesReader): void {
+    this.readCatalog = reader;
   }
 
   /**
@@ -431,67 +451,12 @@ export class ConnectorLifecycleManager {
     return this.instances.delete(`${serverName}|${wsId}`);
   }
 
-  // ---- Connector-skill binding -------------------------------------
+  // ---- Connector skills -------------------------------------------
 
   /**
-   * Resolve and materialize the curated overlay bound to a connector identity,
-   * if one is curated. Called at install time; the returned lock entries are
-   * recorded on the connector's `ConnectorRef.skillsLock` so uninstall can clean up
-   * and the dedupe path knows the connector has an overlay.
-   *
-   * Best-effort and NON-FATAL: a missing overlay (404), an unparseable overlay,
-   * or any fetch/IO error returns `[]` and never throws —
-   * the connector install must not fail because its optional guidance couldn't
-   * be fetched. The overlay materializes into the workspace's `connector-skills/`
-   * store and is surfaced into the conversation only on first matching tool call.
-   */
-  async syncBoundSkills(
-    identity: string,
-    serverName: string,
-    wsId: string,
-    workDir: string,
-  ): Promise<ConnectorSkillLockEntry[]> {
-    const config = resolveConnectorSkillsConfig();
-    try {
-      const cacheDir = join(workDir, "cache", "connector-skills");
-      const resolved = await resolveOverlay(identity, {
-        cacheDir,
-        repo: config.repo,
-        version: config.version,
-        fetchImpl: this.connectorSkillFetch,
-      });
-      if (!resolved) return []; // No overlay curated for this connector — no-op.
-
-      const connectorSkillsDir = new WorkspaceContext({ wsId, workDir }).getDataPath(
-        CONNECTOR_SKILLS_SUBDIR,
-      );
-      const materialized = materializeConnectorSkill({
-        connectorSkillsDir,
-        serverName,
-        overlayBody: resolved.body,
-        source: `connector:${identity}@${config.version}`,
-        now: new Date().toISOString(),
-      });
-      if (!materialized) return [];
-
-      log.debug("mcp", `[connector-skills] bound overlay "${identity}" → ${serverName} (${wsId})`);
-      return [{ identity, version: config.version, sha: resolved.sha, path: materialized.path }];
-    } catch (err) {
-      // Non-fatal: the connector is installed regardless. Surface the reason so
-      // an operator can see why an expected overlay didn't bind.
-      log.warn(
-        `[connector-skills] failed to bind overlay "${identity}" for ${serverName}: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-      return [];
-    }
-  }
-
-  /**
-   * Remove every materialized connector overlay bound to a server. Called
-   * on uninstall; the `ConnectorRef.skillsLock` itself is dropped with the connector
-   * entry. Best-effort — a missing store is a no-op.
+   * Remove every skill materialized for a connection in the owner's
+   * `connector-skills/<serverName>/`. Called on uninstall. Best-effort — a
+   * missing store is a no-op.
    */
   removeBoundSkills(serverName: string, wsId: string, workDir: string): void {
     try {
@@ -550,11 +515,10 @@ export class ConnectorLifecycleManager {
       await this.cleanupConnectorCredentials(instance, serverName);
     }
 
-    // Step 4d — Remove materialized connector-skill overlays. Keyed on
-    // serverName so it cleans up even when the instance was already lost; the
-    // `skillsLock` on the dropped ConnectorRef goes with the config entry above.
+    // Step 4d — Remove the connection's materialized connector skills. Keyed on
+    // serverName so it cleans up even when the instance was already lost.
     // Uses the runtime's resolved workDir (NOT `defaultWorkDir()`) so it
-    // targets the same `connector-skills/` store install/load wrote to under a
+    // targets the same `connector-skills/` store install and load use under a
     // `nimblebrain.json` `workDir`. See `resolvedWorkDir`.
     this.removeBoundSkills(
       serverName,
@@ -611,7 +575,9 @@ export class ConnectorLifecycleManager {
     // `disconnect` (which invalidates "all" including the client record), but a
     // leftover from a partial earlier disconnect shouldn't survive an
     // uninstall. Worst case the keys are already gone; `deleteAll` is a no-op
-    // then.
+    // then. A pending `auth_lost` write lands first, so it cannot re-create
+    // the flag after the records are gone.
+    await this.settleCredentialLossWrites(serverName, instance.wsId);
     try {
       await new McpOAuthRecords({
         owner: { type: "workspace", wsId: instance.wsId },
@@ -799,9 +765,10 @@ export class ConnectorLifecycleManager {
     instance.connections.set(principalId, next);
 
     logTransition(serverName, wsId, existing?.state, next);
+    this.persistBrokeredCredentialLoss(instance, existing?.state, newState);
 
-    // Recompute summary state so legacy consumers (HealthMonitor,
-    // briefing-collector, runtime status API) see the right surface.
+    // Recompute the instance-level summary state, which readers that do not
+    // track per-principal connections see.
     instance.state = summarizeConnectionState(instance.connections);
 
     this.notifyConnectionRunning(serverName, wsId, principalId, newState);
@@ -818,6 +785,98 @@ export class ConnectorLifecycleManager {
         ...(next.lastError ? { lastError: next.lastError } : {}),
       },
     });
+  }
+
+  /**
+   * A workspace source that a failed start left registered has reconnected on
+   * a restart (`HealthMonitor`, or an inline recovery). Promote its connection
+   * from `dead` to `running`, and leave every other state alone: `running`
+   * already says so, and `reauth_required`, `not_authenticated`,
+   * `pending_auth` and `stopped` each wait on the user, whom a reconnected
+   * transport does not replace. A brokered connection keeps a working
+   * transport while its vendor credential is gone, so promoting from
+   * `reauth_required` here would undo the revalidator's verdict.
+   */
+  recordSourceRecovered(serverName: string, wsId: string): void {
+    const connection = this.instances
+      .get(`${serverName}|${wsId}`)
+      ?.connections?.get(WORKSPACE_PRINCIPAL_ID);
+    if (connection?.state !== "dead") return;
+    this.recordConnectionStateChange(serverName, wsId, WORKSPACE_PRINCIPAL_ID, "running");
+  }
+
+  /**
+   * Keep a brokered connection's `reauth_required` across a restart. The
+   * revalidator's flip is the only record of a broker's lost credential, and the
+   * boot seed otherwise reads the broker's local account as connected and seeds
+   * `running`. The `auth_lost` flag is set when a live connection enters
+   * `reauth_required` and cleared when it leaves for `running` (a Reconnect);
+   * disconnect and uninstall clear it themselves. A first record (`from`
+   * absent) is the boot seed, which read the flag and has nothing to write.
+   *
+   * Writes are chained per connection, so a clear never lands before the set it
+   * follows. Best-effort: a failed write is logged, and the in-memory state
+   * stands for this process.
+   */
+  private persistBrokeredCredentialLoss(
+    instance: ConnectorInstance,
+    from: ConnectionState | undefined,
+    to: ConnectionState,
+  ): void {
+    if (from === undefined || from === to || !brokeredRef(instance.ref)) return;
+    const owner: ConnectorOwner = { type: "workspace", wsId: instance.wsId };
+    let write: (() => Promise<void>) | undefined;
+    if (to === "reauth_required") write = () => setMcpOAuthAuthLost(owner, instance.serverName);
+    else if (from === "reauth_required" && to === "running") {
+      write = () => clearMcpOAuthAuthLost(owner, instance.serverName);
+    }
+    if (!write) return;
+    const key = `${instance.serverName}|${instance.wsId}`;
+    const next = (this.credentialLossWrites.get(key) ?? Promise.resolve())
+      .then(write)
+      .catch((err) => {
+        log.warn(
+          `[lifecycle] could not persist the credential state of ${instance.serverName} in ${instance.wsId}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      });
+    this.credentialLossWrites.set(key, next);
+    void next.finally(() => {
+      if (this.credentialLossWrites.get(key) === next) this.credentialLossWrites.delete(key);
+    });
+  }
+
+  /** In-flight `auth_lost` writes for brokered connections, keyed `serverName|wsId`. */
+  private readonly credentialLossWrites = new Map<string, Promise<void>>();
+
+  /**
+   * Wait out a connection's pending `auth_lost` writes. Disconnect and uninstall
+   * call it before they clear the flag, so a set still in flight cannot land
+   * after the clear and bring the connection back as `reauth_required` on the
+   * next boot. The chain never rejects; failures are logged where they occur.
+   */
+  private async settleCredentialLossWrites(serverName: string, wsId: string): Promise<void> {
+    await this.credentialLossWrites.get(`${serverName}|${wsId}`);
+  }
+
+  /**
+   * Every workspace connection in `reauth_required`: its credential was
+   * rejected, and only a user's Reconnect (`startAuth`, or a broker's connect
+   * flow) can replace it. The state survives a restart through `auth_lost`, so
+   * this answers the same before and after one, whether or not a source is
+   * registered for the connection.
+   */
+  reauthRequiredConnections(): Array<{ serverName: string; wsId: string; principalId: string }> {
+    const out: Array<{ serverName: string; wsId: string; principalId: string }> = [];
+    for (const inst of this.instances.values()) {
+      for (const conn of inst.connections?.values() ?? []) {
+        if (conn.state === "reauth_required") {
+          out.push({ serverName: inst.serverName, wsId: inst.wsId, principalId: conn.principalId });
+        }
+      }
+    }
+    return out;
   }
 
   /**
@@ -892,7 +951,7 @@ export class ConnectorLifecycleManager {
     if (!instance) {
       throw new Error(`[lifecycle] connector "${serverName}" not installed in workspace ${wsId}`);
     }
-    if (!instance.ref || !("url" in instance.ref)) {
+    if (!instance.ref) {
       throw new Error(`[lifecycle] missing URL ref for "${serverName}" — cannot construct source`);
     }
     // Every URL connector is workspace-scoped, so the only legal principal
@@ -910,9 +969,7 @@ export class ConnectorLifecycleManager {
       return { authorizationUrl: existingConn.authorizationUrl };
     }
     if (existingConn?.state === "running") {
-      throw new Error(
-        `[lifecycle] principal "${principalId}" already connected to "${serverName}" — disconnect before reconnecting`,
-      );
+      throw new ConnectorAlreadyConnectedError(serverName);
     }
 
     // Tear down any stale source for this principal. Necessary after
@@ -985,12 +1042,18 @@ export class ConnectorLifecycleManager {
         url: new URL(ref.url),
         // Resolved like the boot path, so Reconnect / `/v1/mcp-auth/initiate`
         // builds the same transport a restart would.
-        transportConfig: resolveRefTransport(ref).transportConfig,
+        transportConfig: (
+          await resolveRefTransport(ref, this.catalogReader(), { kind: "workspace", wsId })
+        ).transportConfig,
+        resolveTransportConfig: async () =>
+          (await resolveRefTransport(ref, this.catalogReader(), { kind: "workspace", wsId }))
+            .transportConfig,
         // Honor the per-call flag, same source the OAuth provider above and the
         // startup-time validateConnectorUrl use — not the manager default — so the
         // transport's SSRF guard agrees with what this install was authorized for.
         allowInsecure: opts.allowInsecureRemotes === true,
         authProvider: provider,
+        ...(await catalogTransportOptions(ref, { kind: "workspace", wsId })),
       },
       this.eventSink,
       composeConnectorMcpContext(this.resolveConnectorMcpDeps(wsId), serverName),
@@ -1122,12 +1185,9 @@ export class ConnectorLifecycleManager {
       // the typed handle.
       workspaceContext: new WorkspaceContext({ wsId, workDir: opts.workDir }),
       callbackUrl: opts.callbackUrl,
+      clientMetadataUrl: mcpClientMetadataUrl(),
       allowInsecureRemotes: opts.allowInsecureRemotes === true,
       headlessAuthProbe: ref.headlessAuthProbe === true,
-      // Fleet tenant binding. Safe to pass for every server: the provider only
-      // attaches an assertion when the token endpoint's origin matches this
-      // issuer (the fleet authorizer), never to a vendor.
-      ...fleetIssuerOption(),
       onInteractiveAuthRequired,
       // Mid-session auth loss on this connection (a tool call hit
       // UnauthorizedError because the refresh token was rejected). Flip to
@@ -1150,8 +1210,8 @@ export class ConnectorLifecycleManager {
    * success transitions to `running` (and, for the headless / pre-authenticated
    * path with no captured URL, resolves the caller's auth-URL promise with `null`
    * — a success the route reports as "already connected"); on failure logs,
-   * transitions to `dead` with the error, and rejects the promise on the pre-auth
-   * path. Always disarms interactive auth so a later background reconnect of this
+   * transitions to `dead` with the error (`reauth_required` while `auth_lost` is
+   * set), and rejects the promise on the pre-auth path. Always disarms interactive auth so a later background reconnect of this
    * long-lived source can't drive a browser flow.
    */
   private startAuthBackground(args: {
@@ -1186,7 +1246,7 @@ export class ConnectorLifecycleManager {
           resolveAuthUrl(null);
         }
       })
-      .catch((err) => {
+      .catch(async (err) => {
         // The source was stopped while its sign-in was open (a disconnect, an
         // uninstall). Whoever stopped it records what the connection is now; a
         // `dead` written here would land over that. The provider registers the
@@ -1208,13 +1268,13 @@ export class ConnectorLifecycleManager {
         // auth URL was returned — the token exchange or reconnect throws once
         // the user comes back, or the pending flow times out — a swallowed
         // error leaves the connection stuck in `pending_auth` ("Connecting…")
-        // forever with no log and no tokens. Log it and move the connection to `dead`
-        // (+ lastError) so the UI offers a recoverable Reconnect instead of
-        // an indefinite spinner.
+        // forever with no log and no tokens. Log it and move the connection to
+        // `dead` or `reauth_required` (+ lastError) so the UI offers a
+        // recoverable Reconnect instead of an indefinite spinner.
         log.warn(
           `[lifecycle] startAuth: ${serverName} start failed for ${principalId} in ${wsId}: ${msg}`,
         );
-        this.recordConnectionStateChange(serverName, wsId, principalId, "dead", {
+        await this.recordStartAuthFailure(source, serverName, wsId, principalId, {
           lastError: userFacingStartError(err, msg),
         });
         // A sign-in that ended without a code leaves nothing a restart can
@@ -1242,6 +1302,35 @@ export class ConnectorLifecycleManager {
   }
 
   /**
+   * Record a failed `startAuth` start: `dead`, or `reauth_required` while
+   * `auth_lost` is set. With the flag set the credential is still the rejected
+   * one, so `reauth_required` is the state the boot seed derives from the same
+   * flag (a restart does not change it), and the one `HealthMonitor` and
+   * `tryRecoverSource` leave to the user. A teardown that lands during the read
+   * stops the source and records the connection itself, so nothing is written
+   * over it.
+   */
+  private async recordStartAuthFailure(
+    source: McpSource,
+    serverName: string,
+    wsId: string,
+    principalId: string,
+    opts: { lastError: string },
+  ): Promise<void> {
+    const authLost = await hasMcpOAuthAuthLost({ type: "workspace", wsId }, serverName).catch(
+      () => false,
+    );
+    if (source.isStopped()) return;
+    this.recordConnectionStateChange(
+      serverName,
+      wsId,
+      principalId,
+      authLost ? "reauth_required" : "dead",
+      opts,
+    );
+  }
+
+  /**
    * Disconnect one (connector, principal) tuple. Revokes tokens at the AS
    * (RFC 7009 best-effort), deletes local credentials, tears down the
    * McpSource, and transitions the Connection to `not_authenticated`.
@@ -1265,7 +1354,7 @@ export class ConnectorLifecycleManager {
       throw new Error(`[lifecycle] connector "${serverName}" not installed in workspace ${wsId}`);
     }
     const ref = instance.ref;
-    if (!ref || !("url" in ref)) {
+    if (!ref) {
       throw new Error(`[lifecycle] missing URL ref for "${serverName}" — cannot revoke tokens`);
     }
     // Every URL connector is workspace-scoped. The only legal
@@ -1304,6 +1393,7 @@ export class ConnectorLifecycleManager {
         workDir: opts.workDir,
       });
       await this.teardownConnectionSource(serverName, wsId);
+      await this.settleCredentialLossWrites(serverName, wsId);
       await clearMcpOAuthAuthLost({ type: "workspace", wsId }, serverName);
       this.recordConnectionStateChange(serverName, wsId, principalId, "not_authenticated", {
         authorizationUrl: undefined,
@@ -1317,28 +1407,38 @@ export class ConnectorLifecycleManager {
       return outcome;
     }
 
+    const revokeAbort = new AbortController();
     const provider = new WorkspaceOAuthProvider({
       clientIdentity: oauthClientIdentity(),
       owner: { type: "workspace", wsId },
       serverName,
       workspaceContext: new WorkspaceContext({ wsId, workDir: opts.workDir }),
-      // Resolve through the single source of truth (bouncer-aware), same as
-      // boot-start and `initiate`. Although revocation doesn't run an
-      // authorize round-trip, constructing the provider loads client.json
+      // Resolve through the single source of truth, same as boot-start
+      // and `initiate`. Although revocation doesn't run an authorize
+      // round-trip, constructing the provider loads client.json
       // and runs the DCR drift check against this `callbackUrl` — a
       // placeholder (the old `http://_/`) never matches the registered
       // redirect_uri, so it spuriously discards the client, mints a new
       // client_id on the next flow, and orphans the refresh token. See
       // src/oauth/mcp-callback-url.ts.
       callbackUrl: mcpAuthCallbackUrl(),
+      clientMetadataUrl: mcpClientMetadataUrl(),
       allowInsecureRemotes: opts.allowInsecureRemotes === true,
+      abortSignal: revokeAbort.signal,
     });
-    const result = await provider.revokeAndDeleteTokens({ connectorUrl: ref.url });
+    const revokeTimeout = setTimeout(() => revokeAbort.abort(), DISCONNECT_REVOKE_TIMEOUT_MS);
+    let result: Awaited<ReturnType<WorkspaceOAuthProvider["revokeAndDeleteTokens"]>>;
+    try {
+      result = await provider.revokeAndDeleteTokens({ connectorUrl: ref.url });
+    } finally {
+      clearTimeout(revokeTimeout);
+    }
 
     await this.teardownConnectionSource(serverName, wsId);
     // A disconnect is deliberate: whatever broke before it, the connection now
     // rests. Cleared after teardown, so a refresh still in flight on the old
     // source — racing the revoke above — cannot set it again.
+    await this.settleCredentialLossWrites(serverName, wsId);
     await clearMcpOAuthAuthLost({ type: "workspace", wsId }, serverName);
 
     this.recordConnectionStateChange(serverName, wsId, principalId, "not_authenticated", {
@@ -1352,6 +1452,57 @@ export class ConnectorLifecycleManager {
     };
     logDisconnect(serverName, wsId, false, outcome);
     return outcome;
+  }
+
+  /**
+   * Point an installed connection at a ref whose credentials do not carry
+   * over (a replaced pre-registered OAuth client, or a new endpoint, client or
+   * scopes from a plugin update) and make it sign in again.
+   *
+   * Tokens, the PKCE verifier, the DCR registration and any identity were
+   * minted for the previous settings, which the vendor will not accept under
+   * the new ones (and which must never be sent to another origin), so every
+   * OAuth record goes. Nothing is revoked upstream: revocation authenticates as
+   * the client that minted the tokens, which may already be replaced. The
+   * connection lands in `not_authenticated`, so the next Connect runs
+   * `startAuth` with `ref`.
+   *
+   * The caller persists `ref` to the workspace record; run before that write,
+   * an interruption never leaves the new settings stored beside the old
+   * credentials. This updates the copy the live instance reads. With no live
+   * instance only the records go. A record that cannot be deleted throws, and
+   * the live instance keeps its previous ref, matching what is stored.
+   */
+  async replaceConnectionRef(serverName: string, wsId: string, ref: ConnectorRef): Promise<void> {
+    const instance = this.instances.get(`${serverName}|${wsId}`);
+    const previous = instance?.ref;
+    if (instance) instance.ref = { ...ref };
+    try {
+      if (instance) await this.teardownConnectionSource(serverName, wsId);
+      await new McpOAuthRecords({ owner: { type: "workspace", wsId }, serverName }).deleteAll();
+    } catch (err) {
+      if (instance) instance.ref = previous;
+      throw err;
+    }
+    if (!instance) return;
+    this.recordConnectionStateChange(
+      serverName,
+      wsId,
+      WORKSPACE_PRINCIPAL_ID,
+      "not_authenticated",
+      { authorizationUrl: undefined },
+    );
+  }
+
+  /**
+   * Point the live instance back at `ref`, the one stored, after a
+   * {@link replaceConnectionRef} whose caller then failed to store the new
+   * ref. Its sign-in stays gone, as the records do. No-op when the connector
+   * has no live instance here.
+   */
+  restoreConnectionRef(serverName: string, wsId: string, ref: ConnectorRef): void {
+    const instance = this.instances.get(`${serverName}|${wsId}`);
+    if (instance) instance.ref = { ...ref };
   }
 
   /**
@@ -1630,12 +1781,18 @@ export class ConnectorLifecycleManager {
 
     await startConnectorSource(ref, wsRegistry, this.eventSink, {
       allowInsecureRemotes: this.allowInsecureRemotes,
-      // A recovery that fails must not be destructive. With this set, the catch
-      // sees the retained entry still holding the name and leaves it alone, so a
-      // failed attempt is a no-op rather than a downgrade — the source stays
-      // registered and unstopped, and HealthMonitor keeps working on it.
-      keepRegisteredOnStartFailure: true,
+      readCatalog: this.catalogReader(),
       workspaceContext: new WorkspaceContext({ wsId, workDir }),
+      // Same as every other path that builds a workspace source: a credential
+      // rejected on this source must reach the connection record.
+      onAuthLost: () => {
+        this.recordConnectionStateChange(
+          serverName,
+          wsId,
+          WORKSPACE_PRINCIPAL_ID,
+          "reauth_required",
+        );
+      },
       // Re-thread on reconnect so a Composio OAuth callback doesn't
       // silently drop the connector's host-resources handlers. The
       // composio-auth callback path goes through here.
@@ -1720,30 +1877,59 @@ export class ConnectorLifecycleManager {
     await startConnectorSource(ref, registry, this.eventSink, {
       allowInsecureRemotes: this.allowInsecureRemotes,
       identityOwner: { userId, workDir },
+      readCatalog: this.catalogReader(),
     });
     return registry.getSource(serverName);
   }
 
   /**
-   * Full teardown of a personal (identity-plane) connector — the identity sibling
-   * of `uninstall` (workspace). Stops + drops the source from the user's registry,
-   * deletes the identity credentials (the OAuth records always; the brokered credential
-   * dir too when it's a brokered connector), and removes the install record from
-   * `IdentityConnectorStore`. Grant revocation is the caller's job (permission
-   * store), exactly as `handleUninstall` drops tool permissions after
-   * `lifecycle.uninstall`. Each teardown step is best-effort so a partial failure
-   * still reaches the install-record removal — the user-visible "it's gone".
+   * Sign a personal (identity-plane) connector out and keep it: the identity
+   * sibling of `disconnect` (workspace). Stops + drops the source from the user's
+   * registry and deletes the identity credentials (the OAuth records always; the
+   * brokered credential dir too when it's a brokered connector), then publishes
+   * `not_authenticated` to its owner. The install record, every workspace grant,
+   * and the per-tool policies stay, so the next Connect signs the same plugin
+   * back in where it was on. A credential that could not be deleted throws and
+   * publishes nothing: the sign-in is still stored, so the plugin is not signed
+   * out.
    *
    * Upstream token revocation is NOT performed here — for a DCR connector the
    * vendor's OAuth grant (RFC 7009) and for a brokered connector the broker-side
    * connection both stay live at the vendor until they expire; we only delete the
-   * LOCAL credentials, so the platform forgets them. The workspace `uninstall`
-   * DOES revoke upstream (`revokeUrlConnectorTokens` for DCR, the provider's
-   * `cleanup` arm for a brokered one) — a known asymmetry with this method, and
-   * one the seam does not block: `cleanup` takes an owner, so closing it is a
-   * call, deliberately left to the connection-state / reauth slice rather than
-   * changing teardown semantics here. A user who wants the vendor-side grant gone
-   * meanwhile can revoke it in the vendor's own authorized-apps list.
+   * LOCAL credentials, so the platform forgets them. The workspace `disconnect`
+   * and `uninstall` DO revoke upstream — a known asymmetry, and one the seam does
+   * not block: `cleanup` takes an owner, so closing it is a call. A user who wants
+   * the vendor-side grant gone meanwhile can revoke it in the vendor's own
+   * authorized-apps list.
+   */
+  async signOutIdentityConnector(
+    userId: string,
+    serverName: string,
+    opts: { workDir: string },
+  ): Promise<void> {
+    const ref = await new IdentityConnectorStore({ workDir: opts.workDir }).get(userId, serverName);
+    await this.teardownIdentityConnection(userId, serverName, opts.workDir, ref ?? undefined);
+    this.eventSink.emit({
+      type: "connection.state_changed",
+      data: {
+        userId,
+        serverName,
+        connectorName: serverName,
+        principalId: userId,
+        state: "not_authenticated",
+      },
+    });
+  }
+
+  /**
+   * Full teardown of a personal (identity-plane) connector — the identity sibling
+   * of `uninstall` (workspace): its sign-out (`teardownIdentityConnection`), then
+   * the install record removed from `IdentityConnectorStore`. Grant revocation is
+   * the caller's job (permission store), exactly as `handleUninstall` drops tool
+   * permissions after `lifecycle.uninstall`. The teardown is best-effort here, so
+   * a credential that could not be deleted is logged and the install-record
+   * removal (the user-visible "it's gone") still runs. Upstream revocation is as
+   * `signOutIdentityConnector` describes.
    */
   async uninstallIdentityConnector(
     userId: string,
@@ -1755,8 +1941,27 @@ export class ConnectorLifecycleManager {
     // Read the ref BEFORE removing it — its brokered marker decides whether
     // there is also a provider credential dir to clear.
     const ref = await store.get(userId, serverName);
+    try {
+      await this.teardownIdentityConnection(userId, serverName, workDir, ref ?? undefined);
+    } catch (err) {
+      log.warn(`[lifecycle] ${err instanceof Error ? err.message : String(err)}`);
+    }
+    await store.remove(userId, serverName);
+  }
 
-    // 1. Stop + drop the running source from the user's registry (if warm).
+  /**
+   * End a personal connector's live connection and forget its credentials:
+   * stop + drop the source from the user's registry (if warm), then delete the
+   * identity credentials. The OAuth records for every personal connector; the
+   * provider's credential dir additionally when `ref` carries a brokered marker.
+   * Throws when a credential could not be deleted.
+   */
+  private async teardownIdentityConnection(
+    userId: string,
+    serverName: string,
+    workDir: string,
+    ref: ConnectorRef | undefined,
+  ): Promise<void> {
     const registry = this.registriesByUser.get(userId);
     if (registry?.hasSource(serverName)) {
       try {
@@ -1770,19 +1975,7 @@ export class ConnectorLifecycleManager {
       }
       await registry.removeSource(serverName);
     }
-
-    // 2. Delete identity credentials. The OAuth records for every personal
-    //    connector; the provider's credential dir additionally when the ref
-    //    carries a brokered marker.
-    await clearIdentityConnectorCredentials(
-      workDir,
-      userId,
-      serverName,
-      brokeredRef(ref ?? undefined),
-    );
-
-    // 3. Remove the install record — the user-visible "disconnected" state.
-    await store.remove(userId, serverName);
+    await clearIdentityConnectorCredentials(workDir, userId, serverName, brokeredRef(ref));
   }
 
   /** The user's personal-connector registry, created on first access. */
@@ -1875,7 +2068,9 @@ export class ConnectorLifecycleManager {
         userId,
         serverName,
       );
-      if (!ref || !("url" in ref)) {
+      // The record is read off disk unvalidated: a row without a usable url is
+      // refused here, never handed to the transport to parse.
+      if (!ref || !isUsableConnectorRef(ref)) {
         throw new Error(`[lifecycle] "${serverName}" is not a personal connector for ${userId}`);
       }
 
@@ -1923,9 +2118,15 @@ export class ConnectorLifecycleManager {
         {
           type: "remote",
           url: new URL(ref.url),
-          transportConfig: ref.transport,
+          transportConfig: (
+            await resolveRefTransport(ref, this.catalogReader(), { kind: "person", userId })
+          ).transportConfig,
+          resolveTransportConfig: async () =>
+            (await resolveRefTransport(ref, this.catalogReader(), { kind: "person", userId }))
+              .transportConfig,
           allowInsecure: opts.allowInsecureRemotes === true,
           authProvider: provider,
+          ...(await catalogTransportOptions(ref, { kind: "person", userId })),
         },
         this.eventSink,
         composeConnectorMcpContext(undefined, serverName),
@@ -2029,9 +2230,8 @@ export class ConnectorLifecycleManager {
    *
    *   - returns `true` immediately if the source is already registered;
    *   - returns `false` for an unknown instance (connector not installed
-   *     here), a non-URL ref (named/stdio re-spawn is the heavier
-   *     `startConnectorSource` path — deferred; see the tracked follow-up),
-   *     or a recent failed attempt still inside the cooldown window;
+   *     here), an instance with no persisted ref, or a recent failed
+   *     attempt still inside the cooldown window;
    *   - otherwise re-spawns once from the persisted URL ref, stamps the
    *     attempt, and returns whether the source is now registered.
    *
@@ -2055,12 +2255,20 @@ export class ConnectorLifecycleManager {
 
     const key = `${serverName}|${wsId}`;
 
-    // Only an installed instance with a persisted URL ref is recoverable
-    // on this path. No instance → the connector isn't installed in this
-    // workspace (nothing to recover). A non-URL (named/stdio) ref needs
-    // the credential-resolving named-spawn path — out of scope here.
-    const ref = this.instances.get(key)?.ref;
-    if (!ref || !("url" in ref)) return false;
+    // Only an installed instance with a persisted ref is recoverable. No
+    // instance → the connector isn't installed in this workspace (nothing to
+    // recover).
+    const instance = this.instances.get(key);
+    const ref = instance?.ref;
+    if (!ref) return false;
+
+    // A rejected credential is not something a re-spawn can fix: only the
+    // user's Reconnect replaces it, and that builds its own source. A source
+    // registered here would fail its start and sit registered and down, which
+    // is what restarted the `HealthMonitor` bursts after every restart.
+    if (instance.connections?.get(WORKSPACE_PRINCIPAL_ID)?.state === "reauth_required") {
+      return false;
+    }
 
     const now = Date.now();
     const last = this.recoveryAttempts.get(key);
@@ -2094,6 +2302,21 @@ export class ConnectorLifecycleManager {
       log.info(`[lifecycle] tryRecoverSource: re-registered "${serverName}" in ${wsId}`);
     }
     return recovered;
+  }
+
+  /**
+   * The catalog id of the connector `owner` holds under `serverName`, or
+   * undefined when it is custom or not here. A workspace connector's comes
+   * from its instance, which exists from install, before any source starts; a
+   * personal connector's from its running source. Synchronous: both were
+   * decided when the connector was seeded or its source built.
+   */
+  connectorCatalogId(owner: ConnectorRecordsOwner, serverName: string): string | undefined {
+    if ("workspaceId" in owner) {
+      return this.instances.get(`${serverName}|${owner.workspaceId}`)?.catalogId;
+    }
+    const source = this.registriesByUser.get(owner.userId)?.getSource(serverName);
+    return source instanceof McpSource ? source.catalogId : undefined;
   }
 
   notifyInstalled(serverName: string, wsId: string): void {
@@ -2146,10 +2369,13 @@ export class ConnectorLifecycleManager {
       validateAdditionalAuthorizationParams(ref.additionalAuthorizationParams);
     }
 
-    this.instances.set(
-      `${serverName}|${wsId}`,
-      buildSeededInstance(serverName, connectorName, ref, manifestMeta, wsId),
-    );
+    // The connector's catalog identity is decided here, once per seed, so a
+    // reinstall or a replacement under the same name is decided afresh.
+    const catalogId = await catalogIdFor(ref, { kind: "workspace", wsId });
+    this.instances.set(`${serverName}|${wsId}`, {
+      ...buildSeededInstance(serverName, connectorName, ref, manifestMeta, wsId),
+      ...(catalogId ? { catalogId } : {}),
+    });
     await this.seedUrlConnectionState(serverName, wsId, ref, startError);
   }
 
@@ -2166,7 +2392,9 @@ export class ConnectorLifecycleManager {
    *      `reauth_required`. The flag outlives the tokens so a restart keeps a
    *      broken connection apart from one the user disconnected, and it is read
    *      before `startError` because the boot that discovers the rejection
-   *      fails with it.
+   *      fails with it. A brokered connection carries the flag when the
+   *      revalidator found its credential gone; its local account survives
+   *      the loss, so the flag alone records `reauth_required`.
    *   3. Boot-start was attempted and threw (`startError`) → record `dead` with
    *      the message. Reconnecting is not the recovery path here (the
    *      credential is fine; the endpoint was unreachable), so this must not
@@ -2174,7 +2402,9 @@ export class ConnectorLifecycleManager {
    *   4. No persisted auth on disk → record `not_authenticated`. The connector is
    *      silently installed (never connected, or disconnected); the user
    *      discovers it on the Connections page and clicks Connect.
-   *   5. Auth present and source.start() succeeded → record `running`.
+   *   5. Auth present and source.start() succeeded, or has not been attempted
+   *      yet → record `running`. An install seeds before it starts, so a start
+   *      that then fails corrects this through `recordInstallStartFailure`.
    */
   private async seedUrlConnectionState(
     serverName: string,
@@ -2201,13 +2431,17 @@ export class ConnectorLifecycleManager {
     const owner = { type: "workspace", wsId } as const;
     // A brokered connector's readiness is its provider's to answer; see below.
     const brokered = brokeredConnectionPresent(this.managedConnectors, ref, wsId, workDir);
-    // Only a connection held in our OAuth records can carry `auth_lost`: a
-    // brokered or static-auth one keeps its credential elsewhere.
-    const oauthRecordAuth = brokered === undefined && !connectorHasStaticAuth(ref);
+    // A connection held in our OAuth records carries `auth_lost` from its
+    // provider, and a brokered one from the lifecycle when the revalidator
+    // found its credential gone (`persistBrokeredCredentialLoss`). A brokered
+    // connection's local account outlives the loss, so the flag alone decides
+    // it. Other static-auth connections keep their credential elsewhere.
+    const isBrokered = brokeredRef(ref) !== undefined;
+    const oauthRecordAuth = !isBrokered && !connectorHasStaticAuth(ref);
     if (
-      oauthRecordAuth &&
+      (isBrokered || oauthRecordAuth) &&
       (await hasMcpOAuthAuthLost(owner, serverName)) &&
-      (startError !== undefined || !(await hasMcpOAuthTokens(owner, serverName)))
+      (isBrokered || startError !== undefined || !(await hasMcpOAuthTokens(owner, serverName)))
     ) {
       this.recordConnectionStateChange(serverName, wsId, "_workspace", "reauth_required", {
         ...(startError ? { lastError: startError } : {}),
@@ -2235,7 +2469,8 @@ export class ConnectorLifecycleManager {
     // — so they must not seed `not_authenticated` (which the UI renders as a
     // "Connect" button that would spin a bogus OAuth flow). Reaching here means
     // boot-start either succeeded or was never attempted — a failure returned
-    // above on `startError` — so `running` is accurate.
+    // above on `startError` — so `running` is accurate. An install starts after
+    // this seed, and its failed start records `dead` (`recordInstallStartFailure`).
     const hasAuth =
       brokered ?? (connectorHasStaticAuth(ref) || (await hasMcpOAuthTokens(owner, serverName)));
     if (!hasAuth) {
@@ -2243,6 +2478,30 @@ export class ConnectorLifecycleManager {
     } else {
       this.recordConnectionStateChange(serverName, wsId, "_workspace", "running");
     }
+  }
+
+  /**
+   * Record that a start made after seeding failed: an install's eager start.
+   *
+   * The seed records `running` for a connector whose auth is present on the
+   * premise that its start succeeded or was never attempted
+   * (`seedUrlConnectionState`). An install seeds first and starts after, so a
+   * failed start disproves that premise, and the connection becomes `dead` with
+   * the reason, the state a failed boot start is seeded in. Only `running` is
+   * corrected: a connection in any other state (awaiting a sign-in, a
+   * reconnect) is not expected to start, and its own state already says so.
+   * A source the registry holds established means a later start succeeded, so
+   * the connection is left as it is.
+   */
+  recordInstallStartFailure(serverName: string, wsId: string, error: string): void {
+    const connection = this.instances
+      .get(`${serverName}|${wsId}`)
+      ?.connections?.get(WORKSPACE_PRINCIPAL_ID);
+    if (connection?.state !== "running") return;
+    if (this.workspaceRegistries().get(wsId)?.hasEstablishedSource(serverName)) return;
+    this.recordConnectionStateChange(serverName, wsId, WORKSPACE_PRINCIPAL_ID, "dead", {
+      lastError: error,
+    });
   }
 }
 
@@ -2253,8 +2512,9 @@ export class ConnectorLifecycleManager {
 /**
  * Remove a personal connector's local credentials: the OAuth records every
  * personal connector has, plus the provider's credential dir when the ref is
- * brokered. Best-effort and independently guarded — a failure on one must not
- * skip the other, and `force` makes a never-connected connector a no-op.
+ * brokered. Both deletions are attempted even when one fails, and then any
+ * failure throws, so a caller never reports credentials gone that are still
+ * stored. `force` makes a never-connected connector a no-op.
  */
 async function clearIdentityConnectorCredentials(
   workDir: string,
@@ -2263,25 +2523,27 @@ async function clearIdentityConnectorCredentials(
   brokered: BrokeredRef | undefined,
 ): Promise<void> {
   const owner: ConnectorOwner = { type: "user", userId };
+  const failures: string[] = [];
   try {
     await new McpOAuthRecords({ owner, serverName }).deleteAll();
   } catch (err) {
-    log.warn(
-      `[lifecycle] failed to clear identity OAuth records for ${userId}|${serverName}: ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-    );
+    failures.push(`OAuth records: ${err instanceof Error ? err.message : String(err)}`);
   }
-  if (!brokered) return;
-  try {
-    rmSync(brokeredConnectorDir(workDir, owner, brokered.provider, brokered.connectorId), {
-      recursive: true,
-      force: true,
-    });
-  } catch (err) {
-    log.warn(
-      `[lifecycle] failed to clear the identity ${brokered.provider} dir for ` +
-        `${userId}|${serverName}: ${err instanceof Error ? err.message : String(err)}`,
+  if (brokered) {
+    try {
+      rmSync(brokeredConnectorDir(workDir, owner, brokered.provider, brokered.connectorId), {
+        recursive: true,
+        force: true,
+      });
+    } catch (err) {
+      failures.push(
+        `${brokered.provider} dir: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+  if (failures.length > 0) {
+    throw new Error(
+      `failed to clear identity credentials for ${userId}|${serverName}: ${failures.join("; ")}`,
     );
   }
 }

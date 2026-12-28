@@ -13,10 +13,10 @@ export interface ResolveMaxOutputTokensInput {
  *
  * The model's catalog `limits.output` is the natural ceiling — operator
  * overrides are clamped down to it so a too-large value can't fail the
- * API call. The catalog is the source of truth (synced via
- * `bun run sync-models`); the static `DEFAULT_MAX_OUTPUT_TOKENS` only
+ * API call. The catalog is the source of truth (nimblebrain-agent's, read
+ * by `src/model/catalog.ts`); the static `DEFAULT_MAX_OUTPUT_TOKENS` only
  * applies when the model isn't in the catalog at all (typos, brand-new
- * models pre-sync).
+ * models it does not list yet).
  *
  * Priority:
  *   1. Operator config override (clamped to the catalog ceiling if known).

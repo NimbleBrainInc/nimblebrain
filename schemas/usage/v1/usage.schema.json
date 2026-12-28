@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.nimblebrain.ai/usage/v1/usage.schema.json",
+  "title": "NimbleBrain usage report",
+  "description": "What one tool call used, reported by the server that ran it on the call's result, at result._meta[\"ai.nimblebrain/usage\"]. A server sends a report only to a tools/call whose request _meta carries the same key (as {}), which is how a host asks for one. One entry per meter the call used; quantities are summed only within one meter and unit, and the report carries no total. Every number is a non-negative decimal string. A field this schema does not name is ignored; a known field that fails it drops the whole report. Decision: ADR-0084 in the NimbleBrain repository.",
+  "type": "object",
+  "required": ["items"],
+  "properties": {
+    "items": {
+      "description": "One entry per meter the call used. A call that does the same kind of work many times reports one entry with the sum.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": { "$ref": "#/$defs/item" }
+    }
+  },
+  "$defs": {
+    "decimal": {
+      "description": "A non-negative decimal number, written as a string so no precision is lost: digits, optionally a point and more digits. No sign, exponent or leading point.",
+      "type": "string",
+      "maxLength": 32,
+      "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+    },
+    "item": {
+      "type": "object",
+      "required": ["meter", "quantity", "unit", "status"],
+      "properties": {
+        "meter": {
+          "description": "What was used, as a dotted lowercase name the server chooses (search.request, email.validation, model.input). It never names an upstream vendor, a vendor's product or a vendor's unit. Recommended names are published beside this schema; any name that fits the pattern is recorded.",
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+        },
+        "quantity": {
+          "description": "How much of the meter the call used. \"0\" reports a call that used nothing on it, which differs from no report.",
+          "$ref": "#/$defs/decimal"
+        },
+        "unit": {
+          "description": "What one of quantity is. A closed list: a new unit is added here before any server sends it. A provider's credit is not a unit; report the thing the server asked for.",
+          "type": "string",
+          "enum": ["request", "result", "page", "token", "check", "second", "byte"]
+        },
+        "status": {
+          "description": "final when the figure is what the provider said the call used; estimated when the server counted it itself.",
+          "type": "string",
+          "enum": ["final", "estimated"]
+        },
+        "cost": {
+          "description": "What the provider said the entry cost, only when the provider returned it. Never derived from a rate. The {amount, unit} shape MCP payment proposals use for a charge.",
+          "type": "object",
+          "required": ["amount", "unit"],
+          "properties": {
+            "amount": { "$ref": "#/$defs/decimal" },
+            "unit": {
+              "description": "An ISO 4217 currency code. No default.",
+              "type": "string",
+              "pattern": "^[A-Z]{3}$"
+            }
+          }
+        }
+      }
+    }
+  }
+}

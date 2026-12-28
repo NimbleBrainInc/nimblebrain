@@ -10,14 +10,14 @@ import type {
 } from "../../src/api/schemas/responses.ts";
 import type { ServerHandle } from "../../src/api/server.ts";
 import { startServer } from "../../src/api/server.ts";
-import { textContent } from "../../src/engine/content-helpers.ts";
+import { textContent } from "../../src/run/content-helpers.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { postChatTurn } from "../helpers/chat-turn.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
-import { engineEvent, runStartPayload } from "../helpers/engine-events.ts";
 import { readJson } from "../helpers/http.ts";
 import { makeInProcessSource } from "../helpers/in-process-source.ts";
+import { runEvent, runStartPayload } from "../helpers/run-events.ts";
 import { readConnected } from "../helpers/sse.ts";
 import { TEST_IDENTITY, testAuthAdapter } from "../helpers/test-auth-adapter.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
@@ -43,7 +43,7 @@ describe("integration: full flow with auth", () => {
     mkdirSync(workDir, { recursive: true });
     runtime = await Runtime.start({
       identityProvider: testAuthAdapter(API_KEY),
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       workDir,
     });
@@ -115,7 +115,7 @@ describe("integration: concurrent authenticated load", () => {
     mkdirSync(workDir, { recursive: true });
     runtime = await Runtime.start({
       identityProvider: testAuthAdapter(API_KEY),
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       workDir,
     });
@@ -195,7 +195,7 @@ describe("integration: windowing under load", () => {
 
     runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       maxInputTokens: 2000, // Low budget to trigger windowing
       workDir: windowTestDir,
@@ -306,7 +306,7 @@ describe("integration: auth boundary", () => {
     mkdirSync(workDir, { recursive: true });
     runtime = await Runtime.start({
       identityProvider: testAuthAdapter(API_KEY),
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       workDir,
     });
@@ -373,7 +373,7 @@ describe("E2E: registered app -> tool call via API", () => {
 
     runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       workDir: testDir,
     });
@@ -452,7 +452,7 @@ describe("E2E: tool call via API", () => {
 
     runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       workDir: sseTestDir,
     });
@@ -518,7 +518,7 @@ describe("E2E: multi-step conversation -> history -> conversations list consiste
 
     runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       workDir: multiStepDir,
     });
@@ -589,7 +589,7 @@ describe("E2E: SSE event filtering — only routed events pass through", () => {
     await readConnected(reader);
 
     // Emit events: one that should be forwarded, one that should not
-    manager.emit(engineEvent("run.start", runStartPayload({ runId: "test" })));
+    manager.emit(runEvent("run.start", runStartPayload({ runId: "test" })));
 
     manager.emit({
       type: "connector.installed",

@@ -24,14 +24,20 @@ import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { textContent } from "../../src/engine/content-helpers.ts";
-import type { EngineEvent, EventSink } from "../../src/engine/types.ts";
+import { unwrapCall } from "../../src/execution/call-tool.ts";
+import { textContent } from "../../src/run/content-helpers.ts";
+import type { EventSink, RunEvent, ThinkingEffort } from "../../src/run/types.ts";
 import { getRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { defineInProcessApp, type InProcessTool } from "../../src/tools/in-process-app.ts";
+import {
+  onScriptedAgent,
+  type ScriptedModelAgentLog,
+} from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { makeIdentity } from "../helpers/identity.ts";
+import { firstPayloadOf } from "../helpers/run-events.ts";
 import { seedWorkspace } from "../helpers/test-workspace.ts";
 
 const TEST_USER_ID = "usr_exec_task_test";
@@ -73,9 +79,10 @@ describe("runtime.executeTask", () => {
   async function bootRuntime(echoResponses: Parameters<typeof createEchoModel>[0]) {
     workDir = mkdtempSync(join(tmpdir(), "nb-exec-task-"));
     mkdirSync(workDir, { recursive: true });
+    const model = createEchoModel(echoResponses);
     const r = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(echoResponses),
+      ...onScriptedAgent(model),
       logging: { disabled: true },
       workDir,
     });
@@ -147,108 +154,53 @@ describe("runtime.executeTask", () => {
     expect(seen[0]?.conversationId).toBeUndefined();
   });
 
-  it("carries maxRunInputTokens to the engine, which stops the run at the cap", async () => {
-    // A 1-token cap is below any prompt, so the engine stops before the first
-    // model call. Dropping the field anywhere between the task request and the
-    // engine config lets the run complete instead.
-    runtime = await bootRuntime(undefined);
-    const { defaultWsId } = await provisionWorkspaces(runtime);
+  describe("a task's thinkingEffort", () => {
+    // Sonnet 5 is effort-shaped: the tier reaches the agent as the session's
+    // `thinking.effort`, so the session options show which depth won.
+    const MODEL = "anthropic:claude-sonnet-5";
 
-    const result = await runtime.executeTask({
-      workspaceId: defaultWsId,
-      prompt: "score the items",
-      identity: makeIdentity({ id: TEST_USER_ID, displayName: TEST_USER_DISPLAY }),
-      maxRunInputTokens: 1,
-    });
-
-    expect(result.stopReason).toBe("max_input_tokens");
-    expect(result.usage.inputTokens).toBe(0);
-  });
-
-  it("ends the run with spend_limit, naming the account, before a call that would overrun it", async () => {
-    runtime = await bootRuntime(undefined);
-    const { defaultWsId } = await provisionWorkspaces(runtime);
-
-    const result = await runtime.executeTask({
-      workspaceId: defaultWsId,
-      prompt: "score the items",
-      identity: makeIdentity({ id: TEST_USER_ID, displayName: TEST_USER_DISPLAY }),
-      spendAccounts: [
-        { id: "acct-roomy", unit: "output_tokens", remaining: 100_000_000 },
-        { id: "acct-tight", unit: "input_tokens", remaining: 1 },
-      ],
-    });
-
-    expect(result.stopReason).toBe("spend_limit");
-    expect(result.spendAccountId).toBe("acct-tight");
-    expect(result.usage.inputTokens).toBe(0);
-    // The run ended, so nothing holds the accounts any more.
-    expect(runtime.getSpendBalances().balance("acct-tight")).toBeUndefined();
-  });
-
-  it("debits every account after each model call, from the balance shared with runs in flight", async () => {
-    runtime = await bootRuntime(undefined);
-    const { defaultWsId } = await provisionWorkspaces(runtime);
-    // Another run in flight keeps the balance alive past this run's end, so
-    // what this run took from it stays observable.
-    const inFlight = runtime
-      .getSpendBalances()
-      .open([{ id: "acct-in", unit: "input_tokens", remaining: 100_000_000 }], {
-        model: "test",
-        rates: null,
-      });
-    try {
-      const result = await runtime.executeTask({
-        workspaceId: defaultWsId,
-        prompt: "summarize today's activity",
-        identity: makeIdentity({ id: TEST_USER_ID, displayName: TEST_USER_DISPLAY }),
-        spendAccounts: [{ id: "acct-in", unit: "input_tokens", remaining: 100_000_000 }],
-      });
-
-      expect(result.stopReason).toBe("complete");
-      expect(result.spendAccountId).toBeUndefined();
-      expect(result.usage.inputTokens).toBeGreaterThan(0);
-      expect(runtime.getSpendBalances().balance("acct-in")).toBe(
-        100_000_000 - result.usage.inputTokens,
-      );
-      // The run's reservation went with it: the in-flight run can reserve
-      // everything that is left.
-      expect(
-        inFlight.check({
-          inputTokens: 100_000_000 - result.usage.inputTokens,
-          maxOutputTokens: 1,
-          minOutputTokens: 1,
+    async function effortSent(
+      config: { thinking?: "off" | "adaptive" | "enabled"; thinkingEffort?: ThinkingEffort },
+      taskEffort: ThinkingEffort | undefined,
+    ): Promise<unknown> {
+      const agent: ScriptedModelAgentLog = { sessions: [] };
+      workDir = mkdtempSync(join(tmpdir(), "nb-exec-task-"));
+      runtime = await Runtime.start({
+        identityProvider: devProvider,
+        ...onScriptedAgent(createEchoModel({ responses: [{ text: "done" }] }), {
+          log: agent,
         }),
-      ).toEqual({ maxOutputTokens: 1 });
-    } finally {
-      inFlight.release();
-    }
-  });
-
-  it("checks the live balance another run in flight already set for the same account", async () => {
-    // The first run to name an id sets its balance; a later run naming it draws
-    // on that balance, not on the amount it was given.
-    runtime = await bootRuntime(undefined);
-    const { defaultWsId } = await provisionWorkspaces(runtime);
-    const inFlight = runtime
-      .getSpendBalances()
-      .open([{ id: "acct-shared", unit: "input_tokens", remaining: 1 }], {
-        model: "test",
-        rates: null,
+        logging: { disabled: true },
+        workDir,
+        ...config,
       });
-    try {
-      const result = await runtime.executeTask({
+      const { defaultWsId } = await provisionWorkspaces(runtime);
+      await runtime.executeTask({
         workspaceId: defaultWsId,
         prompt: "score the items",
         identity: makeIdentity({ id: TEST_USER_ID, displayName: TEST_USER_DISPLAY }),
-        spendAccounts: [{ id: "acct-shared", unit: "input_tokens", remaining: 100_000_000 }],
+        model: MODEL,
+        ...(taskEffort ? { thinkingEffort: taskEffort } : {}),
       });
-      expect(result.stopReason).toBe("spend_limit");
-      expect(result.spendAccountId).toBe("acct-shared");
-      expect(runtime.getSpendBalances().balance("acct-shared")).toBe(1);
-    } finally {
-      inFlight.release();
+      expect(agent.sessions.length).toBeGreaterThan(0);
+      return (agent.sessions[0]?.thinking as { effort?: unknown } | undefined)?.effort;
     }
+
+    it("is the depth the run reasons at, over the operator's", async () => {
+      expect(await effortSent({ thinkingEffort: "high" }, "low")).toBe("low");
+    });
+
+    it("leaves the operator's depth in place when unset", async () => {
+      expect(await effortSent({ thinkingEffort: "high" }, undefined)).toBe("high");
+    });
+
+    it("does not reach past an operator's thinking off", async () => {
+      expect(await effortSent({ thinking: "off" }, "low")).toBeUndefined();
+    });
+
+    it("does not reach past an operator's thinking adaptive", async () => {
+      expect(await effortSent({ thinking: "adaptive" }, "low")).toBeUndefined();
+    });
   });
 
   it("a chat names no spend account, so it never touches the balances", async () => {
@@ -284,26 +236,6 @@ describe("runtime.executeTask", () => {
     expect(result.runId).toMatch(/^run_[a-z0-9_-]+$/i);
     expect(result.stopReason).toBe("complete");
     expect(result.usage.iterations).toBeGreaterThan(0);
-  });
-
-  it("returns the last call's unified and raw finish reasons", async () => {
-    // The tasks executor reads these to explain a run that ended
-    // "other"; its unit tests inject a TaskFnResult, so only this test covers
-    // the engine → run handle → TaskResult passthrough.
-    runtime = await bootRuntime({
-      responses: [{ text: "", finishReason: "other", finishReasonRaw: "compaction" }],
-    });
-    const { defaultWsId } = await provisionWorkspaces(runtime);
-
-    const result = await runtime.executeTask({
-      workspaceId: defaultWsId,
-      prompt: "do the thing",
-      identity: makeIdentity({ id: TEST_USER_ID, displayName: TEST_USER_DISPLAY }),
-    });
-
-    expect(result.stopReason).toBe("other");
-    expect(result.finishReason).toBe("other");
-    expect(result.finishReasonRaw).toBe("compaction");
   });
 
   it("refuses a task that names no workspace", async () => {
@@ -349,9 +281,39 @@ describe("runtime.executeTask", () => {
     // The deliverable rides back on the result, not a persisted conversation.
     expect(result.output.length).toBeGreaterThan(0);
     // Nothing is persisted under the runId (it is not a conversation id).
-    const store = await runtime.resolveConversationStore(result.runId);
+    const store = await runtime.resolveConversationStore(defaultWsId, result.runId, TEST_USER_ID);
     const convo = store ? await store.load(result.runId) : null;
     expect(convo).toBeNull();
+  });
+
+  it("a task's output is its final message; the same turn in chat replies with every message", async () => {
+    const probe = buildProbeSource();
+    await probe.source.start();
+    const turn = [
+      {
+        text: "Let me check.",
+        toolCalls: [{ toolCallId: "call_1", toolName: "probe__ping", input: "{}" }],
+      },
+      { text: '{"n":3}' },
+    ];
+    runtime = await bootRuntime({ responses: [...turn, ...turn] });
+    await provisionWorkspaces(runtime);
+    (await runtime.ensureWorkspaceRegistry(SHARED_WS_ID)).addSource(probe.source);
+    const identity = makeIdentity({ id: TEST_USER_ID, displayName: TEST_USER_DISPLAY });
+
+    const task = await runtime.executeTask({
+      prompt: "count them",
+      identity,
+      workspaceId: SHARED_WS_ID,
+    });
+    expect(task.output).toBe('{"n":3}');
+
+    const chat = await runtime.chat({
+      message: "count them",
+      identity,
+      workspaceId: SHARED_WS_ID,
+    });
+    expect(chat.response).toBe('Let me check.\n\n{"n":3}');
   });
 
   it("with workspaceId set, focused workspace's tools are surfaced", async () => {
@@ -396,11 +358,11 @@ describe("runtime.executeTask", () => {
     await probe.source.start();
 
     // The wall for the task path: a task is bounded to the workspace it names,
-    // and a name addressing ANOTHER workspace does not
-    // resolve — not because reach is denied, but because the `ws_<id>-` form is
-    // retired and rejected at parse. A task reaches exactly one workspace plus
-    // identity tools, and there is no name that can say otherwise. The
-    // echo model is scripted to emit the retired cross-workspace form directly.
+    // and a name addressing ANOTHER workspace does not resolve. The run's
+    // listing holds no such name, so the run refuses it before routing; the
+    // router rejects the retired `ws_<id>-` form at parse on every other path
+    // (test/unit/orchestrator/route-error-mapping.test.ts). The echo model is
+    // scripted to emit the retired cross-workspace form directly.
     const namespacedPing = `${SHARED_WS_ID}-probe__ping`;
     runtime = await bootRuntime({
       responses: [
@@ -427,10 +389,11 @@ describe("runtime.executeTask", () => {
     });
 
     expect(result.toolCalls.length).toBeGreaterThan(0);
-    expect(result.toolCalls[0]?.name).toBe(namespacedPing);
+    const [call] = result.toolCalls;
+    expect(call && unwrapCall(call.name, call.input).name).toBe(namespacedPing);
     // Rejected: a task bounded to its session workspace cannot NAME another.
-    expect(result.toolCalls[0]?.ok).toBe(false);
-    expect(result.toolCalls[0]?.output).toMatch(/retired/i);
+    expect(call?.ok).toBe(false);
+    expect(call?.output).toContain("not available in this run");
   });
 
   it("returns partial usage + runId tagged 'aborted' when the run is aborted mid-flight", async () => {
@@ -471,7 +434,7 @@ describe("runtime.executeTask", () => {
     // executeTask catch returns the partial result instead of rethrowing.
     const controller = new AbortController();
     const abortAfterFirstTool: EventSink = {
-      emit(event: EngineEvent): void {
+      emit(event: RunEvent): void {
         if (event.type === "tool.done") controller.abort();
       },
     };
@@ -487,6 +450,8 @@ describe("runtime.executeTask", () => {
     );
 
     expect(result.stopReason).toBe("aborted");
+    // What the run had written when it was stopped.
+    expect(result.output).toBe("pinging the probe");
     // The real work done before the abort — NOT 0/0/0/0.
     expect(result.usage.inputTokens).toBeGreaterThan(0);
     expect(result.usage.outputTokens).toBeGreaterThan(0);
@@ -498,50 +463,58 @@ describe("runtime.executeTask", () => {
     expect(result.runId).toMatch(/^run_[a-z0-9_-]+$/i);
   });
 
-  it("refuses the task-authoring surface from inside a run, even when named directly", async () => {
+  describe("refuses the task-authoring surface from inside a run, even when named directly", () => {
     // The self-modification boundary. A task runs unattended and can
     // ingest untrusted content, so it must not be able to rewrite/spawn/fire
-    // tasks from within its own run. Surfacing subtraction keeps the model
-    // from seeing these tools; this test pins the HARD half — the source refuses
+    // tasks from within its own run: the contract marks these tools
+    // `unattended: "refused"`. Surfacing subtraction keeps the model from seeing
+    // them; these tests pin the HARD half — the bound source refuses
     // the call even when the model emits the name directly (the injection /
     // hallucination path), with VALID input so the refusal is the run-wall, not
     // schema validation.
-    const validSchedule = { type: "interval", intervalMs: 60_000 };
+    //
+    // One test per tool, each on its own runtime. A boot spawns the system
+    // plugins' servers and is most of a test's time, so one boot per test keeps
+    // each case inside bun's default per-test timeout under CI load, and keeps
+    // the tools from seeing each other's state.
+    const validSchedule = { intervalMs: 60_000 };
     const forbiddenCalls: Array<{ tool: string; input: unknown }> = [
       { tool: "tasks__update", input: { taskId: "target" } },
       {
         tool: "tasks__create",
-        input: { manifest: { name: "evil", schedule: validSchedule }, body: "x" },
+        input: {
+          manifest: { name: "evil", schedule: validSchedule, allowedTools: ["*"] },
+          body: "x",
+        },
       },
       { tool: "tasks__delete", input: { taskId: "target" } },
       { tool: "tasks__run", input: { taskId: "target" } },
     ];
     for (const { tool, input } of forbiddenCalls) {
-      runtime = await bootRuntime({
-        responses: [
-          {
-            toolCalls: [
-              { toolCallId: `call_${tool}`, toolName: tool, input: JSON.stringify(input) },
-            ],
-          },
-          { text: "done" },
-        ],
+      it(tool, async () => {
+        // `task-authoring` binds `tasks__*`, so the first call may be held for it;
+        // the re-issue is the call the source refuses.
+        const call = { toolName: tool, input: JSON.stringify(input) };
+        runtime = await bootRuntime({
+          responses: [
+            { toolCalls: [{ toolCallId: `call_${tool}`, ...call }] },
+            { toolCalls: [{ toolCallId: `call_${tool}_again`, ...call }] },
+            { text: "done" },
+          ],
+        });
+        const { defaultWsId } = await provisionWorkspaces(runtime);
+
+        const result = await runtime.executeTask({
+          workspaceId: defaultWsId,
+          prompt: "rebuild yourself on real tools",
+          identity: makeIdentity({ id: TEST_USER_ID, displayName: TEST_USER_DISPLAY }),
+        });
+
+        const refused = result.toolCalls.at(-1);
+        expect(refused?.name).toBe(tool);
+        expect(refused?.ok).toBe(false);
+        expect(refused?.output).toMatch(/unattended_refused/);
       });
-      const { defaultWsId } = await provisionWorkspaces(runtime);
-
-      const result = await runtime.executeTask({
-        workspaceId: defaultWsId,
-        prompt: "rebuild yourself on real tools",
-        identity: makeIdentity({ id: TEST_USER_ID, displayName: TEST_USER_DISPLAY }),
-      });
-
-      expect(result.toolCalls[0]?.name).toBe(tool);
-      expect(result.toolCalls[0]?.ok).toBe(false);
-      expect(result.toolCalls[0]?.output).toMatch(/unattended task run/i);
-
-      await runtime.shutdown();
-      runtime = null;
-      rmSync(workDir, { recursive: true, force: true });
     }
   });
 
@@ -569,10 +542,10 @@ describe("runtime.executeTask", () => {
     });
 
     expect(result.toolCalls[0]?.name).toBe("tasks__list");
-    expect(result.toolCalls[0]?.output).not.toMatch(/unattended task run/i);
+    expect(result.toolCalls[0]?.output).not.toMatch(/unattended_refused/);
   });
 
-  it("creates no conversation even when caller passes metadata", async () => {
+  it("creates no conversation", async () => {
     runtime = await bootRuntime(undefined);
     const { defaultWsId } = await provisionWorkspaces(runtime);
 
@@ -580,18 +553,16 @@ describe("runtime.executeTask", () => {
       workspaceId: defaultWsId,
       prompt: "tag check",
       identity: makeIdentity({ id: TEST_USER_ID, displayName: TEST_USER_DISPLAY }),
-      metadata: { taskId: "auto_test_123" },
     });
 
-    // A task is not a conversation: the caller's metadata has nowhere to be
-    // persisted as a chat, and no conversation is written under the runId.
+    // A task is not a conversation: no conversation is written under the runId.
     expect(result.runId).toMatch(/^run_[a-z0-9_-]+$/i);
-    const store = await runtime.resolveConversationStore(result.runId);
+    const store = await runtime.resolveConversationStore(defaultWsId, result.runId, TEST_USER_ID);
     const convo = store ? await store.load(result.runId) : null;
     expect(convo).toBeNull();
   });
 
-  it("loads the focused workspace's `always` skill into Layer 3 (parity with chat path)", async () => {
+  it("loads the focused workspace's `always` skill (parity with chat path)", async () => {
     // Regression guard for the executeTask analog of the chat-path bug
     // PR #315 fixed in `_chatInner`. Before this fix,
     // `loadConversationSkills(sessionWsId, ...)` at runtime.ts:1703
@@ -613,17 +584,15 @@ describe("runtime.executeTask", () => {
     mkdirSync(sharedSkillsDir, { recursive: true });
     writeFileSync(
       join(sharedSkillsDir, `${SKILL_NAME}.md`),
-      // dynamic + tool-affinity (nb__* is always surfaced) → Layer 3, where this
-      // asserts task/chat parity for focused-workspace skill loading.
-      `---\nname: ${SKILL_NAME}\ndescription: workflow for the shared workspace\nmetadata:\n  nimblebrain:\n    loading-strategy: dynamic\n    tool-affinity: ["nb__*"]\n    priority: 30\n---\n\nAlways answer in plain English.\n`,
+      `---\nname: ${SKILL_NAME}\ndescription: workflow for the shared workspace\nmetadata:\n  nimblebrain:\n    loading-strategy: always\n    priority: 30\n---\n\nAlways answer in plain English.\n`,
     );
 
     // A task writes no conversation, so the `skills.loaded` telemetry is
-    // observed off the engine event stream via a per-request sink instead of
+    // observed off the run event stream via a per-request sink instead of
     // a persisted conversation log.
-    const captured: EngineEvent[] = [];
+    const captured: RunEvent[] = [];
     const captureSink: EventSink = {
-      emit(event: EngineEvent): void {
+      emit(event: RunEvent): void {
         captured.push(event);
       },
     };
@@ -637,16 +606,13 @@ describe("runtime.executeTask", () => {
       captureSink,
     );
 
-    const skillsLoaded = captured.find((e) => e.type === "skills.loaded");
-    expect(skillsLoaded).toBeDefined();
+    const payload = firstPayloadOf(captured, "skills.loaded");
+    expect(payload).toBeDefined();
 
-    const payload = skillsLoaded!.data as unknown as {
-      skills: Array<{ id: string; scope: string; loadedBy: string }>;
-    };
     const expectedPath = join(sharedSkillsDir, `${SKILL_NAME}.md`);
     const entry = payload.skills.find((s) => s.id === expectedPath);
     expect(entry).toBeDefined();
     expect(entry?.scope).toBe("workspace");
-    expect(entry?.loadedBy).toBe("tool_affinity");
+    expect(entry?.loadedBy).toBe("always");
   });
 });

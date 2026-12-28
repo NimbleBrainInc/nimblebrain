@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, useLocation, useNavigate } from "react-router-dom";
 import {
+  addWorkspaceLifecycleHandler,
+  callTool,
   callToolWithoutWorkspace,
+  getActiveWorkspaceId,
   logout,
+  probeBootstrap,
   setAuthToken,
   setOnAuthError,
   setOnWorkspaceError,
   setPlatformVersion,
-  tryBootstrap,
 } from "./api/client";
 import { closeEventsClient } from "./api/events-client";
 import { AppFrameSkeleton } from "./components/AppFrameSkeleton";
@@ -18,6 +21,7 @@ import { NoticeProvider } from "./components/notices";
 import { CommandPalette } from "./components/palette/CommandPalette";
 import { RouteGuard } from "./components/RouteGuard";
 import { ShellLayout } from "./components/ShellLayout";
+import { TrackedRoutes } from "./components/TrackedRoutes";
 import { WorkspaceRouteGuard } from "./components/WorkspaceRouteGuard";
 import { AppLocationProvider } from "./context/AppLocationContext";
 import { ArtifactPanelProvider } from "./context/ArtifactPanelContext";
@@ -43,36 +47,50 @@ import { useServerNotificationRelay } from "./hooks/useServerNotificationRelay";
 import { useShell } from "./hooks/useShell";
 import { bootstrapWorkspacesToInfo } from "./lib/bootstrap";
 import { identityAppSegment, isIdentityApp } from "./lib/identity-apps";
-import { type AppRouteState, isOpenAppCall, resolveAppRouteIn } from "./lib/open-app";
+import {
+  type AppRouteState,
+  destinationFrom,
+  isOpenAppCall,
+  type OpenDestination,
+  provideShellOpener,
+  resolveAppRouteIn,
+} from "./lib/open-app";
 import { routablePlacements } from "./lib/routable-placements";
+import type { RouteHandle } from "./lib/route-template";
 import {
   landingTab,
   ORG_SETTINGS_TABS,
   PROFILE_TABS,
   WORKSPACE_SETTINGS_TABS,
 } from "./lib/settings-tabs";
+import { parseToolResponse } from "./lib/tool-response";
 import { connectorSettingsPath } from "./lib/workspace-apps";
 import { recoverFromWorkspaceError } from "./lib/workspace-recovery";
 import { toSlug } from "./lib/workspace-slug";
 import { ContextInspectorPage } from "./pages/ContextInspectorPage";
-import { GlobalHomePage } from "./pages/GlobalHomePage";
+import { LandingRedirect } from "./pages/LandingRedirect";
 import { NotFoundPage, WorkspaceNotFoundPage } from "./pages/NotFoundPage";
 import { NotificationsPage } from "./pages/NotificationsPage";
+import { ConnectorPageRedirect, PluginDetailPage } from "./pages/PluginDetailPage";
+import { PluginsBrowsePage } from "./pages/PluginsBrowsePage";
+import { PluginsPage } from "./pages/PluginsPage";
+import {
+  OldSkillAddressRedirect,
+  ProfilePluginsRedirect,
+  WorkspacePluginsRedirect,
+  WorkspaceSkillsRedirect,
+} from "./pages/PluginsRedirects";
 import { ProfilePage } from "./pages/ProfilePage";
-import { ConnectorBrowsePage } from "./pages/settings/ConnectorBrowsePage";
-import { ConnectorDetailPage } from "./pages/settings/ConnectorDetailPage";
+import { NewSkillPage, SkillPage } from "./pages/SkillPage";
+import { SkillsPage } from "./pages/SkillsPage";
 import { ModelTab } from "./pages/settings/ModelTab";
 import { OrgAboutTab } from "./pages/settings/OrgAboutTab";
-import { OrgArchivesTab } from "./pages/settings/OrgArchivesTab";
+import { OrgDeletedWorkspacesTab } from "./pages/settings/OrgDeletedWorkspacesTab";
 import { OrgSettingsPage } from "./pages/settings/OrgSettingsPage";
 import { OrgSkillsTab } from "./pages/settings/OrgSkillsTab";
 import { OrgUsageTab } from "./pages/settings/OrgUsageTab";
-import { ProfileConnectorsTab } from "./pages/settings/ProfileConnectorsTab";
-import { ProfileSkillsTab } from "./pages/settings/ProfileSkillsTab";
 import { ProfileTab } from "./pages/settings/ProfileTab";
-import { SkillsTab } from "./pages/settings/SkillsTab";
 import { UsersTab } from "./pages/settings/UsersTab";
-import { WorkspaceConnectorsTab } from "./pages/settings/WorkspaceConnectorsTab";
 import { WorkspaceDetailPage } from "./pages/settings/WorkspaceDetailPage";
 import { WorkspaceGeneralTab } from "./pages/settings/WorkspaceGeneralTab";
 import { WorkspaceMcpTab } from "./pages/settings/WorkspaceMcpTab";
@@ -83,9 +101,51 @@ import { WorkspacesTab } from "./pages/settings/WorkspacesTab";
 import { WorkspaceWebhooksTab } from "./pages/settings/WorkspaceWebhooksTab";
 import { WorkspaceOverviewPage } from "./pages/WorkspaceOverviewPage";
 import { clearSentryContext, setSentryUser } from "./sentry";
-import { initTelemetry } from "./telemetry";
-import type { BootstrapResponse, ConfigInfo, FileLimits, PlacementEntry } from "./types";
+import {
+  initTelemetry,
+  resetTelemetry,
+  setTelemetryWorkspace,
+  type TelemetryPerson,
+} from "./telemetry";
+import type {
+  BootstrapResponse,
+  ConfigInfo,
+  FileLimits,
+  PlacementEntry,
+  RunsOnInfo,
+  ToolCallResponse,
+} from "./types";
 import "./index.css";
+
+/** The signed-in person for telemetry, only when the deployment identifies (`workspace_info`). */
+function telemetryPerson(
+  ws: Record<string, unknown>,
+  user: BootstrapResponse["user"],
+): TelemetryPerson | undefined {
+  if (ws.telemetryIdentify !== true) return undefined;
+  return {
+    userId: user.id,
+    email: user.email,
+    name: user.displayName,
+    tenantId: typeof ws.tenantId === "string" ? ws.tenantId : undefined,
+  };
+}
+
+/** Starts telemetry from a `workspace_info` answer, when the deployment has it on. */
+function startTelemetry(res: ToolCallResponse, user: BootstrapResponse["user"]): void {
+  let raw: unknown = res.structuredContent;
+  if (!raw && res.content?.[0]?.text) {
+    try {
+      raw = JSON.parse(res.content[0].text);
+    } catch {
+      raw = {};
+    }
+  }
+  const ws = (raw ?? {}) as Record<string, unknown>;
+  if (ws.telemetryEnabled && ws.installId) {
+    initTelemetry(ws.installId as string, telemetryPerson(ws, user));
+  }
+}
 
 /** Stores a theme toggled from the palette or shortcut as the person's preference. */
 async function saveThemePreference(theme: ThemePreference): Promise<void> {
@@ -108,34 +168,37 @@ function AuthenticatedApp({
     setSentryUser(bootstrap.user.id);
   }, [bootstrap.user.id]);
 
-  // Fire-and-forget telemetry init (non-blocking)
+  // Fire-and-forget telemetry init (non-blocking). An answer that arrives after
+  // sign-out (or another person's sign-in) is dropped, so it cannot name a
+  // person the shell no longer holds.
   useEffect(() => {
+    let stale = false;
     callToolWithoutWorkspace("nb", "workspace_info", {})
       .then((res) => {
-        let raw: unknown = res.structuredContent;
-        if (!raw && res.content?.[0]?.text) {
-          try {
-            raw = JSON.parse(res.content[0].text);
-          } catch {
-            raw = {};
-          }
-        }
-        const ws = (raw ?? {}) as Record<string, unknown>;
-        if (ws.telemetryEnabled && ws.installId) {
-          initTelemetry(ws.installId as string);
-        }
+        if (!stale) startTelemetry(res, bootstrap.user);
       })
       .catch(() => {});
+    return () => {
+      stale = true;
+    };
+  }, [bootstrap.user]);
+
+  // The focused workspace is the `workspace` group of identified events.
+  useEffect(() => {
+    setTelemetryWorkspace(getActiveWorkspaceId());
+    return addWorkspaceLifecycleHandler(() => setTelemetryWorkspace(getActiveWorkspaceId()));
   }, []);
 
   const initialWorkspaces: WorkspaceInfo[] = bootstrapWorkspacesToInfo(bootstrap.workspaces);
 
   const initialConfig = {
+    chat: bootstrap.config.chat,
     configuredProviders: bootstrap.config.configuredProviders,
     newConversationModel: bootstrap.config.newConversationModel,
     availableModels: bootstrap.config.availableModels,
     preferences: bootstrap.user.preferences,
     fileLimits: bootstrap.config.files,
+    runsOn: bootstrap.config.runsOn,
   };
 
   // Build session info from bootstrap user data
@@ -150,22 +213,20 @@ function AuthenticatedApp({
   };
 
   return (
-    <ThemeProvider savePreference={saveThemePreference}>
-      <NoticeProvider>
-        <SessionProvider session={session}>
-          <WorkspaceProvider initialWorkspaces={initialWorkspaces}>
-            <WorkspaceUnreadProvider workspaces={bootstrap.workspaces}>
-              <BootstrappedShell
-                token={token}
-                initialConfig={initialConfig}
-                currentUserId={bootstrap.user.id}
-                onLogout={onLogout}
-              />
-            </WorkspaceUnreadProvider>
-          </WorkspaceProvider>
-        </SessionProvider>
-      </NoticeProvider>
-    </ThemeProvider>
+    <NoticeProvider>
+      <SessionProvider session={session}>
+        <WorkspaceProvider initialWorkspaces={initialWorkspaces}>
+          <WorkspaceUnreadProvider workspaces={bootstrap.workspaces}>
+            <BootstrappedShell
+              token={token}
+              initialConfig={initialConfig}
+              currentUserId={bootstrap.user.id}
+              onLogout={onLogout}
+            />
+          </WorkspaceUnreadProvider>
+        </WorkspaceProvider>
+      </SessionProvider>
+    </NoticeProvider>
   );
 }
 
@@ -178,32 +239,25 @@ function BootstrappedShell({
 }: {
   token: string;
   initialConfig: {
+    chat: boolean;
     configuredProviders: string[];
     newConversationModel?: string;
     availableModels?: ConfigInfo["availableModels"];
     preferences?: { displayName?: string; timezone?: string; locale?: string; theme?: string };
     fileLimits?: FileLimits;
+    runsOn?: RunsOnInfo;
   };
   currentUserId: string;
   onLogout: () => void;
 }) {
   const { activeWorkspace } = useWorkspaceContext();
   const {
-    loading,
     error,
     shellWorkspaceId,
     forSlot,
     mainRoutes,
     refresh: refreshShell,
   } = useShell(token, activeWorkspace?.id);
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center h-screen bg-background text-muted-foreground text-sm">
-        Loading workspace...
-      </div>
-    );
-  }
 
   if (error) {
     return (
@@ -222,7 +276,10 @@ function BootstrappedShell({
 
   return (
     <SidebarProvider>
-      <WorkspaceAppIconsProvider workspaceId={activeWorkspace?.id}>
+      <WorkspaceAppIconsProvider
+        workspaceId={activeWorkspace?.id}
+        viewerRole={activeWorkspace?.userRole}
+      >
         <NotificationsProvider workspaceId={activeWorkspace?.id}>
           <ChatProvider initialConfig={initialConfig} currentUserId={currentUserId}>
             <ChatPanelProvider>
@@ -254,8 +311,8 @@ function BootstrappedShell({
  * ChatContext (streaming). This prevents the entire shell from re-rendering
  * on every text delta during chat streaming.
  *
- * Action handling (which needs sendMessage from ChatContext) is isolated in
- * ActionBridge, a non-rendering child component.
+ * Opening what apps and the agent ask for is isolated in OpenBridge, a
+ * non-rendering child component that consumes the chat panel context.
  */
 function AuthenticatedAppContent({
   forSlot,
@@ -271,7 +328,7 @@ function AuthenticatedAppContent({
   onLogout: () => void;
 }) {
   const config = useChatConfigContext();
-  const { applyPreference } = useTheme();
+  const { applyPreference, clearPreference } = useTheme();
   const wsCtx = useWorkspaceContext();
   const onServerNotification = useServerNotificationRelay();
   useEvents({
@@ -299,13 +356,20 @@ function AuthenticatedAppContent({
     },
   });
 
-  // Sync server-side theme preference to the client theme context
+  // The person's server-side theme is the one in force: applied when they have
+  // one, and when a completed read shows none (cleared from chat, another tab,
+  // or before this load), this browser's copy is dropped so the default
+  // applies. Nothing is decided before the preferences have been read.
+  const preferencesRead = config.preferences !== undefined;
   const serverTheme = config.preferences?.theme;
   useEffect(() => {
+    if (!preferencesRead) return;
     if (serverTheme === "light" || serverTheme === "dark" || serverTheme === "system") {
       applyPreference(serverTheme);
+    } else {
+      clearPreference();
     }
-  }, [serverTheme, applyPreference]);
+  }, [preferencesRead, serverTheme, applyPreference, clearPreference]);
 
   const navigate = useNavigate();
   const location = useLocation();
@@ -316,15 +380,15 @@ function AuthenticatedAppContent({
   // membership, or a dynamic /w/:slug deep-link the user can't see) returns
   // `workspace_error`. Bootstrap validates the active workspace on load, so
   // this is the mid-session net: drop the bad selection (excluding the
-  // rejected id), fall back to a valid workspace, and route home rather than
-  // surface raw error JSON. See recoverFromWorkspaceError for the contract.
+  // rejected id), and open a valid workspace rather than surface raw error
+  // JSON. See recoverFromWorkspaceError for the contract.
   useEffect(() => {
     setOnWorkspaceError(() => {
       recoverFromWorkspaceError(
         wsCtx.workspaces,
         wsCtx.activeWorkspace?.id,
         wsCtx.setActiveWorkspace,
-        () => navigate("/", { replace: true }),
+        (ws) => navigate(`/w/${toSlug(ws.id)}/`, { replace: true }),
         () => window.location.assign("/"),
       );
     });
@@ -365,8 +429,8 @@ function AuthenticatedAppContent({
   const allRoutable = routablePlacements(forSlot("sidebar"), mainRoutes());
 
   // App placements: everything routable except route "/", which is the shell's
-  // own: `/` is `GlobalHomePage` (workspace-agnostic) and `/w/<slug>/` is
-  // `WorkspaceOverviewPage` (app grid).
+  // own: `/` opens a workspace (`LandingRedirect`) and `/w/<slug>/` is its
+  // `WorkspaceOverviewPage`.
   // Identity apps (conversations, …) are also excluded from the app grid set —
   // they render at their own segment under `/w/<slug>` (see
   // `identityAppPlacements`), not as `app/<route>`.
@@ -380,9 +444,9 @@ function AuthenticatedAppContent({
 
   return (
     <ShellProvider value={{ forSlot, mainRoutes, shellWorkspaceId }}>
-      {/* ActionBridge handles iframe action events. It consumes ChatContext
-          (streaming) but renders nothing, so its re-renders are free. */}
-      <ActionBridge
+      {/* OpenBridge puts on screen what apps and the agent open. It consumes
+          the chat panel context but renders nothing, so its re-renders are free. */}
+      <OpenBridge
         handleNavigate={handleNavigate}
         resolveAppRoute={resolveAppRoute}
         activeSlug={activeSlug}
@@ -392,12 +456,10 @@ function AuthenticatedAppContent({
       <CommandPalette onLogout={onLogout} />
       <ShellLayout forSlot={forSlot} onLogout={onLogout}>
         <ErrorBoundary resetKeys={[location.pathname]}>
-          <Routes>
-            {/* Global Home — workspace-agnostic landing (greeting +
-                workspaces grid). Chat, Conversations, Tasks, Files
-                are all identity-bound now, so the root URL is the
-                user's cross-workspace home. */}
-            <Route path="/" element={<GlobalHomePage />} />
+          <TrackedRoutes>
+            {/* `/` is not a page: it opens the workspace this browser was
+                last in, else the first in the switcher's order (ADR-0073). */}
+            <Route path="/" element={<LandingRedirect />} />
 
             {/* Workspace-scoped routes: /w/:slug/... — the slug is the single
                 source of truth for the focused workspace. WorkspaceRouteGuard
@@ -417,6 +479,7 @@ function AuthenticatedAppContent({
                 <Route
                   key={p.route}
                   path={identityAppSegment(p.serverName)}
+                  handle={{ app: p.serverName } satisfies RouteHandle}
                   element={<AppWithChat placement={p} />}
                 />
               ))}
@@ -425,6 +488,7 @@ function AuthenticatedAppContent({
                 <Route
                   key={p.route}
                   path={`app/${p.route}`}
+                  handle={{ app: p.serverName } satisfies RouteHandle}
                   element={<AppWithChat placement={p} />}
                 />
               ))}
@@ -436,7 +500,21 @@ function AuthenticatedAppContent({
                   workspace rather than to any connector, and no connector may
                   claim, reorder, or replace it. */}
               <Route path="notifications" element={<NotificationsPage />} />
-              {/* Workspace settings — General/Members/Connectors/Skills/MCP/Notifications/Webhooks. */}
+              {/* The plugins installed here (the workspace's and the viewer's
+                  own), and the directory to add more. */}
+              <Route path="plugins" element={<PluginsPage />} />
+              {/* The directory, and one entry's page before install. One route,
+                  so moving between them keeps the directory's loaded listing. */}
+              <Route path="plugins/browse/*" element={<PluginsBrowsePage />} />
+              {/* One plugin: how it is configured, whose account it uses, where it is used. */}
+              <Route path="plugins/:pluginRef" element={<PluginDetailPage />} />
+              {/* What the agent is taught here, a skill someone wrote, and a new one. */}
+              <Route path="skills" element={<SkillsPage />} />
+              <Route path="skills/new" element={<NewSkillPage />} />
+              <Route path="skills/:scope/:name" element={<SkillPage />} />
+              {/* Skills were under Plugins; their old addresses land on Skills. */}
+              <Route path="plugins/skills/*" element={<OldSkillAddressRedirect />} />
+              {/* Workspace settings — General/Members/MCP/Notifications/Webhooks. */}
               <Route path="settings" element={<WorkspaceSettingsPage />}>
                 <Route
                   index
@@ -444,10 +522,17 @@ function AuthenticatedAppContent({
                 />
                 <Route path="general" element={<WorkspaceGeneralTab />} />
                 <Route path="members" element={<WorkspaceMembersTab />} />
-                <Route path="connectors" element={<WorkspaceConnectorsTab />} />
-                <Route path="connectors/browse" element={<ConnectorBrowsePage />} />
-                <Route path="connectors/:serverName" element={<ConnectorDetailPage />} />
-                <Route path="skills" element={<SkillsTab />} />
+                {/* Connectors are managed on Plugins and skills on Skills; these keep old
+                    links, bookmarks and sign-in callbacks working. The
+                    connector address also resolves a server name to its
+                    plugin's page (`connectorSettingsPath`). */}
+                <Route path="connectors" element={<WorkspacePluginsRedirect />} />
+                <Route
+                  path="connectors/browse"
+                  element={<WorkspacePluginsRedirect tab="browse" />}
+                />
+                <Route path="connectors/:serverName" element={<ConnectorPageRedirect />} />
+                <Route path="skills" element={<WorkspaceSkillsRedirect />} />
                 <Route path="mcp" element={<WorkspaceMcpTab />} />
                 <Route path="notifications" element={<WorkspaceNotificationsTab />} />
                 <Route path="webhooks" element={<WorkspaceWebhooksTab />} />
@@ -469,17 +554,18 @@ function AuthenticatedAppContent({
             </Route>
 
             {/* Profile — top-level, identity-bound. Tabbed surface
-                following the /org/* pattern. Future identity-level
-                config (custom instructions, model prefs) slots in
-                alongside the Skills tab. */}
+                following the /org/* pattern. A person's own plugins and
+                skills are on each workspace's Plugins and Skills pages; the
+                old addresses go there, and a sign-in callback that returns
+                to one keeps its query. */}
             <Route path="/profile" element={<ProfilePage />}>
               <Route
                 index
                 element={<Navigate to={`/profile/${landingTab(PROFILE_TABS)}`} replace />}
               />
               <Route path="general" element={<ProfileTab />} />
-              <Route path="connectors" element={<ProfileConnectorsTab />} />
-              <Route path="skills" element={<ProfileSkillsTab />} />
+              <Route path="connectors" element={<ProfilePluginsRedirect />} />
+              <Route path="skills" element={<ProfilePluginsRedirect page="skills" />} />
             </Route>
 
             {/* Organization settings — dedicated top-level home, org-admin
@@ -516,10 +602,10 @@ function AuthenticatedAppContent({
                 }
               />
               <Route
-                path="archives"
+                path="deleted"
                 element={
                   <RouteGuard requireRole="org_admin">
-                    <OrgArchivesTab />
+                    <OrgDeletedWorkspacesTab />
                   </RouteGuard>
                 }
               />
@@ -558,7 +644,7 @@ function AuthenticatedAppContent({
                 workspace depends on shell placements, so this one is always
                 settled. */}
             <Route path="*" element={<NotFoundPage settled />} />
-          </Routes>
+          </TrackedRoutes>
         </ErrorBoundary>
       </ShellLayout>
     </ShellProvider>
@@ -566,11 +652,12 @@ function AuthenticatedAppContent({
 }
 
 /**
- * Non-rendering component that handles iframe action events (nb:action).
- * Isolated here so that consuming the chat panel context doesn't re-render
- * the shell layout.
+ * Non-rendering component that puts on screen what apps and the agent open:
+ * the shell's opener for `ai.nimblebrain/open` and `open-connector-settings`,
+ * and the agent's `nb__open_app`. Isolated here so that
+ * consuming the chat panel context doesn't re-render the shell layout.
  */
-function ActionBridge({
+function OpenBridge({
   handleNavigate,
   resolveAppRoute,
   activeSlug,
@@ -580,6 +667,9 @@ function ActionBridge({
   activeSlug: string | null;
 }) {
   const chatPanel = useChatPanelContext();
+  const { chat: chatEnabled } = useChatConfigContext();
+  const chatEnabledRef = useRef(chatEnabled);
+  chatEnabledRef.current = chatEnabled;
 
   // Use refs so the event handler doesn't need to re-register on every
   // render — only the ref contents update.
@@ -593,59 +683,67 @@ function ActionBridge({
   slugRef.current = activeSlug;
 
   useEffect(() => {
-    // Dispatch table keyed by action name. Each handler reads current state
-    // through the refs, so the listener registers once and unknown actions
-    // no-op. Params carry the event detail (`id`, `name`, and the bridge's
-    // `serverName`).
-    const actions: Record<string, (params: Record<string, unknown>) => void> = {
-      openConversation(params) {
-        if (params.id) chatPanelRef.current.openPanel(params.id as string);
-      },
-      // `target` is a view inside the app (its stable address); the routed
-      // app view hands it to the app as `ai.nimblebrain/navigate`.
-      openApp(params) {
-        const name = params.name as string | undefined;
-        if (!name) return;
-        const route = resolveRef.current(name);
-        if (!route) return;
-        const target = typeof params.target === "string" ? params.target : undefined;
-        navigateRef.current(route, target ? { appTarget: target } : undefined);
-      },
-      // The sending connector's own settings page. The connector is the one the
-      // bridge names, never a param, so an app can open only its own. Identity
-      // apps have no workspace settings page, so they no-op.
-      openConnectorSettings(params) {
-        const serverName = params.serverName as string | undefined;
-        if (!serverName) return;
-        const path = connectorSettingsPath(slugRef.current, serverName);
-        if (path) navigateRef.current(path);
-      },
-    };
-
-    const handler = (e: Event) => {
-      const detail = (e as CustomEvent).detail;
-      if (!detail?.action) return;
-      // Own-key guard so an inherited name (constructor/__proto__) on the event
-      // detail can't resolve to an Object.prototype member; unknown actions no-op.
-      const action = detail.action as string;
-      if (Object.hasOwn(actions, action)) {
-        actions[action]?.(detail as Record<string, unknown>);
+    // Put a resolved destination on screen. Reads current state through the
+    // refs, so the listeners register once. Throws the reason an app is told
+    // when the app it names has no route here.
+    const show = (dest: OpenDestination): void => {
+      if ("conversationId" in dest) {
+        if (!chatEnabledRef.current) throw new Error("Chat is turned off on this instance");
+        chatPanelRef.current.openPanel(dest.conversationId);
+        return;
       }
+      const route = resolveRef.current(dest.app);
+      if (!route) throw new Error(`${dest.name} cannot be opened here`);
+      // `target` is a view inside the app (its stable address); the routed app
+      // view hands it to the app as `ai.nimblebrain/navigate`.
+      navigateRef.current(route, dest.target ? { appTarget: dest.target } : undefined);
     };
 
-    window.addEventListener("nb:action", handler);
+    // The sending connector's own settings page. The connector is the one the
+    // bridge names, never a param, so an app can open only its own. Identity
+    // apps have no workspace settings page.
+    const openConnectorSettings = (serverName: string): void => {
+      const path = connectorSettingsPath(slugRef.current, serverName);
+      if (!path) throw new Error("This connector has no settings page");
+      navigateRef.current(path);
+    };
 
-    // The agent's `nb__open_app`, once it finishes in a turn this tab sent: the
-    // same `openApp` an app asks for. The store never reports a call from
-    // history, a resumed stream, or another tab, so only the screen of the
-    // person who asked moves.
+    // Where `nb__open_app` puts this input, answered by the server (ADR-0052),
+    // or `null` when it refuses.
+    const resolveOpen = async (input: Record<string, unknown>): Promise<OpenDestination | null> =>
+      destinationFrom(parseToolResponse<unknown>(await callTool("nb", "open_app", input)));
+
+    // An app's `ai.nimblebrain/open`: the server resolves the URI, as it does
+    // for the agent, and the shell shows the answer.
+    const offOpener = provideShellOpener({
+      async open(uri) {
+        const dest = await resolveOpen({ uri });
+        if (!dest) throw new Error(`Nothing in this workspace opens ${uri}.`);
+        show(dest);
+      },
+      async openConnectorSettings(serverName) {
+        openConnectorSettings(serverName);
+      },
+    });
+
+    // The agent's `nb__open_app`, once it finishes in a turn this tab sent. The
+    // stream carries only the call's input, so the shell asks the same resolver
+    // with it. The store never reports a call from history, a resumed stream,
+    // or another tab, so only the screen of the person who asked moves.
     const offToolDone = chatStore.onToolDone((call) => {
       if (!call.ok || !isOpenAppCall(call.name)) return;
-      actions.openApp?.({ name: call.input.app, target: call.input.target });
+      resolveOpen(call.input)
+        .then((dest) => {
+          if (dest) show(dest);
+        })
+        .catch(() => {
+          // The model was already told the app is opening; a destination this
+          // shell cannot show leaves the screen where it was.
+        });
     });
 
     return () => {
-      window.removeEventListener("nb:action", handler);
+      offOpener();
       offToolDone();
     };
   }, []); // Stable — all dependencies are refs
@@ -653,10 +751,20 @@ function ActionBridge({
   return null;
 }
 
+/**
+ * How long the first sign-in check may take before the app frame is drawn. A
+ * check that answers sooner (most do) goes straight to the app or to sign-in.
+ */
+const SKELETON_DELAY_MS = 300;
+
 export function App() {
   const [bootstrap, setBootstrap] = useState<BootstrapResponse | null>(null);
   const [authenticated, setAuthenticated] = useState(false);
   const [checking, setChecking] = useState(true);
+  // What the first check said when it found no session, handed to the login
+  // screen so it acts on that answer instead of asking again. Cleared on sign-in,
+  // so the login screen a sign-out shows probes for itself.
+  const [firstAnswer, setFirstAnswer] = useState<"signedOut" | "unavailable" | null>(null);
 
   // Tab-lifetime cleanup. `pagehide` fires on tab close, navigation away,
   // and bfcache enter — earlier and more reliable than `beforeunload`,
@@ -695,7 +803,16 @@ export function App() {
     setBootstrap(null);
     setAuthenticated(false);
     clearSentryContext();
+    resetTelemetry();
   }, []);
+
+  // A sign-out the person asked for ends their visit, so the next sign-in, perhaps
+  // someone else's, starts at `/`. A session that ran out goes through
+  // `handleLogout` alone and comes back to the page it was on.
+  const handleSignOut = useCallback(async () => {
+    await handleLogout();
+    window.history.replaceState({}, "", "/");
+  }, [handleLogout]);
 
   const initFromBootstrap = useCallback(
     (data: BootstrapResponse) => {
@@ -707,6 +824,7 @@ export function App() {
       // lands whenever bootstrap resolves, which can be after the guard's.
 
       setPlatformVersion(data.version, data.buildSha);
+      setFirstAnswer(null);
       setBootstrap(data);
       setAuthenticated(true);
     },
@@ -715,12 +833,14 @@ export function App() {
 
   // Single auth check: try bootstrap. Authenticated → render app. Not → show login.
   // Bootstrap carries no workspace hint — the focused workspace is owned by
-  // the URL (`/w/:slug`), and login lands on `/` (the workspace-agnostic home).
+  // the URL (`/w/:slug`), and login lands on the page that was asked for, or on
+  // `/`, which opens a workspace.
   useEffect(() => {
     let cancelled = false;
-    tryBootstrap().then((data) => {
+    probeBootstrap().then((result) => {
       if (cancelled) return;
-      if (data) initFromBootstrap(data);
+      if (result.kind === "signedIn") initFromBootstrap(result.data);
+      else setFirstAnswer(result.kind);
       setChecking(false);
     });
     return () => {
@@ -728,15 +848,25 @@ export function App() {
     };
   }, [initFromBootstrap]);
 
-  if (checking) return <AppFrameSkeleton />;
+  const signedIn = authenticated && bootstrap !== null;
+  let screen: React.ReactNode;
+  if (checking) screen = <AppFrameSkeleton delayMs={SKELETON_DELAY_MS} />;
+  else if (!signedIn)
+    screen = <Login onLogin={initFromBootstrap} firstAnswer={firstAnswer ?? undefined} />;
+  else
+    screen = (
+      <BrowserRouter>
+        <AuthenticatedApp token="__cookie__" onLogout={handleSignOut} bootstrap={bootstrap} />
+      </BrowserRouter>
+    );
 
-  if (!authenticated || !bootstrap) {
-    return <Login onLogin={initFromBootstrap} />;
-  }
-
+  // One theme owner for every screen, above the auth gate, so the skeleton and
+  // the sign-in page paint in the person's theme and the shortcut works on
+  // them. It stays mounted across sign-in and sign-out; saving to the server
+  // needs a session, so it is on only while one exists.
   return (
-    <BrowserRouter>
-      <AuthenticatedApp token="__cookie__" onLogout={handleLogout} bootstrap={bootstrap} />
-    </BrowserRouter>
+    <ThemeProvider savePreference={signedIn ? saveThemePreference : undefined}>
+      {screen}
+    </ThemeProvider>
   );
 }

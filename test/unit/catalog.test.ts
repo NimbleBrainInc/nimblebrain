@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
+  type CatalogModel,
   findProviderForModelId,
   GOOGLE_THINKING_LEVELS,
   getAvailableModels,
@@ -8,6 +9,9 @@ import {
   getProviderName,
   googleThinkingModelIds,
   googleThinkingSupport,
+  greenptEffortModelIds,
+  greenptSupportedEfforts,
+  greenptUnmeasuredReasoningModels,
   isModelAllowed,
   isModelInPolicy,
   listModels,
@@ -15,6 +19,7 @@ import {
   openaiRestrictedEffortModelIds,
   openaiSupportedEfforts,
   openaiUnmeasuredReasoningModels,
+  setConfiguredModels,
   supportsEnabledThinking,
   xaiEffortModelIds,
   xaiSupportedEfforts,
@@ -28,13 +33,31 @@ describe("Model Catalog", () => {
     expect(providers).toContain("anthropic");
     expect(providers).toContain("openai");
     expect(providers).toContain("google");
+    expect(providers).toContain("greenpt");
+    expect(providers).toContain("cloudflare");
   });
 
   it("getProviderName returns display names", () => {
     expect(getProviderName("anthropic")).toBe("Anthropic");
     expect(getProviderName("openai")).toBe("OpenAI");
     expect(getProviderName("google")).toBe("Google");
+    expect(getProviderName("greenpt")).toBe("GreenPT");
     expect(getProviderName("unknown")).toBe("unknown");
+  });
+
+  it("includes Workers AI's chat models under cloudflare, by their @cf ids", () => {
+    const ids = listModels("cloudflare").map((model) => model.id);
+    expect(ids).toContain("@cf/openai/gpt-oss-120b");
+    expect(getModel("cloudflare", "@cf/openai/gpt-oss-120b")?.capabilities.toolCall).toBe(true);
+    // A classifier is not a chat model, so the agent's catalog leaves it out.
+    expect(ids).not.toContain("@cf/meta/llama-guard-3-8b");
+  });
+
+  it("includes GreenPT's chat models", () => {
+    const ids = listModels("greenpt").map((model) => model.id);
+    expect(ids).toEqual(expect.arrayContaining(["glm-5.2", "kimi-k2.7-code", "kimi-k3"]));
+    expect(getModel("greenpt", "glm-5.2")?.limits.context).toBe(1_000_000);
+    expect(getModel("greenpt", "kimi-k3")?.capabilities.attachment).toBe(true);
   });
 
   it("getModel returns model metadata", () => {
@@ -47,6 +70,37 @@ describe("Model Catalog", () => {
     expect(model!.cost.output).toBeGreaterThan(0);
     expect(model!.limits.context).toBeGreaterThan(0);
     expect(model!.capabilities.toolCall).toBe(true);
+  });
+
+  it("resolves Gemini 4 Argon at its post-promotion rates", () => {
+    // Google's introductory $2 / $10 ends 2026-11-30; the catalog carries the
+    // rates that hold after it (a cost override in nimblebrain-agent's sync).
+    const model = getModelByString("google:gemini-4-argon");
+    expect(model?.provider).toBe("google");
+    expect(model?.limits.context).toBe(1_048_576);
+    expect(model?.limits.output).toBeLessThan(model?.limits.context ?? 0);
+    expect(model?.cost).toEqual({ input: 4, output: 20, cacheRead: 0.2 });
+    expect(model?.capabilities.toolCall).toBe(true);
+    expect(model?.capabilities.reasoning).toBe(true);
+    expect(getAvailableModels({ google: {} }).google.some((m) => m.id === "gemini-4-argon")).toBe(
+      true,
+    );
+  });
+
+  it("resolves Gemini 4 Carbon, Neon and Hydrogen at Google's standard rates", () => {
+    const expected: Record<string, { input: number; output: number; cacheRead: number }> = {
+      "gemini-4-carbon": { input: 4, output: 20, cacheRead: 0.2 },
+      "gemini-4-neon": { input: 3, output: 15, cacheRead: 0.15 },
+      "gemini-4-hydrogen": { input: 1.5, output: 7.5, cacheRead: 0.075 },
+    };
+    const available = getAvailableModels({ google: {} }).google.map((m) => m.id);
+    for (const [id, cost] of Object.entries(expected)) {
+      const model = getModelByString(`google:${id}`);
+      expect(model?.cost, id).toEqual(cost);
+      expect(model?.limits.context, id).toBe(1_048_576);
+      expect(model?.capabilities.toolCall, id).toBe(true);
+      expect(available, id).toContain(id);
+    }
   });
 
   it("getModel returns undefined for unknown model", () => {
@@ -99,6 +153,10 @@ describe("findProviderForModelId", () => {
 
   it("returns the owning provider for a known openai id", () => {
     expect(findProviderForModelId("gpt-4o")).toBe("openai");
+  });
+
+  it("returns greenpt for a GreenPT flagship model id", () => {
+    expect(findProviderForModelId("glm-5.2")).toBe("greenpt");
   });
 
   it("returns null for an unknown model id", () => {
@@ -258,15 +316,16 @@ describe("getAvailableModels", () => {
   });
 
   it("excludes deprecated models from the picker", () => {
-    // gpt-5.3-chat-latest was retired by OpenAI 2026-08-10. It stays in the
-    // catalog (so existing references still resolve for cost/display) but
-    // must never be offered as a selectable model.
-    const deprecated = getModelByString("openai:gpt-5.3-chat-latest");
+    // gpt-4-turbo is a chat-capable model upstream flags deprecated. It stays
+    // in the catalog (so existing references still resolve for cost/display)
+    // but must never be offered as a selectable model.
+    const deprecated = getModelByString("openai:gpt-4-turbo");
     expect(deprecated?.deprecated).toBe(true);
+    expect(deprecated?.capabilities.toolCall).toBe(true);
 
     const result = getAvailableModels({ openai: {} });
     expect(result.openai.length).toBeGreaterThan(0);
-    expect(result.openai.some((m) => m.id === "gpt-5.3-chat-latest")).toBe(false);
+    expect(result.openai.some((m) => m.id === "gpt-4-turbo")).toBe(false);
     // The live successor is still offered.
     expect(result.openai.some((m) => m.id === "gpt-5.6-sol")).toBe(true);
   });
@@ -280,6 +339,7 @@ describe("supportsEnabledThinking", () => {
     expect(supportsEnabledThinking("anthropic:claude-opus-4-8")).toBe(false);
     expect(supportsEnabledThinking("anthropic:claude-opus-5")).toBe(false);
     expect(supportsEnabledThinking("anthropic:claude-sonnet-5")).toBe(false);
+    expect(supportsEnabledThinking("anthropic:claude-haiku-5-5")).toBe(false);
   });
 
   it("returns true for Anthropic models that accept the enabled shape", () => {
@@ -293,7 +353,7 @@ describe("supportsEnabledThinking", () => {
   });
 
   // Anthropic reasoning models known to accept `thinking.type=enabled`.
-  // Anything absent must be in ADAPTIVE_ONLY_THINKING_MODELS — see the guard.
+  // Anything absent must be `adaptive` in the catalog — see the guard.
   const ACCEPTS_ENABLED_THINKING = new Set([
     "claude-haiku-4-5",
     "claude-haiku-4-5-20251001",
@@ -306,16 +366,14 @@ describe("supportsEnabledThinking", () => {
   ]);
 
   it("classifies every Anthropic reasoning model in the catalog", () => {
-    // `bun run sync-models` adds Anthropic models to the catalog — and the
-    // picker — automatically, but the enabled-vs-adaptive-only split is
-    // hand-maintained because models.dev doesn't track it. A reasoning
-    // model that lands unclassified gets the `enabled` shape and 400s on
-    // EVERY call: Opus 4.7, then 4.8 + Sonnet 5, then Opus 5 each needed a
-    // manual entry. This fails the sync instead of shipping a broken model.
+    // A new pin can add Anthropic models to the catalog — and the picker —
+    // and a reasoning model classified wrongly gets the `enabled` shape and
+    // 400s on EVERY call. The agent's catalog records the split per model;
+    // this list makes a pin that adds one a decision someone reads.
     //
-    // To fix a failure: decide which shape the new model takes, then add it
-    // to ADAPTIVE_ONLY_THINKING_MODELS in src/model/catalog.ts or to
-    // ACCEPTS_ENABLED_THINKING above.
+    // To fix a failure: confirm the new model takes the budget shape and add
+    // it to ACCEPTS_ENABLED_THINKING above, or have the agent's catalog mark
+    // it `adaptive` and bump the pin.
     const unclassified = listModels("anthropic")
       .filter((m) => m.capabilities.reasoning)
       .map((m) => m.id)
@@ -337,18 +395,87 @@ describe("supportsEnabledThinking", () => {
   });
 });
 
-describe("Fable 5 exclusion", () => {
-  it("is not in the catalog under any string form", () => {
-    // Premium research tier — excluded at sync time so it can't be
-    // selected in the picker or pointed at by a tenant slot.
-    expect(getModelByString("claude-fable-5")).toBeUndefined();
-    expect(getModelByString("anthropic:claude-fable-5")).toBeUndefined();
-    expect(getModel("anthropic", "claude-fable-5")).toBeUndefined();
+describe("models the runtime does not offer by default", () => {
+  // None of these is in today's catalog, so each is tested through a synthetic
+  // entry: they work, and the agent's catalog lists them after its next sync.
+  // Offering them is the runtime's decision.
+  const chatModel = (id: string): Omit<CatalogModel, "provider"> => ({
+    id,
+    name: id,
+    cost: { input: 1, output: 2 },
+    limits: { context: 200_000, output: 32_000 },
+    capabilities: { toolCall: true, reasoning: false, attachment: false },
+    modalities: { input: ["text"], output: ["text"] },
+  });
+  const excluded: Record<string, string[]> = {
+    anthropic: ["claude-fable-5", "claude-fable-5-1"],
+    greenpt: [
+      "caveman",
+      "caveman-lite",
+      "caveman-ultra",
+      "honey",
+      "honey-lite",
+      "honey-ultra",
+      "ponytail",
+      "ponytail-lite",
+      "ponytail-ultra",
+    ].map((s) => `glm-5.2-${s}`),
+    cloudflare: [
+      "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "@cf/thinkingmachines/inkling-2-small",
+      "@cf/zai-org/glm-5.3",
+    ],
+  };
+  const kept: Record<string, string> = {
+    anthropic: "claude-sonnet-5",
+    greenpt: "glm-5.2",
+    cloudflare: "@cf/openai/gpt-oss-120b",
+  };
+
+  /** Run `fn` with `provider`'s catalog replaced by the kept model and the excluded ones. */
+  function withSynthetic(provider: string, fn: () => void): void {
+    setConfiguredModels(
+      provider,
+      getProviderName(provider),
+      [kept[provider], ...(excluded[provider] ?? [])].map(chatModel),
+    );
+    try {
+      fn();
+    } finally {
+      setConfiguredModels(provider, getProviderName(provider), []);
+    }
+  }
+
+  for (const provider of Object.keys(excluded)) {
+    it(`leaves ${provider}'s out of the picker, and still prices them`, () => {
+      withSynthetic(provider, () => {
+        const offered = getAvailableModels({ [provider]: {} })[provider].map((m) => m.id);
+        expect(offered).toEqual([kept[provider]]);
+        for (const id of excluded[provider]) {
+          // Filtered, not dropped: a turn on one still resolves for cost.
+          expect(getModelByString(`${provider}:${id}`)?.cost.input).toBe(1);
+          // Never enforced at the slot: the provider is still callable by id.
+          expect(isModelAllowed(`${provider}:${id}`, { [provider]: {} })).toBe(true);
+        }
+      });
+    });
+  }
+
+  it("offers one an operator names in the provider's allowlist", () => {
+    // A paid Workers plan can call the models Workers Free refuses.
+    withSynthetic("cloudflare", () => {
+      const named = "@cf/zai-org/glm-5.3";
+      const offered = getAvailableModels({ cloudflare: { models: [named] } }).cloudflare;
+      expect(offered.map((m) => m.id)).toEqual([named]);
+    });
   });
 
-  it("is not offered in the picker", () => {
-    const result = getAvailableModels({ anthropic: {} });
-    expect(result.anthropic.some((m) => m.id === "claude-fable-5")).toBe(false);
+  it("still offers the rest of each provider's catalog", () => {
+    for (const provider of Object.keys(excluded)) {
+      const offered = getAvailableModels({ [provider]: {} })[provider].map((m) => m.id);
+      for (const id of excluded[provider]) expect(offered).not.toContain(id);
+      expect(offered).toContain(kept[provider]);
+    }
   });
 });
 
@@ -431,6 +558,10 @@ describe("Google thinking support", () => {
     // other. These rows are transcribed from Google's tables; changing one
     // should require changing this list and citing the source.
     const expected: Record<string, string[]> = {
+      "gemini-4-carbon": ["low", "medium", "high"],
+      "gemini-4-neon": ["low", "medium", "high"],
+      "gemini-4-hydrogen": ["low", "medium", "high"],
+      "gemini-4-argon": ["low", "medium", "high"],
       "gemini-3.8-flash": ["low", "medium", "high"],
       "gemini-3.7-flash": ["low", "medium", "high"],
       "gemini-3.6-flash": ["minimal", "low", "medium", "high"],
@@ -490,9 +621,9 @@ describe("OpenAI effort support", () => {
     expect(ids.filter((id) => getModel("openai", id) === undefined)).toEqual([]);
     // Measured against /v1/responses, not taken from docs.
     expect([...openaiSupportedEfforts("openai:gpt-5-pro")]).toEqual(["high"]);
-    // Bounded from ABOVE as well as below — restriction is not a `-pro`
-    // property and not always a floor.
-    expect([...openaiSupportedEfforts("openai:gpt-5.2-chat-latest")]).toEqual(["medium"]);
+    // Restriction is not a `-pro` property: o3-pro was measured and takes the
+    // full ladder.
+    expect([...openaiSupportedEfforts("openai:o3-pro")].sort()).toEqual(["high", "low", "medium"]);
     expect([...openaiSupportedEfforts("openai:gpt-5.2-pro")].sort()).toEqual(["high", "medium"]);
     // `minimal` rides in the same table rather than a parallel set, so it
     // inherits the typo and coverage guards. It is not in OPENAI_EFFORTS, so
@@ -514,11 +645,36 @@ describe("OpenAI effort support", () => {
 
   it("has measured every catalog reasoning model", () => {
     // The map's default is the opposite of Google's — absent means the FULL
-    // ladder — so a model `sync-models` adds tomorrow silently gets all three
+    // ladder — so a model a new pin adds silently gets all three
     // tiers and 400s in production if it is actually restricted. This fails
     // CI instead. Note the guard cannot be "every -pro id has a row":
     // o3-pro is -pro, was measured, and correctly takes the full ladder.
     expect(openaiUnmeasuredReasoningModels()).toEqual([]);
+  });
+});
+
+describe("greenpt effort support", () => {
+  it("classifies only real catalog models", () => {
+    for (const id of greenptEffortModelIds()) {
+      expect(getModel("greenpt", id), `${id} is not in the catalog`).toBeDefined();
+    }
+  });
+
+  it("has measured every catalog reasoning model", () => {
+    // Fail-closed, so an unmeasured model gets no reasoning options rather
+    // than a 400. Measure a newly synced one: GreenPT's 400 for an unaccepted
+    // `reasoning_effort` lists the values the model takes.
+    expect(greenptUnmeasuredReasoningModels()).toEqual([]);
+  });
+
+  it("gives an unlisted model no options at all", () => {
+    expect(greenptSupportedEfforts("greenpt:not-a-model")).toBeUndefined();
+  });
+
+  it("records no model accepting max", () => {
+    for (const id of greenptEffortModelIds()) {
+      expect([...(greenptSupportedEfforts(`greenpt:${id}`) ?? [])]).not.toContain("max");
+    }
   });
 });
 
@@ -579,8 +735,8 @@ describe("catalog artifact invariants", () => {
   it("keeps every model's max output under its context window", () => {
     // xAI publishes no max-output cap and accepts max_tokens up to the full
     // window, which upstream reports as output == context. Any such model
-    // resolves a zero message budget and fails every turn, so sync-models
-    // caps any model whose output meets or exceeds its context, whoever ships it.
+    // resolves a zero message budget and fails every turn, so the agent's
+    // catalog build caps any model whose output meets or exceeds its context.
     //
     // Asserted over the catalog rather than a list of ids: enumerating the
     // models that need it today would pass unchanged on the next one that
@@ -589,10 +745,8 @@ describe("catalog artifact invariants", () => {
     // Every provider, not just xai. The cap is a rule about the data, and the
     // committed artifact carries it applied to google and openai entries too.
     //
-    // This checks the shipped artifact, and it is the only thing that does:
-    // no CI job regenerates or diffs `catalog-data.json`, so a hand-edit or a
-    // resync that reintroduces the shape is caught here or nowhere. The rule
-    // that produces it is tested separately in sync-models.test.ts.
+    // This checks the copy the runtime ships, so a pin that reintroduces the
+    // shape fails here rather than in a turn.
     let checked = 0;
     for (const provider of listProviders()) {
       for (const m of listModels(provider)) {

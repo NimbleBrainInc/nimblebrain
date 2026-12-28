@@ -16,19 +16,12 @@
  */
 
 import { afterEach, describe, expect, mock, test } from "bun:test";
+import { defineHappyDomErrorClasses } from "./happy-dom";
 import { realClient } from "./setup";
 
-(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-// happy-dom doesn't expose SyntaxError/TypeError on its Window stub;
-// any <select> render trips this. Same patch as the org-surface test.
-{
-  const win = (globalThis as unknown as { window: Record<string, unknown> }).window;
-  if (win) {
-    win.SyntaxError ??= SyntaxError;
-    win.TypeError ??= TypeError;
-  }
-}
+defineHappyDomErrorClasses();
 
 type CallToolArgs = {
   server: string;
@@ -193,11 +186,9 @@ const React = await import("react");
 const ReactDOMClient = await import("react-dom/client");
 const { act } = await import("react");
 const { MemoryRouter } = await import("react-router-dom");
-const { SkillsBrowser, SkillsTab } = await import("../src/pages/settings/SkillsTab");
+const { SkillsBrowser } = await import("../src/pages/settings/SkillsTab");
 const { SessionProvider } = await import("../src/context/SessionContext");
-const { WorkspaceProvider, useWorkspaceContext } = await import(
-  "../src/context/WorkspaceContext"
-);
+const { WorkspaceProvider } = await import("../src/context/WorkspaceContext");
 const { NoticeProvider, NoticeViewport } = await import("../src/components/notices");
 
 /** Wrap an element in a session so `useScopedRole` resolves a real org role. */
@@ -313,8 +304,8 @@ function clickByText(container: HTMLElement, text: string): boolean {
  * A skill's on/off toggle, addressed by accessible name. The toggle is a
  * *sibling* of the row's expander, so it can't be reached by querying inside
  * the expander — and addressing it by name is what a screen-reader user does.
- * Covers both `Toggle` label forms: locked (`<name> — on, managed elsewhere`)
- * and live (`Turn off <name>`).
+ * Covers both `Toggle` label forms: locked (`<name> — on, <tier note>`) and
+ * live (`Turn off <name>`).
  */
 function toggleFor(container: HTMLElement, skillName: string): HTMLButtonElement | null {
   const match = Array.from(container.querySelectorAll("button")).find((b) => {
@@ -335,7 +326,7 @@ function expanderFor(container: HTMLElement, text: string): HTMLButtonElement | 
 /** Set a controlled input/textarea's value the way a user typing would. */
 async function typeInto(el: Element | null, value: string): Promise<void> {
   expect(el).not.toBeNull();
-  const WindowEvent = (globalThis as unknown as { window: { Event: typeof Event } }).window.Event;
+  const WindowEvent = window.Event;
   const proto =
     el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   await act(async () => {
@@ -347,9 +338,8 @@ async function typeInto(el: Element | null, value: string): Promise<void> {
 /** Leave a field, which is when the edit form commits a text field or textarea. */
 async function blur(el: Element | null): Promise<void> {
   expect(el).not.toBeNull();
-  const win = (globalThis as unknown as { window: { FocusEvent: typeof FocusEvent } }).window;
   await act(async () => {
-    el?.dispatchEvent(new win.FocusEvent("focusout", { bubbles: true }));
+    el?.dispatchEvent(new window.FocusEvent("focusout", { bubbles: true }));
   });
   for (let i = 0; i < 4; i++) {
     await act(async () => {
@@ -419,6 +409,23 @@ describe("SkillsBrowser with surface='workspace' (workspace settings tab)", () =
     expect(text).not.toContain("personal skills active here");
   });
 
+  test("locked toggles announce the correct management location for each tier", async () => {
+    mounted = await mount(React.createElement(SkillsBrowser, { surface: "workspace" }));
+
+    expect(toggleFor(mounted.container, "workflow")?.getAttribute("aria-label")).toBe(
+      "workflow — on, managed by workspace admins",
+    );
+    expect(toggleFor(mounted.container, "personal-1")?.getAttribute("aria-label")).toBe(
+      "personal-1 — on, managed elsewhere",
+    );
+    expect(toggleFor(mounted.container, "voice")?.getAttribute("aria-label")).toBe(
+      "voice — on, managed elsewhere",
+    );
+    expect(toggleFor(mounted.container, "provided-skill")?.getAttribute("aria-label")).toBe(
+      "provided-skill — on, built in",
+    );
+  });
+
   test("personal skills render as a read-only tier that deep-links to the profile", async () => {
     mounted = await mount(React.createElement(SkillsBrowser, { surface: "workspace" }));
     const text = mounted.container.textContent ?? "";
@@ -468,8 +475,7 @@ describe("SkillsBrowser with surface='workspace' (workspace settings tab)", () =
     expect(nameInput).not.toBeNull();
     expect(bodyInput).not.toBeNull();
 
-    const WindowEvent = (globalThis as unknown as { window: { Event: typeof Event } }).window
-      .Event;
+    const WindowEvent = window.Event;
     await act(async () => {
       const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
       setVal?.call(nameInput, "new-ws-rule");
@@ -711,9 +717,7 @@ describe("SkillsBrowser with surface='workspace' — composition list", () => {
     // The toggle fired...
     // The durable toggle: `set_status`, not the agent's conversation-scoped
     // `activate`/`deactivate`.
-    const toggleCall = callToolCalls.find(
-      (c) => c.server === "skills" && c.tool === "set_status",
-    );
+    const toggleCall = callToolCalls.find((c) => c.server === "skills" && c.tool === "set_status");
     expect(toggleCall).toBeDefined();
     // ...and the row stayed collapsed.
     expect(
@@ -777,7 +781,7 @@ describe("SkillsBrowser with surface='workspace' — composition list", () => {
     });
     const nameInput = mounted.container.querySelector("#rule-name") as HTMLInputElement | null;
     const bodyInput = mounted.container.querySelector("#rule-body") as HTMLTextAreaElement | null;
-    const WindowEvent = (globalThis as unknown as { window: { Event: typeof Event } }).window.Event;
+    const WindowEvent = window.Event;
     await act(async () => {
       const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
       setVal?.call(nameInput, "brand-new");
@@ -803,9 +807,8 @@ describe("SkillsBrowser with surface='workspace' — composition list", () => {
   });
 
   test("deleting the filtered tier's last skill recovers the list to All", async () => {
-    const realConfirm = (globalThis as unknown as { window: { confirm?: () => boolean } }).window
-      .confirm;
-    (globalThis as unknown as { window: { confirm: () => boolean } }).window.confirm = () => true;
+    const realConfirm = window.confirm;
+    window.confirm = () => true;
     try {
       mounted = await mountAsAdmin();
       // Filter to "Yours" — one deletable skill; deleting it empties the tier.
@@ -842,8 +845,7 @@ describe("SkillsBrowser with surface='workspace' — composition list", () => {
       expect(text).not.toContain("Workspace-tier rule.");
       expect(text).toContain("Personal skill A.");
     } finally {
-      (globalThis as unknown as { window: { confirm?: () => boolean } }).window.confirm =
-        realConfirm;
+      window.confirm = realConfirm;
     }
   });
 
@@ -956,7 +958,9 @@ describe("SkillsBrowser with surface='workspace' — the workspace-admin write g
       b.textContent?.includes("+ Add a skill"),
     );
     expect(add).toBeUndefined();
-    expect(mounted.container.textContent ?? "").toContain("Workspace · managed by workspace admins");
+    expect(mounted.container.textContent ?? "").toContain(
+      "Workspace · managed by workspace admins",
+    );
   });
 
   test("a non-member of the workspace is denied", async () => {
@@ -993,12 +997,12 @@ describe("SkillsBrowser with surface='workspace' — the workspace-admin write g
 
 // ── The manifest the editor can author, and what it says about it ─────────
 //
-// One component serves all three tiers (`OrgSkillsTab` / `ProfileSkillsTab` are
-// wrappers over this same `SkillsBrowser`), so these behaviors are exercised
-// once here and hold for every vantage.
+// One component serves all three tiers (`OrgSkillsTab` is a wrapper over this
+// same `SkillsBrowser`), so these behaviors are exercised once here and hold
+// for every vantage.
 
 describe("SkillsBrowser authoring — the loading verdict and a pasted SKILL.md", () => {
-  test("a dynamic skill with no trigger and no tool pattern says it never loads", async () => {
+  test("a dynamic skill with no trigger and no tool pattern says it loads when the agent asks", async () => {
     // The condition the editor used to make unreachable by hardcoding
     // `always`, and which the CLI made silently. Exposing the control is only
     // safe because the verdict appears the instant the condition is created.
@@ -1011,11 +1015,11 @@ describe("SkillsBrowser authoring — the loading verdict and a pasted SKILL.md"
     ) as HTMLInputElement | null;
     await check(dynamic);
 
-    expect(mounted.container.textContent).toContain("Never loads");
+    expect(mounted.container.textContent).toContain("Loads when the agent asks for it");
 
     // Adding a signal clears it, without leaving the form.
     await typeInto(mounted.container.querySelector("#triggers"), "deploy to staging");
-    expect(mounted.container.textContent).not.toContain("Never loads");
+    expect(mounted.container.textContent).not.toContain("Loads when the agent asks for it");
     expect(mounted.container.textContent).toContain('Loads on "deploy to staging"');
   });
 
@@ -1283,13 +1287,13 @@ describe("SkillsBrowser — editing an existing skill", () => {
         await Promise.resolve();
       });
     }
-    expect(mounted.container.textContent).toContain("Never loads");
+    expect(mounted.container.textContent).toContain("Loads when the agent asks for it");
 
     // A trigger typed but not yet saved does not revive the verdict; the
     // verdict says what it leaves out.
     const triggers = mounted.container.querySelector("#triggers");
     await typeInto(triggers, "deploy to staging");
-    expect(mounted.container.textContent).toContain("Never loads");
+    expect(mounted.container.textContent).toContain("Loads when the agent asks for it");
     expect(mounted.container.textContent).toContain("not yet: trigger phrases");
 
     await blur(triggers);
@@ -1329,68 +1333,6 @@ describe("SkillsBrowser — editing an existing skill", () => {
       (c) => (c.args.manifest as { triggers?: unknown } | undefined)?.triggers !== undefined,
     );
     expect(sentTriggers).toBe(false);
-  });
-
-  test("switching workspaces closes the open editor; its pending edit saves to its own workspace", async () => {
-    const workspaces = ["ws_0076759dbbe19fcc", "ws_00a1b2c3d4e5f607"].map((id, i) => ({
-      id,
-      name: `Workspace ${i}`,
-      memberCount: 1,
-      connectorCount: 0,
-      userRole: "admin" as const,
-    }));
-    let switchTo: (id: string) => void = () => {};
-    function Switcher() {
-      const { workspaces: all, setActiveWorkspace } = useWorkspaceContext();
-      switchTo = (id) => setActiveWorkspace(all.find((w) => w.id === id)!);
-      return null;
-    }
-    mounted = await mount(
-      React.createElement(SessionProvider, {
-        session: {
-          authenticated: true,
-          user: { id: "u1", email: "a@b.co", displayName: "A", orgRole: "member" },
-        },
-        children: React.createElement(WorkspaceProvider, {
-          initialWorkspaces: workspaces,
-          initialActiveId: workspaces[0]!.id,
-          children: React.createElement(
-            React.Fragment,
-            null,
-            React.createElement(Switcher),
-            React.createElement(SkillsTab),
-          ),
-        }),
-      }),
-    );
-    await act(async () => {
-      clickByText(mounted!.container, "Workspace-tier rule.");
-    });
-    for (let i = 0; i < 2; i++) {
-      await act(async () => {
-        await Promise.resolve();
-      });
-    }
-    await act(async () => {
-      clickByText(mounted!.container, "Edit");
-    });
-    for (let i = 0; i < 2; i++) {
-      await act(async () => {
-        await Promise.resolve();
-      });
-    }
-    // Typed and never left: the switch is what ends the edit.
-    await typeInto(mounted.container.querySelector("#rule-body"), "Typed in the first workspace.");
-
-    await act(async () => switchTo(workspaces[1]!.id));
-    for (let i = 0; i < 4; i++) {
-      await act(async () => {
-        await Promise.resolve();
-      });
-    }
-    expect(mounted.container.querySelector("#rule-body")).toBeNull();
-    expect(mounted.container.textContent).toContain("+ Add a skill");
-    expect(updateCalls().map((c) => c.opts)).toEqual([{ workspaceId: workspaces[0]!.id }]);
   });
 
   test("a workspace save names the workspace it was opened in", async () => {

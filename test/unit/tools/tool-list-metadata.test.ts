@@ -20,8 +20,8 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { textContent } from "../../../src/engine/content-helpers.ts";
-import { isModelVisible } from "../../../src/engine/types.ts";
+import { textContent } from "../../../src/run/content-helpers.ts";
+import { isModelVisible } from "../../../src/run/types.ts";
 import type { InProcessTool } from "../../../src/tools/in-process-app.ts";
 import type { McpSource } from "../../../src/tools/mcp-source.ts";
 import { ToolRegistry } from "../../../src/tools/registry.ts";
@@ -92,11 +92,11 @@ describe("tools/list metadata round-trip", () => {
     expect(tool!.meta).toBeUndefined();
   });
 
-  test("the promotion path's tool list carries destructiveHint", async () => {
+  test("the run's tool list carries destructiveHint", async () => {
     // `ToolRegistry.availableTools()` is what the runtime maps into the
-    // `ToolSchema[]` the engine hands `surfaceTools` and resolves promotions
-    // from. A hint dropped here is a hint no consent or promotion decision can
-    // ever consult, however the policy is later written.
+    // `ToolSchema[]` a run lists and calls through the call tool. A hint
+    // dropped here is a hint no consent decision can ever consult, however the
+    // policy is later written.
     source = await makeInProcessSource("danger", [purge, peek]);
     const registry = new ToolRegistry();
     registry.addSource(source);

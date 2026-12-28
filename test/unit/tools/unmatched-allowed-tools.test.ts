@@ -16,15 +16,11 @@ describe("unmatchedAllowedTools", () => {
   });
 
   test("counts a discovery tool as matched whatever is reachable", () => {
-    expect(unmatchedAllowedTools(["nb__search", "nb__manage_tools"], [])).toEqual([]);
+    expect(unmatchedAllowedTools(["nb__search", "nb__call_tool"], [])).toEqual([]);
   });
 
   test("holds the my_ marker: a workspace glob does not match a personal tool", () => {
     expect(unmatchedAllowedTools(["my_gmail__*", "gmail__*"], REACHABLE)).toEqual(["gmail__*"]);
-  });
-
-  test("matches an entry that carries the retired ws_<id>- prefix", () => {
-    expect(unmatchedAllowedTools(["ws_0123456789abcdef-crm__search"], REACHABLE)).toEqual([]);
   });
 
   test("reports every entry when nothing is reachable", () => {

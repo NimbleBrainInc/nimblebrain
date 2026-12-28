@@ -3,10 +3,11 @@ import { existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
-import { extractText } from "../../src/engine/content-helpers.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
+import { extractText } from "../../src/run/content-helpers.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createMockModel, runtimeContextHead } from "../helpers/mock-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
@@ -45,7 +46,8 @@ async function callTool(
 ): Promise<{ content: string; isError: boolean }> {
   const registry = runtime.getRegistryForWorkspace(TEST_WORKSPACE_ID);
   const result = await runWithRequestContext(
-    { identity: DEV_IDENTITY, workspaceId: TEST_WORKSPACE_ID },
+    // The Skills settings page's REST door, where an always-on skill is written.
+    { identity: DEV_IDENTITY, workspaceId: TEST_WORKSPACE_ID, shellCall: true },
     () =>
       registry.execute({
         id: `test-${Date.now()}`,
@@ -66,7 +68,7 @@ describe("skill lifecycle (end-to-end)", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: model,
+      ...onScriptedAgent(model),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -127,7 +129,7 @@ describe("skill lifecycle (end-to-end)", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: model,
+      ...onScriptedAgent(model),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -189,7 +191,7 @@ describe("skill lifecycle (end-to-end)", () => {
     const { model } = createCapturingModel();
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: model,
+      ...onScriptedAgent(model),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -219,7 +221,7 @@ describe("skill lifecycle (end-to-end)", () => {
     const { model } = createCapturingModel();
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: model,
+      ...onScriptedAgent(model),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -254,7 +256,7 @@ describe("skill lifecycle (end-to-end)", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: model,
+      ...onScriptedAgent(model),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },

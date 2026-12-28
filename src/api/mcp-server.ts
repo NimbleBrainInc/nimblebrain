@@ -44,6 +44,7 @@ import type {
 } from "@modelcontextprotocol/server";
 import {
   CLIENT_CAPABILITIES_META_KEY,
+  CLIENT_INFO_META_KEY,
   createMcpHandler,
   createRequestStateCodec,
   isInputRequiredResult,
@@ -51,15 +52,19 @@ import {
   MissingRequiredClientCapabilityError,
   ProtocolError,
   ProtocolErrorCode,
+  readRequestBody,
   Server,
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { isToolEnabled, isToolVisibleToRole, type ResolvedFeatures } from "../config/features.ts";
-import { isAppCallable, isModelVisible, type ToolResult } from "../engine/types.ts";
+import type { CatalogOwner } from "../connectors/catalog/binding.ts";
+import { humanSize } from "../files/human-size.ts";
+import { FILE_URI_SCHEME, FILE_URI_TEMPLATE } from "../files/uri.ts";
 import type { TokenGrant, UserIdentity } from "../identity/provider.ts";
 import { log } from "../observability/log.ts";
 import {
   ConnectorGrantDenied,
+  resolveGrantedPersonalConnector,
   routeToolCall,
   UnknownIdentitySource,
   UnknownNamespacedToolName,
@@ -67,22 +72,31 @@ import {
   WorkspaceAccessDenied,
 } from "../orchestrator/index.ts";
 import { assertToolAllowed } from "../permissions/assert-tool-allowed.ts";
-import { wrapContained } from "../prompt/compose.ts";
-import { type RequestContext, runWithRequestContext } from "../runtime/request-context.ts";
+import { wrapContained } from "../prompt/containment.ts";
+import { isAgentCallable, isAppCallable, isModelVisible, type ToolResult } from "../run/types.ts";
+import {
+  type RequestContext,
+  runForNoOne,
+  runWithRequestContext,
+} from "../runtime/request-context.ts";
 import type { Runtime } from "../runtime/runtime.ts";
 import {
   parseSkillEntry,
   SKILLS_EXTENSION_ID,
   type SkillEntry,
 } from "../skills/skills-extension.ts";
-import { IDENTITY_SOURCES } from "../tools/identity-sources.ts";
-import type { IdentityTaskSource } from "../tools/identity-task-source.ts";
+import { isHostDocumentSource } from "../tools/host-document-sources.ts";
+import { IDENTITY_SOURCES, isPersonalConnectorName } from "../tools/identity-sources.ts";
 import { McpSource } from "../tools/mcp-source.ts";
-import { bareToolName } from "../tools/namespace.ts";
 import type { ToolRegistry } from "../tools/registry.ts";
 import type { McpCaller, TaskOwnerContext, ToolSource } from "../tools/types.ts";
+import { recordToolUsage } from "../usage/record.ts";
+import { readUsageReport } from "../usage/tool-report.ts";
+import type { ToolUsageItem } from "../usage/types.ts";
 import { splitInnerToolName } from "../util/tool-name.ts";
 import { toWireJson } from "../util/wire-json.ts";
+import { listFileResources, readFileResource } from "./file-doors.ts";
+import { buildResourceEnvelopeEntry } from "./handlers.ts";
 import { argsDigest, relayInputRequests } from "./mcp-input-relay.ts";
 import {
   answerModernTaskRequest,
@@ -93,7 +107,23 @@ import {
   TASKS_EXTENSION_ID,
   type TaskAwareSource,
   type TaskScope,
+  type TaskUsage,
 } from "./mcp-modern-tasks.ts";
+import { apiError } from "./types.ts";
+
+/**
+ * The most bytes one `/mcp` request body may hold: room for the files
+ * contract's `create`, whose body is at most 4 MiB decoded (5.6 MiB as
+ * base64), with its JSON-RPC envelope. The route's `bodyLimit` refuses a
+ * larger declared `Content-Length`; `handle` counts the bytes that actually
+ * arrive, so a chunked body meets the same bound. The SDK reads the rebuilt
+ * body again under {@link SDK_REQUEST_BODY_BYTES}, three times this, since
+ * each invalid UTF-8 byte becomes a three-byte U+FFFD.
+ */
+export const MAX_MCP_REQUEST_BODY_BYTES = 8 * 1_048_576;
+
+/** What the SDK may read of the rebuilt body: three bytes for each one {@link MAX_MCP_REQUEST_BODY_BYTES} admits. */
+const SDK_REQUEST_BODY_BYTES = 3 * MAX_MCP_REQUEST_BODY_BYTES;
 
 /**
  * JSON-RPC error code for a `resources/read` whose URI resolves nowhere:
@@ -142,6 +172,9 @@ export interface McpRequestContext {
  * (identity, workspace, grant). Constructed in `startServer`, threaded through
  * `AppContext`, used by `routes/mcp.ts`.
  */
+/** How many finished tasks' usage the door remembers recording. */
+const MAX_USAGE_RECORDED_TASKS = 10_000;
+
 export class McpServerHost {
   /** User-Agents already logged by `logRefusedClient`. */
   private readonly seenRefusedClients = new Set<string>();
@@ -152,6 +185,14 @@ export class McpServerHost {
    * get `-32602` and start the call again.
    */
   private readonly roundKey = randomBytes(32);
+  /**
+   * Tasks whose usage report is recorded already, so a terminal outcome polled
+   * any number of times is recorded once (ADR-0084). In process and bounded:
+   * the runtime runs one replica (see `src/api/AGENTS.md`, "Running more than
+   * one replica"), and the oldest ids leave first, long after their task's
+   * outcome has been read.
+   */
+  private readonly usageRecordedTasks = new Set<string>();
 
   /**
    * `runtime` serves `tools/list` (the caller's identity tools, via
@@ -161,6 +202,36 @@ export class McpServerHost {
    */
   constructor(runtime?: Runtime) {
     this.runtime = runtime ?? null;
+  }
+
+  /**
+   * Record a finished task's usage report once, attributed to the polling
+   * request's identity and workspace: the task's owner check makes them the
+   * ones that started it. No second `bridge.tool.done` goes out, since the
+   * task's acceptance was recorded as the call.
+   */
+  private recordTaskUsage(requestCtx: McpRequestContext, usage: TaskUsage): void {
+    const key = JSON.stringify([requestCtx.workspaceId, usage.source, usage.taskId]);
+    if (this.usageRecordedTasks.has(key)) return;
+    this.usageRecordedTasks.add(key);
+    if (this.usageRecordedTasks.size > MAX_USAGE_RECORDED_TASKS) {
+      const oldest = this.usageRecordedTasks.values().next().value;
+      if (oldest !== undefined) this.usageRecordedTasks.delete(oldest);
+    }
+    const clientName = usage.scoped ? undefined : clientNameOf(usage.meta);
+    const lifecycle = this.runtime?.getLifecycle();
+    recordToolUsage(
+      `${usage.source}__${usage.toolName ?? "unknown"}`,
+      usage.items,
+      {
+        userId: requestCtx.identity?.id ?? null,
+        workspaceId: requestCtx.workspaceId,
+        ...(clientName ? { clientName } : {}),
+      },
+      lifecycle
+        ? (owner, serverName) => lifecycle.connectorCatalogId(owner, serverName)
+        : undefined,
+    );
   }
 
   /**
@@ -178,12 +249,17 @@ export class McpServerHost {
     features: ResolvedFeatures,
     requestCtx: McpRequestContext,
   ): Promise<Response> {
+    const bounded = await this.boundedRequest(request);
+    if (bounded instanceof Response) return bounded;
+    request = bounded;
     if (request.method === "POST" && (await isLegacyRequest(request))) {
       this.logRefusedClient(request);
     } else {
       const taskReply = await answerModernTaskRequest(
         request,
-        modernTaskContext(this.runtime, requestCtx),
+        modernTaskContext(this.runtime, requestCtx, (usage) =>
+          this.recordTaskUsage(requestCtx, usage),
+        ),
         (meta) => taskScope(meta, requestCtx.workspaceId),
       );
       if (taskReply) return taskReply;
@@ -199,10 +275,38 @@ export class McpServerHost {
         ),
       {
         legacy: "reject",
+        maxRequestBodySize: SDK_REQUEST_BODY_BYTES,
         onerror: (err) => log.warn(`[mcp] request failed: ${err.message}`),
       },
     );
     return handler.fetch(request);
+  }
+
+  /**
+   * Read the body once, up to `MAX_MCP_REQUEST_BODY_BYTES`, before anything
+   * parses it, and hand back a request holding what was read. The task answer
+   * above parses the body ahead of the SDK and has no bound of its own, and the
+   * route's `bodyLimit` judges only a declared length, so without this a chunked
+   * body is buffered whole. What is handed on is already within the bound, so
+   * the SDK's own limit never decides. A body over the bound is cancelled, not
+   * read to its end, and the connection still serves the next request. Its
+   * refusals use `apiError`, as the route's `bodyLimit` does, so a body is
+   * refused the same way whether its length was declared or counted.
+   */
+  private async boundedRequest(request: Request): Promise<Request | Response> {
+    if (!request.body) return request;
+    const body = await readRequestBody(request, MAX_MCP_REQUEST_BODY_BYTES).catch(() => null);
+    if (!body) return apiError(400, "bad_request", "Could not read the request body.");
+    if (body.tooLarge) {
+      void request.body.cancel().catch(() => {});
+      return apiError(
+        413,
+        "payload_too_large",
+        `Request body is over the limit of ${humanSize(MAX_MCP_REQUEST_BODY_BYTES)}.`,
+        { limit: MAX_MCP_REQUEST_BODY_BYTES },
+      );
+    }
+    return new Request(request, { body: body.text });
   }
 
   /**
@@ -273,12 +377,11 @@ function createHandlers(
       tools: all
         // A tool without "model" in its `ui.visibility` is left out of an
         // agent's tool list (MCP Apps), this surface included (mirrors
-        // `surfaceTools` on the chat path). An agent's `tools/call` that names
+        // `callToolSurface` on the chat path). An agent's `tools/call` that names
         // one is refused too (`assertAgentMayCall`); only an app's call reaches it.
         .filter(isModelVisible)
-        // Feature gating + role visibility apply to the BARE tool name.
-        .filter((t) => isToolEnabled(bareToolName(t.name), features))
-        .filter((t) => isToolVisibleToRole(bareToolName(t.name), orgRole))
+        .filter((t) => isToolEnabled(t.name, features))
+        .filter((t) => isToolVisibleToRole(t.name, orgRole))
         // Both spec metadata namespaces go out under their own names: `_meta`
         // for host conventions, `annotations` for the spec's behavioural hints.
         // A client that reads `destructiveHint` before spending the call can
@@ -353,9 +456,13 @@ function createHandlers(
     }
 
     // ── Stage 3: every call that is not an app's is an agent's, held to "model"
-    if (!isAppCall(appSource, requestCtx)) {
+    const appCall = isAppCall(appSource, requestCtx);
+    if (!appCall) {
       await assertAgentMayCall(routed.source, routed.toolName, name);
     }
+
+    const clientName = outsideClientName(appCall, ask.clientName);
+    const dispatch = toolDispatch(runtime, name, appCall, clientName);
 
     // Identity request (bare `<source>__<tool>`): dispatch against the caller's
     // identity, no workspace. See `executeIdentityToolCall` for the rationale.
@@ -368,7 +475,9 @@ function createHandlers(
         features,
         requestCtx,
         runtime,
-        isAppCall(appSource, requestCtx),
+        appCall,
+        dispatch,
+        clientName,
       );
     }
     return executeWorkspaceToolCall(
@@ -380,6 +489,7 @@ function createHandlers(
       runtime,
       features,
       requestCtx,
+      dispatch,
     );
   };
 
@@ -394,7 +504,9 @@ function createHandlers(
   // One source, when `_meta` names it (`RESOURCE_SOURCE_META_KEY`): that is how
   // the iframe bridge asks for an app's own server, and the listing is that
   // server's, cursor and `nextCursor` passed straight through. Without it, the
-  // workspace-wide listing an MCP client gets returns everything in a single
+  // listing an MCP client gets is what `resources/read` resolves: the caller's
+  // identity sources (conversations, files, tasks), each in the identity
+  // request context, then the request's one workspace, all in a single
   // response (no `cursor` plumbing across sources).
   const listResources = async (request: ListResourcesRequest): Promise<ListResourcesResult> => {
     const scoped = scopedSourceName(request.params?._meta);
@@ -414,6 +526,23 @@ function createHandlers(
     const resources: Resource[] = [];
     if (!runtime || !identityId) return { resources };
 
+    const identityReqCtx: RequestContext = {
+      identity: requestCtx.identity ?? null,
+      workspaceId: wsId,
+    };
+    for (const sourceName of IDENTITY_SOURCES) {
+      const src = runtime.getIdentitySource(sourceName);
+      await runWithRequestContext(identityReqCtx, () => collectSourceResources(src, resources));
+    }
+    // The caller's files, from the files contract's `list` (the plugin lists
+    // only its screen as a resource).
+    resources.push(
+      ...(await listFileResources(runtime, {
+        workspaceId: wsId,
+        ownerId: runtime.resolveRequestUserId(requestCtx.identity ?? undefined),
+      })),
+    );
+
     let wsRegistry: ToolRegistry;
     try {
       wsRegistry = await runtime.ensureWorkspaceRegistry(wsId);
@@ -429,7 +558,10 @@ function createHandlers(
   // ── resources/templates/list ──────────────────────────────────────
   //
   // The same wall, the same one-source scoping and the same single-response
-  // workspace-wide listing as `resources/list`.
+  // workspace-wide listing as `resources/list`. A scoped listing is that
+  // server's own, passed through. `files://{id}` is the host's to advertise, as
+  // `files://` is its to read (CONTRACT.md §10.4): it heads the door's own
+  // listing while files are on.
   const listResourceTemplates = async (
     request: ListResourceTemplatesRequest,
   ): Promise<ListResourceTemplatesResult> => {
@@ -451,7 +583,7 @@ function createHandlers(
     } catch {
       return empty;
     }
-    const resourceTemplates: ListResourceTemplatesResult["resourceTemplates"] = [];
+    const resourceTemplates = hostTemplates(runtime);
     for (const src of wsRegistry.getSources()) {
       const client = mcpClientOf(src);
       if (!client) continue;
@@ -479,6 +611,15 @@ function createHandlers(
     const uri = request.params.uri;
     if (!runtime || !identityId) {
       throw mcpError(RESOURCE_NOT_FOUND_CODE, `Resource not found: ${uri}`, { uri });
+    }
+
+    // `files://` is the host's to answer at every door, scoped to a source or
+    // not: the files plugin never serves one (CONTRACT.md §5, §10.4).
+    if (uri.startsWith(`${FILE_URI_SCHEME}://`)) {
+      return readFileAtDoor(runtime, uri, {
+        workspaceId: wsId,
+        ownerId: runtime.resolveRequestUserId(requestCtx.identity ?? undefined),
+      });
     }
 
     const scoped = scopedSourceName(request.params._meta);
@@ -611,7 +752,8 @@ async function workspacePrompts(runtime: Runtime | null, wsId: string): Promise<
     const client = source.getServerCapabilities()?.prompts ? source.getClient() : null;
     if (!client) continue;
     try {
-      for (const prompt of (await client.listPrompts()).prompts) {
+      // A listing names no person, as every connector listing does.
+      for (const prompt of (await runForNoOne(() => client.listPrompts())).prompts) {
         prompts.push({ ...prompt, name: `${source.name}__${prompt.name}` });
       }
     } catch (err) {
@@ -675,7 +817,7 @@ async function getPrompt(
     { allowInputRequired: true },
   );
   if (!runtime || !isInputRequiredResult(result)) return result;
-  return relayInputRequired(result, source.name, runtime);
+  return relayInputRequired(result, source.name, runtime, { kind: "workspace", wsId });
 }
 
 /** The answer for a reference that has nothing to complete. */
@@ -789,6 +931,7 @@ function createServer(
     };
     const result = await handlers.callTool(request, {
       optedIn: optsInToTasks(capabilities),
+      clientName: clientNameOf(envelope),
       caller,
     });
     if (isInputRequiredResult(result)) {
@@ -865,6 +1008,11 @@ function createServer(
   return server;
 }
 
+/** The templates the host itself advertises at the door: `files://{id}` while files are on. */
+function hostTemplates(runtime: Runtime): ListResourceTemplatesResult["resourceTemplates"] {
+  return runtime.getFiles() ? [{ ...FILE_URI_TEMPLATE }] : [];
+}
+
 // ── /mcp CallTool + resource dispatch helpers ──────────────────────────────
 
 type IdentityRoute = Extract<Awaited<ReturnType<typeof routeToolCall>>, { kind: "identity" }>;
@@ -876,6 +1024,7 @@ type TaskAwareSourceHandle = NonNullable<ReturnType<ToolRegistry["findTaskAwareS
  * to the tasks extension, so the door tasks a call to a tool that can run as one.
  */
 type TaskAsk = {
+  clientName?: string;
   optedIn: boolean;
   /** The client's side of the protocol, forwarded to a connector the call runs inline on. */
   caller?: McpCaller;
@@ -919,6 +1068,85 @@ function roundFor(
   return round;
 }
 
+type Dispatch = <T extends object>(ctx: RequestContext, execute: () => Promise<T>) => Promise<T>;
+
+/**
+ * Run one dispatched call in its request context and record it: one
+ * `bridge.tool.done`, the call record every door outside a run emits, which the
+ * workspace log, metrics and analytics read. Only a dispatch is recorded (role,
+ * permission and capability refusals run no tool), and a request for input is
+ * an intermediate answer: only the completed retry is recorded.
+ */
+function toolDispatch(
+  runtime: Runtime,
+  name: string,
+  appCall: boolean,
+  clientName?: string,
+): Dispatch {
+  const via = appCall ? "app" : "mcp";
+  return (ctx, execute) =>
+    runWithRequestContext(ctx, async () => {
+      const start = performance.now();
+      let ok: boolean | undefined = false;
+      let usage: ToolUsageItem[] | null = null;
+      try {
+        const result = await execute();
+        ok = callOutcome(result);
+        // A task's acceptance carries no report; its outcome does (`tasks/get`).
+        if ("_meta" in result) usage = readUsageReport(result._meta);
+        return result;
+      } finally {
+        if (ok !== undefined) {
+          const ms = Math.round(performance.now() - start);
+          recordDoorCall(runtime, ctx, {
+            name,
+            ok,
+            ms,
+            via,
+            ...(clientName ? { clientName } : {}),
+            ...(usage ? { usage } : {}),
+          });
+        }
+      }
+    });
+}
+
+/** Whether a dispatched call succeeded, or `undefined` for a request for input, which completes on its retry. */
+function callOutcome(result: object): boolean | undefined {
+  if ("inputRequired" in result && result.inputRequired) return undefined;
+  return !("isError" in result && result.isError);
+}
+
+/** Emit the call's `bridge.tool.done`. Recording a call never changes its answer. */
+function recordDoorCall(
+  runtime: Runtime,
+  ctx: RequestContext,
+  call: {
+    name: string;
+    ok: boolean;
+    ms: number;
+    via: "app" | "mcp";
+    clientName?: string;
+    usage?: ToolUsageItem[];
+  },
+): void {
+  const { clientName, ...rest } = call;
+  try {
+    runtime.getEventSink().emit({
+      type: "bridge.tool.done",
+      data: {
+        ...rest,
+        id: `mcp_${crypto.randomUUID().slice(0, 8)}`,
+        userId: ctx.identity?.id ?? null,
+        workspaceId: ctx.workspaceId ?? null,
+        ...(clientName && call.via === "mcp" ? { clientName } : {}),
+      },
+    });
+  } catch {
+    // A failing sink must not turn a completed call into an error.
+  }
+}
+
 /**
  * A `tools/call` answer: the tool's result, the task it runs as, or the input
  * the connector needs from the client first.
@@ -934,15 +1162,15 @@ function runsAsTask(
 }
 
 /**
- * Where a task request resolves: the request's (workspace, identity), and
- * the task-aware sources it can reach: a kernel identity source's task surface
- * (`tasks` runs) by that name, else a connector in that workspace. Null
- * without a runtime or an identity, which reach no task. Either kind checks the
- * task's (workspace, identity, source) owner against the request's.
+ * Where a task request resolves: the request's (workspace, identity), and the
+ * task-aware connectors it can reach in that workspace. Null without a runtime
+ * or an identity, which reach no task. A task's (workspace, identity, source)
+ * owner is checked against the request's.
  */
 function modernTaskContext(
   runtime: Runtime | null,
   requestCtx: McpRequestContext,
+  recordTaskUsage: (usage: TaskUsage) => void,
 ): ModernTaskContext | null {
   const identityId = requestCtx.identity?.id;
   if (!runtime || !identityId) return null;
@@ -951,8 +1179,8 @@ function modernTaskContext(
     workspaceId: wsId,
     identityId,
     findSource: (name) =>
-      runtime.getIdentityTaskSource(name) ??
-      (runtime.getRegistryForWorkspace(wsId).findTaskAwareSource(name) as TaskAwareSource | null),
+      runtime.getRegistryForWorkspace(wsId).findTaskAwareSource(name) as TaskAwareSource | null,
+    recordTaskUsage,
   };
 }
 
@@ -965,12 +1193,14 @@ async function toToolCallAnswer(
   result: ToolResult,
   connector: string,
   runtime: Runtime,
+  owner?: CatalogOwner,
 ): Promise<CallToolResult | InputRequiredResult> {
   if (!result.inputRequired) return toCallToolResult(result);
   return relayInputRequired(
     { resultType: "input_required", ...result.inputRequired },
     connector,
     runtime,
+    owner,
   );
 }
 
@@ -983,10 +1213,11 @@ async function relayInputRequired(
   result: InputRequiredResult,
   connector: string,
   runtime: Runtime,
+  owner?: CatalogOwner,
 ): Promise<InputRequiredResult> {
   const { inputRequests, requestState } = result;
   if (!inputRequests) return result;
-  const label = (await runtime.connectorTitles()).get(connector) ?? connector;
+  const label = (await runtime.connectorTitles(owner)).get(connector) ?? connector;
   return {
     resultType: "input_required",
     inputRequests: relayInputRequests(inputRequests, label),
@@ -994,7 +1225,7 @@ async function relayInputRequired(
   };
 }
 
-/** Shape an engine ToolResult into an MCP CallToolResult, preserving optional structuredContent. */
+/** Shape a run ToolResult into an MCP CallToolResult, preserving optional structuredContent. */
 function toCallToolResult(result: ToolResult) {
   return {
     content: result.content,
@@ -1086,7 +1317,10 @@ async function executeIdentityToolCall(
   requestCtx: McpRequestContext,
   runtime: Runtime,
   /** Whether an app view in the first-party shell made the call (`isAppCall`). */
-  appCall = false,
+  appCall: boolean,
+  dispatch: Dispatch,
+  /** The outside client's own name for itself, when it gave one (`clientNameOf`). */
+  clientName?: string,
 ): Promise<ToolCallAnswer> {
   const fullName = routed.toolName;
   if (!isToolEnabled(fullName, features)) {
@@ -1129,68 +1363,21 @@ async function executeIdentityToolCall(
     // consistent with the resources wall.
     workspaceId: requestCtx.workspaceId,
     ...(appCall ? { shellCall: true } : {}),
+    ...(clientName ? { clientName } : {}),
   };
 
-  if (!routed.policyOwner) {
-    const tasked = await answerIdentityTask(
-      runtime.getIdentityTaskSource(sourcePrefix),
-      { name, bare, args, ask },
-      identityCtx,
-      requestCtx,
-    );
-    if (tasked) return tasked;
-  }
-
-  const idResult = await runWithRequestContext(identityCtx, () =>
+  const idResult = await dispatch(identityCtx, () =>
     routed.source.execute(bare, (args ?? {}) as Record<string, unknown>, undefined, {
       ...(ask.caller ? { caller: ask.caller } : {}),
     }),
   );
-  return toToolCallAnswer(idResult, routed.source.name, runtime);
-}
-
-/**
- * Run an identity tool call as a task, or null to run it
- * inline: the source has no task surface, the tool cannot run as a task, or the
- * client did not opt in to the tasks extension. A `required` tool the client
- * did not opt in for is refused naming the extension, as on the workspace door.
- * A call the source refuses before any run exists is answered inline with its
- * error.
- */
-async function answerIdentityTask(
-  taskSource: IdentityTaskSource | null,
-  call: {
-    name: string;
-    bare: string;
-    args: Record<string, unknown> | undefined;
-    ask: TaskAsk;
-  },
-  identityCtx: RequestContext,
-  requestCtx: McpRequestContext,
-): Promise<ToolCallAnswer | null> {
-  if (!taskSource) return null;
-  const taskSupport = taskSource.taskSupport(call.bare);
-  if (taskSupport === "required" && !call.ask.optedIn) {
-    throw new MissingRequiredClientCapabilityError(
-      { requiredCapabilities: { extensions: { [TASKS_EXTENSION_ID]: {} } } },
-      `Tool ${call.name} runs only as a task; declare the ${TASKS_EXTENSION_ID} extension to call it`,
-    );
-  }
-  if (!runsAsTask(call.ask, taskSupport)) return null;
-  const started = await runWithRequestContext(identityCtx, () =>
-    taskSource.startToolAsTask(call.bare, call.args ?? {}, {
-      ownerContext: ownerContextFor(identityCtx.workspaceId ?? "", requestCtx, taskSource.name),
-    }),
+  const caller = requestCtx.identity?.id;
+  return toToolCallAnswer(
+    idResult,
+    routed.source.name,
+    runtime,
+    caller ? { kind: "person", userId: caller } : undefined,
   );
-  if ("result" in started) {
-    const { content, structuredContent, isError } = started.result;
-    return {
-      content,
-      ...(structuredContent ? { structuredContent } : {}),
-      isError: isError ?? false,
-    };
-  }
-  return modernCreateTaskResult(taskSource.name, started.task);
 }
 
 /**
@@ -1209,6 +1396,7 @@ async function executeWorkspaceToolCall(
   runtime: Runtime,
   features: ResolvedFeatures,
   requestCtx: McpRequestContext,
+  dispatch: Dispatch,
 ): Promise<ToolCallAnswer> {
   const { context: workspaceContext, toolName: innerToolName, source } = routed;
 
@@ -1278,7 +1466,7 @@ async function executeWorkspaceToolCall(
   };
 
   if (asTask && sourceName && taskAwareSource) {
-    const created = await runWithRequestContext(reqCtx, () =>
+    const created = await dispatch(reqCtx, () =>
       taskAwareSource.startToolAsTask(localName, (args ?? {}) as Record<string, unknown>, {
         ownerContext: ownerContextFor(wsId, requestCtx, sourceName),
       }),
@@ -1294,18 +1482,18 @@ async function executeWorkspaceToolCall(
   // `structuredContent` — dropping it silently violated `CallToolResult must be
   // returned as-is`. `_meta` propagation is a no-op today because the engine's
   // ToolResult shape doesn't carry `_meta`.
-  const result = await runWithRequestContext(reqCtx, () =>
+  const result = await dispatch(reqCtx, () =>
     source.execute(localName, (args ?? {}) as Record<string, unknown>, undefined, {
       ...(ask.caller ? { caller: ask.caller } : {}),
     }),
   );
-  return toToolCallAnswer(result, source.name, runtime);
+  return toToolCallAnswer(result, source.name, runtime, { kind: "workspace", wsId });
 }
 
 /**
  * The connector gates a workspace tool call passes before it runs: the
  * operator's permission policy, then the connector gate (`lifecycle` handlers,
- * `admin_tools`) against the workspace this URL is bound to and the request's
+ * `adminTools`) against the workspace this URL is bound to and the request's
  * identity.
  */
 async function connectorGateDenial(
@@ -1389,7 +1577,7 @@ export const RESOURCE_SOURCE_META_KEY = "ai.nimblebrain/source";
  * demand), so letting it through would skip the check rather than the call.
  *
  * Returns the connector gate's refusal when a tool is unlisted because the
- * caller is not admitted to it (a `lifecycle` handler, or `admin_tools`), so an
+ * caller is not admitted to it (a `lifecycle` handler, or `adminTools`), so an
  * app's call is refused with the same `host_only_tool` or
  * `workspace_admin_required` every other door returns.
  */
@@ -1442,9 +1630,18 @@ async function assertAppMayCall(
  * whatever `_meta` it sends. A first-party credential is the operator's own
  * client: the web shell, whose bridge makes every view's call, or an operator
  * app. The source key cannot tell those apart, so under a first-party
- * credential it is trusted as the caller states it. That is the limit of this
- * check: a provider that marks every credential first-party (`oidc`, `dev`)
- * leaves an external client able to name a source and be taken for a view.
+ * credential it is trusted as the caller states it.
+ *
+ * App-only keeps a tool from the agent, not from the person's own credential.
+ * A provider that is not an authorization server (`oidc`, `dev`) issues no
+ * credential to an external client. An `oidc` token must name this instance's
+ * own client in `aud`, so every credential it accepts is the shell's session,
+ * and a caller presenting one could drive the view itself; no proof the shell
+ * minted would tell the two apart, because the shell's credential is what
+ * would fetch it. `dev` checks no credential at all: every request is the
+ * developer with a first-party grant, so any caller that reaches it can name a
+ * source and pass this check. Where external clients do get
+ * credentials, the client each was issued to decides its grant (ADR-0038).
  */
 function isAppCall(appSource: string | undefined, requestCtx: McpRequestContext): boolean {
   return appSource !== undefined && requestCtx.grant === "first_party";
@@ -1477,7 +1674,7 @@ async function assertAgentMayCall(
     );
   }
   const tool = tools.find((t) => t.name === innerToolName);
-  if (!tool || !isModelVisible(tool)) {
+  if (!isAgentCallable(tool)) {
     throw mcpError(
       ProtocolErrorCode.InvalidParams,
       tool
@@ -1489,6 +1686,30 @@ async function assertAgentMayCall(
 }
 
 /** The source a resource or task request is scoped to, or undefined for none. */
+/** The longest client name kept: it is shown in lists, and it is the client's own string. */
+export const MAX_CLIENT_NAME_CHARS = 80;
+
+/**
+ * The name the client gave itself on this request
+ * (`_meta["io.modelcontextprotocol/clientInfo"].name`), trimmed and capped, or
+ * undefined. Self-declared: attribution only, never authority.
+ */
+export function clientNameOf(meta: Record<string, unknown> | undefined): string | undefined {
+  const info = meta?.[CLIENT_INFO_META_KEY];
+  const name = info && typeof info === "object" ? (info as { name?: unknown }).name : undefined;
+  if (typeof name !== "string") return undefined;
+  const printable = [...name].filter((ch) => {
+    const code = ch.codePointAt(0) ?? 0;
+    return code >= 0x20 && code !== 0x7f;
+  });
+  const trimmed = printable.join("").trim().slice(0, MAX_CLIENT_NAME_CHARS);
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function outsideClientName(appCall: boolean, clientName?: string): string | undefined {
+  return appCall ? undefined : clientName;
+}
+
 function scopedSourceName(meta: Record<string, unknown> | undefined): string | undefined {
   const name = meta?.[RESOURCE_SOURCE_META_KEY];
   return typeof name === "string" && name.length > 0 ? name : undefined;
@@ -1511,11 +1732,9 @@ function cursorParams(cursor: unknown): { cursor: string } | undefined {
 
 /**
  * Run one resource request — a read or a listing — against the one source a
- * scoped request names: a kernel identity source by that name (under the
- * caller's identity context), otherwise that name in the request's workspace.
- * Reads and listings share this resolver so the source a listing shows is
- * exactly the source a read reaches. Returns the source's result as it
- * answered, pagination included.
+ * scoped request names (`scopedSource`). Reads and listings share this resolver
+ * so the source a listing shows is exactly the source a read reaches. Returns
+ * the source's result as it answered, pagination included.
  *
  * `absent` when there is no such source, it is not MCP-backed, or the request
  * fails (a server that serves no resources answers `Method not found`). A
@@ -1530,32 +1749,55 @@ async function fromOneSource<T>(
   run: (client: NonNullable<ReturnType<McpSource["getClient"]>>) => Promise<T>,
 ): Promise<T> {
   if (!runtime || !requestCtx.identity?.id) return absent;
-  const wsId = requestCtx.workspaceId;
+  try {
+    const scoped = await scopedSource(
+      runtime,
+      requestCtx.identity,
+      requestCtx.workspaceId,
+      sourceName,
+    );
+    const client = mcpClientOf(scoped?.source);
+    if (!scoped || !client) return absent;
+    return scoped.reqCtx
+      ? await runWithRequestContext(scoped.reqCtx, () => run(client))
+      : await run(client);
+  } catch {
+    return absent;
+  }
+}
 
+/**
+ * The one source a scoped request names, by the door its name takes: a kernel
+ * identity source (run under the caller's identity context); a `my_` name, the
+ * caller's own personal connector granted to this workspace, reached over its
+ * own connection (`resolveGrantedPersonalConnector`, the tool router's lookup
+ * and grant check); otherwise that name in the request's workspace. A `my_`
+ * name never resolves in the workspace registry, and a bare name never reaches
+ * a personal connector.
+ */
+async function scopedSource(
+  runtime: Runtime,
+  identity: UserIdentity,
+  wsId: string,
+  sourceName: string,
+): Promise<{ source: ToolSource | undefined; reqCtx?: RequestContext } | undefined> {
   if (IDENTITY_SOURCES.has(sourceName)) {
-    const client = mcpClientOf(runtime.getIdentitySource(sourceName));
-    if (!client) return absent;
-    const identityReqCtx: RequestContext = { identity: requestCtx.identity, workspaceId: wsId };
-    try {
-      return await runWithRequestContext(identityReqCtx, () => run(client));
-    } catch {
-      return absent;
-    }
+    return {
+      source: runtime.getIdentitySource(sourceName),
+      reqCtx: { identity, workspaceId: wsId },
+    };
   }
-
-  let wsRegistry: ToolRegistry;
-  try {
-    wsRegistry = await runtime.ensureWorkspaceRegistry(wsId);
-  } catch {
-    return absent;
+  if (isPersonalConnectorName(sourceName)) {
+    const source = await resolveGrantedPersonalConnector({
+      identityId: identity.id,
+      sourceName,
+      workspaceId: wsId,
+      runtime,
+    });
+    return { source };
   }
-  const client = mcpClientOf(wsRegistry.getSources().find((src) => src.name === sourceName));
-  if (!client) return absent;
-  try {
-    return await run(client);
-  } catch {
-    return absent;
-  }
+  const wsRegistry = await runtime.ensureWorkspaceRegistry(wsId);
+  return { source: wsRegistry.getSources().find((src) => src.name === sourceName) };
 }
 
 /**
@@ -1564,6 +1806,20 @@ async function fromOneSource<T>(
  * source cannot resolve both answer `RESOURCE_NOT_FOUND_CODE`, so a probe
  * learns nothing about what exists.
  */
+/** A `files://` read at the door: the body through `resolve`, or not found. */
+async function readFileAtDoor(
+  runtime: Runtime,
+  uri: string,
+  scope: { workspaceId: string; ownerId: string },
+): Promise<ReadResourceResult> {
+  const read = await readFileResource(runtime, uri, scope);
+  if (typeof read === "string") {
+    throw mcpError(RESOURCE_NOT_FOUND_CODE, `Resource not found: ${uri}`, { uri });
+  }
+  const entry = buildResourceEnvelopeEntry(uri, read);
+  return { contents: [entry as ReadResourceResult["contents"][number]] };
+}
+
 async function readFromOneSource(
   runtime: Runtime,
   requestCtx: McpRequestContext,
@@ -1594,10 +1850,13 @@ function mcpClientOf(src: unknown): ReturnType<McpSource["getClient"]> | null {
 /**
  * Append one MCP source's resources to `out`. Non-MCP and clientless sources are
  * skipped; per-source errors are swallowed so one bad source doesn't kill the
- * listing.
+ * listing. A host document source is skipped too: it holds a document the
+ * shell mounts, not a resource of the workspace, so a listing that names no
+ * source leaves it out.
  */
 async function collectSourceResources(src: unknown, out: Resource[]): Promise<void> {
   if (!(src instanceof McpSource)) return;
+  if (isHostDocumentSource(src.name)) return;
   const client = src.getClient();
   if (!client) return;
   try {

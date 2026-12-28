@@ -1,0 +1,77 @@
+---
+title: Deliveries
+description: Offer a scheduled task's result a way out through one of your tools, as a switch a person turns on from the task's page.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+A scheduled task can send its result somewhere after each run that completes: its
+`deliver` setting lists tool calls the host makes as the task's owner (see
+[Delivering the result](/using/tasks/#delivering-the-result)). The agent can write
+any such call in chat. A **delivery offer** lets a person turn one on without
+chat: your server declares the call once, and every task's page shows it as a
+switch.
+
+## Declare an offer
+
+One field in `_meta["ai.nimblebrain/host"]`:
+
+```json title="manifest.json"
+"_meta": {
+  "ai.nimblebrain/host": {
+    "hostVersion": "1.0",
+    "deliveries": [
+      {
+        "id": "email-me",
+        "label": "Email me the result",
+        "tool": "send_to_me",
+        "input": {
+          "subject": "{{task}}: {{headline}}",
+          "markdown_body": "{{output}}",
+          "link": "{{link}}"
+        }
+      }
+    ]
+  }
+}
+```
+
+| Field | Required | What it is |
+|---|---|---|
+| `id` | Yes | Unique among your offers: lowercase letters, digits, `-` and `_`. |
+| `label` | Yes | What it does, in a person's words, at most 64 characters. The page shows it beside your connector's name. |
+| `tool` | Yes | The **bare** name of a tool on your server. Never a qualified name or a glob. |
+| `input` | No | The tool's arguments, at most 16 KiB. Its strings may use `{{task}}`, `{{headline}}`, `{{output}}` and `{{link}}`, filled in per run, and no other `{{name}}`. |
+| `description` | No | A sentence more, at most 200 characters, shown under the label. |
+
+At most eight offers are read. An offer that breaks a rule above, or repeats an
+`id`, is dropped and the others kept; your connector works without them.
+
+## What the host does with it
+
+- **It lists the offer only to a person who may call the tool**, in a workspace
+  where your connector is installed and running. The page names the tool by your
+  connector's own server name (`<server>__<tool>`), so an offer can only ever
+  reach your own tool.
+- **Turning it on** writes the call into the task's `deliver` and saves the task's
+  `allowedTools`, adding your tool when they do not already cover it. That save is
+  the person's, so it records their run consent for the tool, and the first run
+  delivers.
+- **Turning it off** removes exactly that call. A task whose `deliver` holds the
+  same tool with other arguments shows it as a separate, read-only delivery.
+- **The call is the task's**, made as its owner with no one present, after each run
+  that completes, retried on failure; each run's result records how it ended.
+
+<Aside type="note" title="An offer grants nothing">
+Declaring an offer opens no path by itself: only a person's switch writes it into a
+task, through the same save that records their consent. Design the tool for a call
+with no one present: take no recipient, and send to the caller (the task's owner),
+so a delivery cannot be pointed at anyone else.
+</Aside>
+
+## Changing an offer
+
+The page matches a task's delivery to your offer by tool and `input`. If you change
+an offer's `input`, tasks that turned the old one on keep the old call: it shows as
+a separate delivery a person can remove, and the switch for the new one is off.
+Keep `input` stable, and add a new `id` for a different call.

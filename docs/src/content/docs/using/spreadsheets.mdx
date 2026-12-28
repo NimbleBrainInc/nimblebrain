@@ -1,0 +1,71 @@
+---
+title: Spreadsheets and CSV files
+description: Ask questions about a spreadsheet or a CSV export and get figures computed from every row, as an answer or as a chart.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Attach a spreadsheet or a CSV export in chat, or keep one in **Files**, and ask about it: a total, a breakdown by month, the ten largest rows, how two files compare. The agent works the answer out with a query over every row of the file, so a figure is the same whether the file has a hundred rows or a hundred thousand.
+
+## What you can ask
+
+- **Totals and breakdowns.** "What did the North site spend, by month?"
+- **Rankings.** "Which five vendors got the most?"
+- **Comparisons.** "Which sites are more than 10% over budget?", with the ledger in one file and the budget in another.
+- **Lookups.** "Show me the largest single debit, with its date and document number."
+- **Checks.** "Does the sum of the rows match the file's own grand total?"
+- **Charts.** "Chart spend by month for the North site", or "plot spend against budget by site".
+
+Ask for how many rows an answer rests on, or what it left out, and the agent says.
+
+## Charts
+
+Ask for a chart, a graph or a plot and the agent draws one in the conversation, from a query over the file: bars to compare categories, a line for a trend, points to set one number against another. A chart can carry up to four series, such as spend and budget side by side, or one figure split by a column such as region.
+
+The chart is drawn from the query's result, so its figures are computed from every row, and the agent states the ones that matter beside it. Hover a bar or a point for its value. A chart shows at most 200 rows and says so when the result had more: ask for a total by month, or the top ten, in place of every row.
+
+A chart appears in the web app. A scheduled task has nobody to show one to, and an MCP client that draws no layouts gets the same figures as text.
+
+## The files it reads
+
+| Type | Notes |
+|---|---|
+| CSV, TSV | One table a file. |
+| Excel (`.xlsx`) | One table a sheet. Name the sheet, or the agent reads the first and lists the others. |
+
+A file can be up to 25 MB. A large Excel workbook (roughly past 100,000 rows) can be too big to read: export that sheet as CSV and it loads.
+
+Reports rarely start at row one, and often carry subtotals. The agent finds the header row below any title lines, and points at the rows that look like headings or totals so a sum leaves them out. If it picks the wrong header row, tell it which row holds the column names.
+
+<Aside type="tip">
+  Numbers are read exactly as the file writes them: an account number keeps its leading zeros, and a long id keeps every digit.
+</Aside>
+
+## What the agent does
+
+The agent uses three tools:
+
+- `datasets__describe` reads one table and reports its columns, what each looks like, example values, the row count, the first and last rows, and the rows that look like totals.
+- `datasets__query` runs one read-only SQL `SELECT` over up to five tables, each a file or a sheet of one, and returns at most 200 rows.
+- `datasets__chart` runs the same kind of `SELECT` and draws its result. The plugin publishes the chart as a [layout view](/apps/layout-views/), which the web app draws itself.
+
+The model is shown the first rows of a large table, never all of it, and works the answer out with a query, so a large export costs no more to ask about than a small one.
+
+## What the model sees of a table
+
+A table of up to 8 KB of text is shown to the model whole, when you attach it and when the agent reads it with `files__read`. A larger one is shown as a preview: its first whole rows, enough to see the title lines and the header, followed by a note that the rest is not shown and that a total or a count needs a query. A row is shown whole or not at all, except a first row that is itself over 8 KB, which is cut there. `files__read` also says how many rows the table has.
+
+In the conversation, a CSV or TSV the agent read appears as a chip with its name. Click it to open the contents in the [Artifacts panel](/using/chat/#the-artifacts-panel), with **Copy** and **Download**. An Excel file appears as a download.
+
+A query can read the files it names and nothing else, cannot change them, and is stopped if it runs too long. Your files stay yours: the agent can query only files you could open in **Files**, in the workspace you are in.
+
+## In a scheduled task
+
+A scheduled task can use the same tools: list `datasets__*` among its tools, and `files__*` if it needs to find the file. See [Scheduled tasks](/using/tasks/).
+
+## Limits
+
+- The file is read as it is. To change a spreadsheet, ask the agent to write a new file with `files__create`.
+- A query returns at most 200 rows and 40,000 characters. Ask for a summary, or a narrower question, when a result is cut.
+- A chart is a bar, line or point chart of one result. Other kinds, and a table under the chart, are not available.
+- Saving a result as a file directly is not available yet.

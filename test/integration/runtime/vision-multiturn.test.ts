@@ -22,8 +22,10 @@ import type {
 } from "@ai-sdk/provider";
 import { type ServerHandle, startServer } from "../../../src/api/server.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { postChatTurn } from "../../helpers/chat-turn.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
+import { isTitleCall, TEST_TITLE } from "../../helpers/mock-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../../helpers/test-workspace.ts";
 
 /**
@@ -49,8 +51,10 @@ function createRecordingModel(
       throw new Error("doGenerate not used in this test");
     },
     async doStream(options: LanguageModelV4CallOptions) {
-      prompts.push(options.prompt);
-      const turn = scripted[i++] ?? scripted[scripted.length - 1]!;
+      // The first turn's title runs beside it on the same model: not a turn's call.
+      const title = isTitleCall(options);
+      if (!title) prompts.push(options.prompt);
+      const turn = title ? { text: TEST_TITLE } : (scripted[i++] ?? scripted[scripted.length - 1]!);
       const stream = new ReadableStream<LanguageModelV4StreamPart>({
         start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
@@ -150,7 +154,7 @@ beforeAll(async () => {
 
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: model,
+    ...onScriptedAgent(model),
     logging: { disabled: true },
     workDir: testDir,
   });
@@ -195,9 +199,10 @@ describe("vision survives the multi-turn agent loop", () => {
       // is dropped from the request with no error.
       expect(filePart.data.type).toBe("data");
       if (filePart.data.type !== "data") return;
-      expect(filePart.data.data).toBeInstanceOf(Uint8Array);
-      const bytes = filePart.data.data as Uint8Array;
-      expect(Buffer.from(bytes).equals(PNG_BYTES)).toBe(true);
+      // The image reaches the agent as ACP's image block: base64 bytes.
+      const data = filePart.data.data;
+      const bytes = typeof data === "string" ? Buffer.from(data, "base64") : Buffer.from(data);
+      expect(bytes.equals(PNG_BYTES)).toBe(true);
     }
   });
 });

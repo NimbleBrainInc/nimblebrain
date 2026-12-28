@@ -1,0 +1,40 @@
+{
+  "name": "@nimblebrain/views-renderer",
+  "packageManager": "bun@1.4.5",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "gen:table-catalog": "bun --no-env-file scripts/gen-table-catalog.ts",
+    "gen:icons": "bun --no-env-file scripts/gen-icons.ts"
+  },
+  "dependencies": {
+    "@a2ui/markdown-it": "0.2.5",
+    "@a2ui/react": "0.17.0",
+    "@a2ui/web_core": "0.17.0",
+    "@modelcontextprotocol/client": "^2.2.0",
+    "@modelcontextprotocol/core": "^2.0.0",
+    "@modelcontextprotocol/ext-apps": "^2.0.0",
+    "@nimblebrain/synapse": "0.40.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "vega": "6.4.0",
+    "vega-interpreter": "2.3.2",
+    "vega-lite": "6.5.0",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@material-design-icons/svg": "0.14.15",
+    "@types/bun": "latest",
+    "@types/jsdom": "^30.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^6.0.0",
+    "jsdom": "^30.0.0",
+    "typescript": "^7.0.0",
+    "vite": "^8.0.0",
+    "vite-plugin-singlefile": "^2.0.0"
+  }
+}

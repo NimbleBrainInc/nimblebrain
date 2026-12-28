@@ -10,7 +10,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import matter from "gray-matter";
+import { parseFrontmatter } from "../../../src/skills/frontmatter.ts";
 import { parseSkillFile } from "../../../src/skills/loader.ts";
 import { validateFrontmatter } from "../../../src/skills/schemas/skill-manifest.ts";
 
@@ -28,12 +28,12 @@ describe("authoring-guide Layer 1 skill", () => {
     if (!skill) throw new Error("parseSkillFile returned null");
 
     expect(skill.manifest.name).toBe("authoring-guide");
-    // Capability skill: dynamic + tool-affinity (skills__*), routed to Layer 3.
+    // Capability skill bound to the authoring tools only, so it reaches the
+    // model before a skill is written, not before a mute or a read.
     // (`scope` is stamped at load, not present when parsing the file directly.)
     expect(skill.manifest.loadingStrategy).toBe("dynamic");
     expect(skill.manifest.priority).toBe(25);
-    expect(skill.manifest.toolAffinity).toBeDefined();
-    expect(skill.manifest.toolAffinity).toContain("skills__*");
+    expect(skill.manifest.toolAffinity).toEqual(["skills__create", "skills__update"]);
   });
 
   test("body is non-empty and exceeds the minimum operational size", () => {
@@ -77,7 +77,7 @@ describe("authoring-guide Layer 1 skill", () => {
     // Extract the first ```yaml fenced block (the worked example) and validate it.
     const block = skill.body.match(/```yaml\n([\s\S]*?)```/);
     if (!block) throw new Error("no ```yaml example block found in the guide body");
-    const example = matter(block[1] as string);
+    const example = parseFrontmatter(block[1] as string);
     const result = validateFrontmatter(example.data);
     if (result.ok === false) {
       throw new Error(`worked example frontmatter is invalid: ${result.errors.join("; ")}`);
@@ -103,7 +103,7 @@ describe("vendored skill bodies use the current schema (no removed fields)", () 
   for (const dir of SKILL_DIRS) {
     for (const file of readdirSync(dir).filter((n) => n.endsWith(".md"))) {
       test(`${file} body names no removed schema fields`, () => {
-        const body = matter(readFileSync(resolve(dir, file), "utf-8")).content;
+        const body = parseFrontmatter(readFileSync(resolve(dir, file), "utf-8")).content;
         for (const [label, re] of LEGACY_TOKENS) {
           if (re.test(body)) {
             throw new Error(`${file} still references removed schema field: ${label}`);

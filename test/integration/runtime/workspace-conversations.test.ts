@@ -19,10 +19,10 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { workspaceConversationsDir } from "../../../src/conversation/paths.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
+import { ownerConversationsDir } from "../../helpers/conversation-store.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
 
 const testDir = join(tmpdir(), `nb-ws-conv-${Date.now()}`);
 
@@ -50,7 +50,7 @@ async function defaultWorkspaceConvPath(
   convId: string,
 ): Promise<string> {
   return join(
-    workspaceConversationsDir(workDir, await defaultWorkspaceId(runtime, ownerId), ownerId),
+    ownerConversationsDir(workDir, await defaultWorkspaceId(runtime, ownerId), ownerId),
     `${convId}.jsonl`,
   );
 }
@@ -66,7 +66,7 @@ describe("conversation persistence — workspace layout", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
 
@@ -104,7 +104,7 @@ describe("conversation persistence — workspace layout", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
 
@@ -137,13 +137,13 @@ describe("conversation persistence — workspace layout", () => {
     await runtime.shutdown();
   });
 
-  it("conversation metadata includes ownerId and a workspace breadcrumb", async () => {
+  it("conversation metadata includes ownerId, and the workspace is the directory", async () => {
     const workDir = join(testDir, "ws-meta");
     mkdirSync(workDir, { recursive: true });
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
 
@@ -171,11 +171,11 @@ describe("conversation persistence — workspace layout", () => {
     const metadataLine = JSON.parse(content.split("\n")[0]!);
 
     expect(metadataLine.ownerId).toBe("user_alice");
-    // The metadata `workspaceId` is the session's workspace — here the owner's
-    // default one, provisioned with an opaque id. Per-call workspaceId lives
-    // on tool.done events.
-    expect(metadataLine.workspaceId).toBe(await defaultWorkspaceId(runtime, identity.id));
-    expect(metadataLine.workspaceId).toMatch(/^ws_[0-9a-f]{16}$/);
+    // The workspace is the directory the file is stored under; line 1 names none.
+    expect(metadataLine.workspaceId).toBeUndefined();
+    const wsId = await defaultWorkspaceId(runtime, identity.id);
+    expect(wsId).toMatch(/^ws_[0-9a-f]{16}$/);
+    expect(convFile).toContain(`/workspaces/${wsId}/conversations/`);
 
     await runtime.shutdown();
   });
@@ -186,7 +186,7 @@ describe("conversation persistence — workspace layout", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
 
@@ -229,7 +229,7 @@ describe("conversation persistence — workspace layout", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
 

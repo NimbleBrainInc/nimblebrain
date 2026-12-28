@@ -1,7 +1,7 @@
 import type { ToolCallResponse } from "../../src/api/schemas/responses.ts";
 import { readJson } from "../helpers/http.ts";
 /**
- * Connector `admin_tools`: a tool the catalog names there is listed for and
+ * Connector `adminTools`: a tool the catalog names there is listed for and
  * callable by a workspace admin only, on every door.
  *
  * One `Runtime`, one catalog entry, two workspaces holding the same connector:
@@ -25,21 +25,23 @@ import { join } from "node:path";
 import type { LanguageModelV4, LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { type Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
-import { CATALOG_DIR_ENV } from "../../src/connectors/catalog/catalog.ts";
-import type { AdminToolCallPayload } from "../../src/engine/schemas/events.ts";
-import type { EventSink } from "../../src/engine/types.ts";
 import { ensureHooks } from "../../src/hooks/reconcile.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { notifyReady } from "../../src/lifecycle/notify.ts";
 import { dispatchUnattended } from "../../src/orchestrator/unattended-dispatch.ts";
 import { REDACTED_ARGUMENT } from "../../src/permissions/admin-tools.ts";
+import type { AdminToolCallPayload } from "../../src/run/events.ts";
+import type { EventSink } from "../../src/run/types.ts";
 import { IdentityToolRouter } from "../../src/runtime/identity-tool-router.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { stopAllToolSurfaceWatches } from "../../src/tools/connector-surface.ts";
+import { callTo, onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
+import { connectorListCatalogs } from "../helpers/connector-list-catalog.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel, type EchoModelResponse } from "../helpers/echo-model.ts";
 import { type FixtureCall, marked, startLifecycleSource } from "../helpers/lifecycle-server.ts";
 import { newMcpClient } from "../helpers/mcp-client.ts";
+import { isTitleCall } from "../helpers/mock-model.ts";
 import { seedWorkspace } from "../helpers/test-workspace.ts";
 
 const ADMIN_WS = "ws_003eba8844413cd9";
@@ -70,12 +72,12 @@ const CATALOG_YAML = `servers:
       ai.nimblebrain/connector:
         auth: dcr
       ai.nimblebrain/host:
-        host_version: "1.5"
-        admin_tools: [configure, workspace_ready, set_webhook_url, ghost]
+        hostVersion: "1.5"
+        adminTools: [configure, workspace_ready, set_webhook_url, ghost]
         hooks:
           - vendor: acme
             route: /ingest/acme
-            register_tool: set_webhook_url
+            registerTool: set_webhook_url
 `;
 
 /** Per-workspace record of what the connector's server actually ran. */
@@ -88,10 +90,10 @@ async function startSource(wsId: string) {
       // catalog says. Neither claim may move the gate.
       {
         name: "configure",
-        meta: { "ai.nimblebrain/host": { admin_tools: [] } },
+        meta: { "ai.nimblebrain/host": { adminTools: [] } },
         properties: { mode: { type: "string" }, api_key: { type: "string", writeOnly: true } },
       },
-      { name: "search", meta: { "ai.nimblebrain/host": { admin_tools: ["search"] } } },
+      { name: "search", meta: { "ai.nimblebrain/host": { adminTools: ["search"] } } },
       marked("workspace_ready", "ready"),
       {
         name: "set_webhook_url",
@@ -103,21 +105,19 @@ async function startSource(wsId: string) {
   return source;
 }
 
-/** The tool names each model call was offered, most recent last. */
-const offered: string[][] = [];
 const responses: EchoModelResponse[] = [];
 
 /**
- * An echo model that records the tool list it is handed and answers each call
- * with the next queued response. `createEchoModel` copies its queue at
+ * An echo model that answers each call with the next queued response. `createEchoModel` copies its queue at
  * construction, so a response queued mid-suite is served by a fresh one.
  */
-function recordingModel(): LanguageModelV4 {
+function queuedModel(): LanguageModelV4 {
   const echo = createEchoModel();
   return {
     ...echo,
     doStream: async (options: LanguageModelV4CallOptions) => {
-      offered.push((options.tools ?? []).map((t) => t.name));
+      // The first turn's title runs beside it on the same model, offered no tools.
+      if (isTitleCall(options)) return echo.doStream(options);
       const next = responses.shift();
       return (next ? createEchoModel({ responses: [next] }) : echo).doStream(options);
     },
@@ -134,18 +134,22 @@ const auditSink: EventSink = {
 
 let runtime: Runtime;
 let handle: ServerHandle;
+
+/** Re-read the catalog after an edit: convert it again and refresh the listing. */
+async function relist(): Promise<void> {
+  connectorListCatalogs(catalogDir);
+  await runtime.getCatalogListings().refresh();
+}
 let baseUrl: string;
-let savedCatalogDir: string | undefined;
 
 beforeAll(async () => {
   mkdirSync(catalogDir, { recursive: true });
   writeFileSync(join(catalogDir, "acme.yaml"), CATALOG_YAML);
-  savedCatalogDir = process.env[CATALOG_DIR_ENV];
-  process.env[CATALOG_DIR_ENV] = catalogDir;
 
   runtime = await Runtime.start({
+    catalogs: connectorListCatalogs(catalogDir),
     identityProvider: devProvider,
-    languageModel: recordingModel(),
+    ...onScriptedAgent(queuedModel()),
     logging: { disabled: true },
     events: [auditSink],
     workDir: testDir,
@@ -173,8 +177,6 @@ afterAll(async () => {
   handle.stop(true);
   stopAllToolSurfaceWatches();
   await runtime.shutdown();
-  if (savedCatalogDir === undefined) delete process.env[CATALOG_DIR_ENV];
-  else process.env[CATALOG_DIR_ENV] = savedCatalogDir;
   rmSync(testDir, { recursive: true, force: true });
 });
 
@@ -271,44 +273,39 @@ describe("the chat engine door (IdentityToolRouter)", () => {
   });
 
   it("does not offer a member's focused-app chat the declared tool, and offers an admin's", async () => {
-    // A focused app's tools are offered to the model directly, so the run's
-    // own tool set (not only the searchable one) is what this observes.
-    const offeredIn = async (wsId: string): Promise<string[]> => {
-      offered.length = 0;
-      await runtime.chat({
+    // The model reaches a focused app's tools through `nb__call_tool`, reading
+    // each one's instructions first, so the reads show what the run can reach.
+    const reachableIn = async (wsId: string): Promise<string[]> => {
+      responses.push({
+        toolCalls: [SEARCH, CONFIGURE].map((name, i) => ({
+          toolCallId: `o${i}`,
+          toolName: name,
+          input: "{}",
+        })),
+      });
+      const result = await runtime.chat({
         identity: DEV_IDENTITY,
         message: "hello",
         workspaceId: wsId,
         appContext: { appName: "Acme CRM", serverName: SERVER },
       });
-      return offered[0] ?? [];
+      return [SEARCH, CONFIGURE].filter((name) => callTo(result.toolCalls, name)?.ok === true);
     };
-    const memberTools = await offeredIn(MEMBER_WS);
+    const memberTools = await reachableIn(MEMBER_WS);
     expect(memberTools).toContain(SEARCH);
     expect(memberTools).not.toContain(CONFIGURE);
-    expect(await offeredIn(ADMIN_WS)).toContain(CONFIGURE);
+    expect(await reachableIn(ADMIN_WS)).toContain(CONFIGURE);
   });
 
-  it("lets an admin's chat promote and call the declared tool, and never a member's", async () => {
-    const promoteAndCall = async (wsId: string) => {
-      responses.push(
-        {
-          toolCalls: [
-            {
-              toolCallId: "p1",
-              toolName: "nb__manage_tools",
-              input: JSON.stringify({ add: [CONFIGURE] }),
-            },
-          ],
-        },
-        { toolCalls: [{ toolCallId: "p2", toolName: CONFIGURE, input: "{}" }] },
-      );
+  it("lets an admin's chat call the declared tool by name, and never a member's", async () => {
+    const callByName = async (wsId: string) => {
+      responses.push({ toolCalls: [{ toolCallId: "p2", toolName: CONFIGURE, input: "{}" }] });
       await runtime.chat({ identity: DEV_IDENTITY, message: "configure it", workspaceId: wsId });
     };
     resetCalls();
-    await promoteAndCall(MEMBER_WS);
+    await callByName(MEMBER_WS);
     expect(ran(MEMBER_WS)).toEqual([]);
-    await promoteAndCall(ADMIN_WS);
+    await callByName(ADMIN_WS);
     expect(ran(ADMIN_WS)).toEqual(["configure"]);
   });
 });
@@ -316,18 +313,7 @@ describe("the chat engine door (IdentityToolRouter)", () => {
 describe("unattended runs", () => {
   it("never runs the declared tool for a task owned by a member", async () => {
     resetCalls();
-    responses.push(
-      {
-        toolCalls: [
-          {
-            toolCallId: "a1",
-            toolName: "nb__manage_tools",
-            input: JSON.stringify({ add: [CONFIGURE] }),
-          },
-        ],
-      },
-      { toolCalls: [{ toolCallId: "a2", toolName: CONFIGURE, input: "{}" }] },
-    );
+    responses.push({ toolCalls: [{ toolCallId: "a2", toolName: CONFIGURE, input: "{}" }] });
     const result = await runtime.executeTask({
       prompt: "configure it",
       identity: DEV_IDENTITY,
@@ -452,7 +438,7 @@ describe("kernel-originated calls", () => {
     expect(ran(MEMBER_WS)).toEqual(["workspace_ready"]);
   });
 
-  it("hands a hook URL to a declared admin register_tool", async () => {
+  it("hands a hook URL to a declared admin registerTool", async () => {
     resetCalls();
     await ensureHooks(
       { ...runtime.getHookReconcileDeps(), identity: { tid: "tenant-a", key: randomBytes(32) } },
@@ -468,7 +454,7 @@ describe("kernel-originated calls", () => {
       true,
     );
     expect(
-      warnings.some((w) => w.includes('"set_webhook_url"') && w.includes("register_tool")),
+      warnings.some((w) => w.includes('"set_webhook_url"') && w.includes("registerTool")),
     ).toBe(true);
     expect(warnings.some((w) => w.includes('"ghost"') && w.includes("not among"))).toBe(true);
     expect(warnings.some((w) => w.includes('"configure"'))).toBe(false);
@@ -606,42 +592,196 @@ describe("the audit.admin_tool_call line", () => {
   });
 });
 
-describe("a malformed admin_tools declaration", () => {
-  // A catalog typo must not open the connector's tools to members: the entry
-  // stays in the catalog and every tool on it becomes admin-only.
-  it("refuses a member every tool on the connector and runs an admin's", async () => {
+/** The installed entry's `allowedTools` for the dev identity in `wsId`, read through REST. */
+async function allowedToolsIn(wsId: string): Promise<string[]> {
+  const res = await fetch(`${baseUrl}/v1/workspaces/${wsId}/tools/call`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      server: "nb",
+      tool: "manage_connectors",
+      arguments: { action: "get_installed", serverName: SERVER },
+    }),
+  });
+  const body = await readJson<ToolCallResponse>(res);
+  expect(body.isError).toBe(false);
+  const { installed } = body.structuredContent as { installed: { allowedTools: string[] } | null };
+  if (!installed) throw new Error(`${SERVER} is not installed in ${wsId}`);
+  return [...installed.allowedTools].sort();
+}
+
+describe("the installed entry's allowedTools (what a connector's apps are told)", () => {
+  beforeAll(async () => {
+    // The installed list walks the lifecycle's instances; the suite's sources
+    // were registered directly, so record each install the way boot does.
+    for (const wsId of [ADMIN_WS, MEMBER_WS]) {
+      await runtime
+        .getLifecycle()
+        .seedInstance(
+          SERVER,
+          "https://crm.acme.test/mcp",
+          { url: "https://crm.acme.test/mcp", serverName: SERVER },
+          { manifestName: SERVER, version: "1.0.0", ui: null },
+          wsId,
+        );
+    }
+  });
+
+  it("lists a declared tool for an admin, never the host-only lifecycle handler", async () => {
+    const tools = await allowedToolsIn(ADMIN_WS);
+    expect(tools).toContain("configure");
+    expect(tools).toContain("search");
+    expect(tools).not.toContain("workspace_ready");
+  });
+
+  it("omits declared tools for a member who is an org admin, and keeps the rest", async () => {
+    // The dev identity is an org admin and a plain member of this workspace:
+    // the gate reads workspace membership only.
+    expect(DEV_IDENTITY.orgRole).toBe("admin");
+    expect(await allowedToolsIn(MEMBER_WS)).toEqual(["search"]);
+  });
+
+  it("matches the /mcp tools/list each viewer gets, the listing dispatch refuses by", async () => {
+    for (const wsId of [ADMIN_WS, MEMBER_WS]) {
+      const client = await mcpClient(wsId);
+      try {
+        const listed = (await client.listTools()).tools
+          .map((t) => t.name)
+          .filter((n) => n.startsWith(`${SERVER}__`))
+          .map((n) => n.slice(SERVER.length + 2))
+          .sort();
+        expect(await allowedToolsIn(wsId)).toEqual(listed);
+      } finally {
+        await client.close();
+      }
+    }
+  });
+
+  it("follows a role change", async () => {
+    const wsStore = runtime.getWorkspaceStore();
+    await wsStore.updateMemberRole(MEMBER_WS, DEV_IDENTITY.id, "admin");
+    try {
+      expect(await allowedToolsIn(MEMBER_WS)).toContain("configure");
+    } finally {
+      await wsStore.updateMemberRole(MEMBER_WS, DEV_IDENTITY.id, "member");
+    }
+    expect(await allowedToolsIn(MEMBER_WS)).not.toContain("configure");
+  });
+
+  it("is empty for a member when the declaration is malformed", async () => {
     writeFileSync(
       join(catalogDir, "acme.yaml"),
       CATALOG_YAML.replace(
-        "admin_tools: [configure, workspace_ready, set_webhook_url, ghost]",
-        "admin_tools: configure",
+        "adminTools: [configure, workspace_ready, set_webhook_url, ghost]",
+        "adminTools: configure",
       ),
     );
-    runtime.getConnectorCatalog().resetCache();
+    await relist();
+    try {
+      expect(await allowedToolsIn(MEMBER_WS)).toEqual([]);
+      expect(await allowedToolsIn(ADMIN_WS)).toContain("search");
+    } finally {
+      writeFileSync(join(catalogDir, "acme.yaml"), CATALOG_YAML);
+      await relist();
+    }
+  });
+});
+
+// A catalog typo must not open the connector's tools to members: the entry
+// stays in the catalog and every tool on it becomes admin-only. Nor may a
+// producer still writing the retired `admin_tools` spelling: the host does not
+// read its names, so it gates every tool rather than none.
+for (const [title, declaration] of [
+  ["a malformed adminTools declaration", "adminTools: configure"],
+  [
+    "a catalog entry that still carries admin_tools",
+    "adminTools: [configure]\n        admin_tools: [configure]",
+  ],
+] as const) {
+  describe(title, () => {
+    it("refuses a member every tool on the connector and runs an admin's", async () => {
+      writeFileSync(
+        join(catalogDir, "acme.yaml"),
+        CATALOG_YAML.replace(
+          "adminTools: [configure, workspace_ready, set_webhook_url, ghost]",
+          declaration,
+        ),
+      );
+      await relist();
+      resetCalls();
+      const member = await mcpClient(MEMBER_WS);
+      const admin = await mcpClient(ADMIN_WS);
+      try {
+        const memberNames = (await member.listTools()).tools.map((t) => t.name);
+        expect(memberNames).not.toContain(SEARCH);
+        expect(memberNames).not.toContain(CONFIGURE);
+
+        const refused = await member.callTool({ name: SEARCH, arguments: {} });
+        expect(refused.structuredContent).toMatchObject({ error: "workspace_admin_required" });
+        expect(ran(MEMBER_WS)).toEqual([]);
+
+        const allowed = await admin.callTool({ name: SEARCH, arguments: {} });
+        expect(allowed.isError).toBeFalsy();
+        expect(ran(ADMIN_WS)).toEqual(["search"]);
+
+        const warnings = await runtime.adminToolsContractWarnings(MEMBER_WS, SERVER);
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toContain("every tool");
+      } finally {
+        await member.close();
+        await admin.close();
+        writeFileSync(join(catalogDir, "acme.yaml"), CATALOG_YAML);
+        await relist();
+      }
+    });
+  });
+}
+
+// A block written entirely in the retired spelling has no `hostVersion`, so its
+// entry is dropped from Browse. Its `admin_tools` still gates the connector
+// already installed from it: dropping the entry must not drop the restriction.
+describe("a catalog entry written entirely in snake_case", () => {
+  it("leaves Browse, and still refuses a member every tool and runs an admin's", async () => {
+    const hostBlock = CATALOG_YAML.slice(CATALOG_YAML.indexOf("      ai.nimblebrain/host:"));
+    writeFileSync(
+      join(catalogDir, "acme.yaml"),
+      CATALOG_YAML.replace(
+        hostBlock,
+        `      ai.nimblebrain/host:\n        host_version: "1.5"\n        admin_tools: [configure]\n`,
+      ),
+    );
+    await relist();
     resetCalls();
     const member = await mcpClient(MEMBER_WS);
     const admin = await mcpClient(ADMIN_WS);
     try {
+      const entries = await runtime.getConnectorCatalog().listings();
+      expect(entries.map((e) => e.id)).not.toContain("ai.acme/crm");
+
       const memberNames = (await member.listTools()).tools.map((t) => t.name);
       expect(memberNames).not.toContain(SEARCH);
       expect(memberNames).not.toContain(CONFIGURE);
 
       const refused = await member.callTool({ name: SEARCH, arguments: {} });
       expect(refused.structuredContent).toMatchObject({ error: "workspace_admin_required" });
+      const router = new IdentityToolRouter({
+        caller: "chat",
+        identityId: DEV_IDENTITY.id,
+        workspaceId: MEMBER_WS,
+        runtime,
+      });
+      const chatRefused = await router.execute({ id: "s1", name: CONFIGURE, input: {} });
+      expect(chatRefused.structuredContent).toMatchObject({ error: "workspace_admin_required" });
       expect(ran(MEMBER_WS)).toEqual([]);
 
       const allowed = await admin.callTool({ name: SEARCH, arguments: {} });
       expect(allowed.isError).toBeFalsy();
       expect(ran(ADMIN_WS)).toEqual(["search"]);
-
-      const warnings = await runtime.adminToolsContractWarnings(MEMBER_WS, SERVER);
-      expect(warnings).toHaveLength(1);
-      expect(warnings[0]).toContain("every tool");
     } finally {
       await member.close();
       await admin.close();
       writeFileSync(join(catalogDir, "acme.yaml"), CATALOG_YAML);
-      runtime.getConnectorCatalog().resetCache();
+      await relist();
     }
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import type { EventSink } from "../../src/engine/types.ts";
+import type { EventSink } from "../../src/run/types.ts";
 import type { McpTransportMode } from "../../src/tools/mcp-source.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
 

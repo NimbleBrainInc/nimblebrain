@@ -9,13 +9,13 @@
 // ---------------------------------------------------------------------------
 
 import { describe, expect, test } from "bun:test";
-import { DOCS_URL } from "../src/lib/docs";
-import { appsSource } from "../src/components/palette/sources/apps";
 import { actionsSource } from "../src/components/palette/sources/actions";
+import { appsSource } from "../src/components/palette/sources/apps";
 import { workspacesSource } from "../src/components/palette/sources/workspaces";
 import type { CommandRunContext, CommandSourceContext } from "../src/components/palette/types";
 import type { WorkspaceInfo } from "../src/context/WorkspaceContext";
 import type { ScopedRole } from "../src/hooks/useScopedRole";
+import { DOCS_URL } from "../src/lib/docs";
 import type { PlacementEntry } from "../src/types";
 
 function ws(id: string, name: string, extra?: Partial<WorkspaceInfo>): WorkspaceInfo {
@@ -90,8 +90,22 @@ describe("workspacesSource", () => {
 
 describe("appsSource", () => {
   const apps: PlacementEntry[] = [
-    { serverName: "crm", slot: "sidebar.apps", resourceUri: "ui://crm", priority: 1, label: "CRM", route: "crm" },
-    { serverName: "pipeline", slot: "sidebar.apps", resourceUri: "ui://pipe", priority: 2, label: "Pipeline", route: "pipeline" },
+    {
+      serverName: "crm",
+      slot: "sidebar.apps",
+      resourceUri: "ui://crm",
+      priority: 1,
+      label: "CRM",
+      route: "crm",
+    },
+    {
+      serverName: "pipeline",
+      slot: "sidebar.apps",
+      resourceUri: "ui://pipe",
+      priority: 2,
+      label: "Pipeline",
+      route: "pipeline",
+    },
   ];
 
   test("returns empty when shell not ready (no apps)", () => {
@@ -178,8 +192,28 @@ describe("actionsSource", () => {
     expect(calls.navigate).toEqual(["/w/003eba8844413cd9/settings"]);
   });
 
+  test("Plugins, Browse plugins, Skills and New skill each open their page", () => {
+    const ctx = { ...baseCtx, activeWorkspaceSlug: "003eba8844413cd9" };
+    const routes: Record<string, string> = {
+      "action:plugins": "/w/003eba8844413cd9/plugins",
+      "action:browse-plugins": "/w/003eba8844413cd9/plugins/browse",
+      "action:skills": "/w/003eba8844413cd9/skills",
+      "action:new-skill": "/w/003eba8844413cd9/skills/new",
+    };
+    const items = actionsSource.getItems("", ctx);
+    for (const [id, path] of Object.entries(routes)) {
+      const item = items.find((i) => i.id === id);
+      expect(item).toBeDefined();
+      const { ctx: run, calls } = recordRunContext();
+      item!.run(run);
+      expect(calls.navigate).toEqual([path]);
+    }
+  });
+
   test("documentation run opens the docs site and closes the palette", () => {
-    const item = actionsSource.getItems("docs", baseCtx).find((i) => i.id === "action:documentation");
+    const item = actionsSource
+      .getItems("docs", baseCtx)
+      .find((i) => i.id === "action:documentation");
     expect(item).toBeDefined();
     const { ctx: run, calls } = recordRunContext();
     item!.run(run);

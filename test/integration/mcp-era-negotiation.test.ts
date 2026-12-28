@@ -34,19 +34,19 @@ import {
 } from "@modelcontextprotocol/server";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
-import { textContent } from "../../src/engine/content-helpers.ts";
-import type { ToolResult } from "../../src/engine/types.ts";
 import {
   HOST_RESOURCES_CAPABILITY_KEY,
   HOST_RESOURCES_CAPABILITY_V1,
 } from "../../src/host-resources/index.ts";
+import { textContent } from "../../src/run/content-helpers.ts";
+import type { ToolResult } from "../../src/run/types.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
 import { TASKS_EXTENSION_ID } from "../../src/tools/mcp-task-client.ts";
 import { SharedSourceRef } from "../../src/tools/registry.ts";
 import type { Tool, ToolSource } from "../../src/tools/types.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
 const FACETS = "ai.nimblebrain/facets";
@@ -119,6 +119,7 @@ async function connect(url: string, opts: { connector?: boolean } = {}): Promise
           workspaceId: "ws_0032146faed2deb5",
           connectorId: "era",
           hostResources: {
+            schemes: () => ["files"],
             read: async () => ({ contents: [] }),
             list: async () => ({ resources: [] }),
           },
@@ -615,7 +616,7 @@ describe("/mcp/<wsId> serves 2026-07-28 only", () => {
     workDir = await mkdtemp(join(tmpdir(), "nb-mcp-era-"));
     runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       workDir,
     });

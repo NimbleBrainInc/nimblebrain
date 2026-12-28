@@ -2,16 +2,16 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { EngineEvent } from "../../src/engine/types.ts";
+import type { RunEvent } from "../../src/run/types.ts";
 import type { TelemetryClient } from "../../src/telemetry/manager.ts";
 import { TelemetryManager } from "../../src/telemetry/manager.ts";
 import { PostHogEventSink } from "../../src/telemetry/posthog-sink.ts";
 import {
-  engineEvent,
   llmDonePayload,
+  runEvent,
   runStartPayload,
   toolDonePayload,
-} from "../helpers/engine-events.ts";
+} from "../helpers/run-events.ts";
 
 // ---------------------------------------------------------------------------
 // Mock
@@ -51,6 +51,7 @@ function createMockSetup(): {
     workDir: tmpDir,
     clientFactory: () => client,
   });
+  manager.setConsent("on");
   const sink = new PostHogEventSink(manager);
   return { client, sink, tmpDir };
 }
@@ -69,29 +70,29 @@ const LEAKY = {
 };
 
 /** An event whose payload also carries `LEAKY`'s undeclared fields. */
-function leaky(event: EngineEvent): EngineEvent {
+function leaky(event: RunEvent): RunEvent {
   const data = { ...event.data, ...LEAKY };
-  return { ...event, data } as EngineEvent;
+  return { ...event, data } as RunEvent;
 }
 
 const runStart = (runId: string) =>
-  engineEvent("run.start", runStartPayload({ runId, toolNames: ["bash", "read"] }));
+  runEvent("run.start", runStartPayload({ runId, toolNames: ["bash", "read"] }));
 const runDone = (runId: string) =>
-  engineEvent("run.done", { runId, stopReason: "complete", iterations: 1, totalMs: 10 });
+  runEvent("run.done", { runId, stopReason: "complete", iterations: 1, totalMs: 10 });
 const runError = (runId: string, error: string) =>
-  engineEvent("run.error", { runId, error, type: "TypeError" });
+  runEvent("run.error", { runId, error, type: "TypeError" });
 const connectorFields = {
   wsId: "ws_0076759dbbe19fcc",
   serverName: "tasks",
   connectorName: "@nimblebraininc/tasks",
 };
-const connectorInstalled = engineEvent("connector.installed", {
+const connectorInstalled = runEvent("connector.installed", {
   ...connectorFields,
   version: "1.2.3",
   ui: { placements: [] },
   placements: null,
 });
-const connectorUninstalled = engineEvent("connector.uninstalled", connectorFields);
+const connectorUninstalled = runEvent("connector.uninstalled", connectorFields);
 
 function lastCaptured(client: MockTelemetryClient) {
   return client.events[client.events.length - 1];
@@ -105,7 +106,6 @@ let savedEnv: Record<string, string | undefined> = {};
 
 function saveEnv() {
   savedEnv = {
-    NB_TELEMETRY_DISABLED: process.env.NB_TELEMETRY_DISABLED,
     DO_NOT_TRACK: process.env.DO_NOT_TRACK,
   };
 }
@@ -131,7 +131,6 @@ describe("Telemetry Privacy", () => {
 
   beforeEach(() => {
     saveEnv();
-    delete process.env.NB_TELEMETRY_DISABLED;
     delete process.env.DO_NOT_TRACK;
     const setup = createMockSetup();
     client = setup.client;
@@ -153,7 +152,7 @@ describe("Telemetry Privacy", () => {
   describe("property allowlist", () => {
     const allowlists: Record<
       string,
-      { telemetryEvent: string; allowed: Set<string>; events: EngineEvent[] }
+      { telemetryEvent: string; allowed: Set<string>; events: RunEvent[] }
     > = {
       "agent.chat_started": {
         telemetryEvent: "agent.chat_started",
@@ -165,6 +164,7 @@ describe("Telemetry Privacy", () => {
         allowed: new Set([
           "iterations",
           "tool_calls",
+          "connector_tool_calls",
           "stop_reason",
           "llm_latency_ms",
           "tool_latency_ms",
@@ -174,8 +174,20 @@ describe("Telemetry Privacy", () => {
           "cache_tokens",
           ...COMMON_KEYS,
         ]),
-        // run.start first, so the run's metrics exist.
-        events: [runStart("r1"), leaky(runDone("r1"))],
+        // run.start first, so the run's metrics exist. The model call is at a
+        // priced model: an anonymous payload still carries no cost.
+        events: [
+          runStart("r1"),
+          runEvent(
+            "llm.done",
+            llmDonePayload({
+              runId: "r1",
+              model: "anthropic:claude-sonnet-4-6",
+              usage: { inputTokens: 1000, outputTokens: 100 },
+            }),
+          ),
+          leaky(runDone("r1")),
+        ],
       },
       "agent.error": {
         telemetryEvent: "agent.error",
@@ -220,7 +232,7 @@ describe("Telemetry Privacy", () => {
       sink.emit(leaky(runStart("r1")));
       sink.emit(
         leaky(
-          engineEvent(
+          runEvent(
             "llm.done",
             llmDonePayload({
               runId: "r1",
@@ -232,7 +244,7 @@ describe("Telemetry Privacy", () => {
       );
       sink.emit(
         leaky(
-          engineEvent(
+          runEvent(
             "tool.done",
             toolDonePayload({
               runId: "r1",
@@ -295,7 +307,7 @@ describe("Telemetry Privacy", () => {
 
     it("connector.installed does not contain connector path", () => {
       sink.emit(
-        engineEvent("connector.installed", {
+        runEvent("connector.installed", {
           ...connectorFields,
           connectorName: "/Users/john/secret-project/connector",
           version: "1.2.3",
@@ -360,11 +372,11 @@ describe("Telemetry Privacy", () => {
   // -----------------------------------------------------------------------
 
   describe("full opt-out", () => {
-    it("NB_TELEMETRY_DISABLED=1 prevents all captures and telemetry-id creation", () => {
+    it("DO_NOT_TRACK=1 prevents all captures and telemetry-id creation", () => {
       const optOutDir = mkdtempSync(join(tmpdir(), "nb-telemetry-optout-"));
 
       try {
-        process.env.NB_TELEMETRY_DISABLED = "1";
+        process.env.DO_NOT_TRACK = "1";
 
         const optOutClient = new MockTelemetryClient();
         const optOutManager = TelemetryManager.create({
@@ -374,7 +386,7 @@ describe("Telemetry Privacy", () => {
         const optOutSink = new PostHogEventSink(optOutManager);
 
         // Emit every event type
-        const allEvents: EngineEvent[] = [
+        const allEvents: RunEvent[] = [
           runStart("r1"),
           runDone("r1"),
           runError("r2", "fail"),

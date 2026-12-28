@@ -3,6 +3,7 @@
  *
  * Usage:
  *   ANTHROPIC_API_KEY=sk-ant-... bun test test/eval/
+ *   NB_EVAL_MODEL=anthropic:claude-sonnet-5-5 ANTHROPIC_API_KEY=sk-ant-... bun test test/eval/
  *
  * Evals are NOT included in `bun run test` or `bun run verify`.
  * They require a real API key and cost real money.
@@ -11,16 +12,21 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createAcpRuntime } from "../../src/execution/acp/acp-runtime.ts";
+import { createNimbleBrainAgentDriver } from "../../src/execution/acp/drivers/nimblebrain-agent.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
+import { providerEndpoints } from "../../src/model/registry.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import type { ChatResult } from "../../src/runtime/types.ts";
+import { agentConnection } from "../helpers/acp/nimblebrain-agent-driver.ts";
 import { devProvider, devWorkspace } from "../helpers/dev-provider.ts";
 
 // ---------------------------------------------------------------------------
 // Config
 // ---------------------------------------------------------------------------
 
-const DEFAULT_MODEL = "claude-sonnet-4-5-20250929";
+/** The model every eval runs on; `NB_EVAL_MODEL` picks another. */
+const DEFAULT_MODEL = process.env.NB_EVAL_MODEL || "anthropic:claude-sonnet-5-5";
 const DEFAULT_MAX_ITERATIONS = 5;
 
 // ---------------------------------------------------------------------------
@@ -47,9 +53,23 @@ export async function getEvalRuntime(): Promise<Runtime> {
   _workDir = join(tmpdir(), `nimblebrain-eval-${Date.now()}`);
   mkdirSync(_workDir, { recursive: true });
 
+  // The pinned nimblebrain-agent, one per run over stdio, routed the
+  // installation's Anthropic key as a worker is (`providers/set`).
+  const providers = { anthropic: { apiKey } };
   _runtime = await Runtime.start({
     identityProvider: devProvider,
-    providers: { anthropic: { apiKey } },
+    providers,
+    execution: { default: "nimblebrain-agent" },
+    agentRuntimes: [
+      createAcpRuntime(
+        "nimblebrain-agent",
+        createNimbleBrainAgentDriver(),
+        agentConnection({ routed: true }),
+        {
+          providerEndpoints: providerEndpoints({ providers }, {}),
+        },
+      ),
+    ],
     models: { default: DEFAULT_MODEL, fast: DEFAULT_MODEL },
     workDir: _workDir,
     maxIterations: DEFAULT_MAX_ITERATIONS,

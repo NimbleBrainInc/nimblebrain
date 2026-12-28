@@ -1,18 +1,16 @@
-import { AlertCircle, Check, ChevronDown, Copy, RotateCcw, Zap } from "lucide-react";
+import { AlertCircle, CalendarClock, Check, ChevronDown, Copy, RotateCcw, Zap } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Streamdown } from "streamdown";
-import type {
-  ChatMessage,
-  PreparingTool,
-  SkillsLoadedContext,
-  StreamingState,
-} from "../hooks/chat-store";
+import { useChatAnswer } from "../context/ChatAnswerContext";
+import type { ChatMessage, SkillsLoadedContext, StreamingState } from "../hooks/chat-store";
 import { ledgerChanges } from "../lib/ledger-changes";
+import { scheduleThisMessage } from "../lib/schedule-this";
 import { linkSafety, rehypePlugins } from "../lib/streamdown-config";
 import type { DisplayDetail } from "../lib/tool-display";
 import { BlockTimeline } from "./BlockTimeline";
 import { FileAttachment } from "./FileAttachment";
 import { LedgerLine } from "./LedgerLine";
+import { PluginRequestAnswerLine } from "./PluginRequestCard";
 
 function formatTokens(count: number): string {
   if (count >= 1000) return `${(count / 1000).toFixed(1)}k`;
@@ -90,6 +88,10 @@ function stopReasonMessage(stopReason: string): string {
       // event cap, or shutdown. Whatever the turn produced before the stop is
       // shown above; the wording holds for every one of those causes.
       return "This response was stopped before it finished.";
+    case "spend_limit":
+      // A spend account (a task's or batch's budget) or the model gateway's
+      // per-run budget refused the next model call.
+      return "This response stopped because its model budget is spent. Send another message to continue with a fresh budget.";
     case "content_filter":
       return "The response was blocked by content filtering. Try rephrasing your request.";
     case "error":
@@ -136,12 +138,32 @@ function CopyButton({ content }: { content: string }) {
   );
 }
 
+/**
+ * Turn the person's own request into a scheduled task: sends it back to the
+ * agent as the next message, quoted. Hidden where nothing can send, and off
+ * while a turn runs.
+ */
+function ScheduleThisButton({ request }: { request: string }) {
+  const answer = useChatAnswer();
+  if (!answer || !request.trim()) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => void answer.send(scheduleThisMessage(request))}
+      disabled={!answer.canAnswer}
+      className="p-1 text-muted-foreground hover:text-foreground rounded transition-all disabled:opacity-40"
+      aria-label="Schedule this"
+      title="Schedule this: run it again on a schedule"
+    >
+      <CalendarClock className="w-3.5 h-3.5" />
+    </button>
+  );
+}
+
 interface MessageListProps {
   messages: ChatMessage[];
   isStreaming: boolean;
   streamingState: StreamingState;
-  /** Set while the model is emitting a tool-call block (pre-execution). */
-  preparingTool?: PreparingTool | null;
   displayDetail: DisplayDetail;
   compact?: boolean;
   /** Called when the user clicks "Try again" on an errored message. */
@@ -312,6 +334,24 @@ function StopReasonNotice({ stopReason }: { stopReason: string }) {
 }
 
 /**
+ * Whether resending the turn could succeed. A missing or rejected model key, a
+ * coding agent's CLI signed out of its subscription, or a budget the
+ * installation cannot hold, fails the same way until someone fixes
+ * it, so it offers no retry and its message, which says what to fix, becomes
+ * the headline.
+ */
+function retryCanSucceed(msg: ChatMessage): boolean {
+  return (
+    msg.errorCode !== "model_auth_failed" &&
+    msg.errorCode !== "model_request_too_large" &&
+    msg.errorCode !== "agent_signed_out" &&
+    msg.errorCode !== "agent_model_unavailable" &&
+    msg.errorCode !== "budget_needs_gateway" &&
+    msg.errorCode !== "budget_needs_grants"
+  );
+}
+
+/**
  * Inline error notice with an optional retry button and a collapsible detail.
  *
  * Without `onRetry` the generic headline would tell the user to try again next
@@ -362,7 +402,6 @@ function AssistantMessage({
   isLast,
   isStreaming,
   streamingState,
-  preparingTool,
   displayDetail,
   onRetry,
 }: {
@@ -374,7 +413,6 @@ function AssistantMessage({
   isLast: boolean;
   isStreaming: boolean;
   streamingState: StreamingState;
-  preparingTool?: PreparingTool | null;
   displayDetail: DisplayDetail;
   onRetry?: () => void;
 }) {
@@ -392,8 +430,8 @@ function AssistantMessage({
           blocks={msg.blocks}
           isCurrentMessage={isCurrent}
           streamingState={streamingState}
-          preparingTool={preparingTool ?? null}
           displayDetail={displayDetail}
+          isLatestMessage={isLast}
         />
       ) : (
         // Legacy / pre-block-model conversations: render the serialized message
@@ -422,7 +460,9 @@ function AssistantMessage({
       {/* Stop reason notice */}
       {msg.stopReason && <StopReasonNotice stopReason={msg.stopReason} />}
       {/* Inline error notice */}
-      {msg.error && <ErrorNotice error={msg.error} onRetry={onRetry} />}
+      {msg.error && (
+        <ErrorNotice error={msg.error} onRetry={retryCanSucceed(msg) ? onRetry : undefined} />
+      )}
       {/* Inline app views are rendered within their tool block above */}
     </div>
   );
@@ -450,6 +490,7 @@ function MessageFooter({
       className={`absolute top-full ${msg.role === "user" ? "right-0" : "left-0"} mt-1 flex items-center gap-2 whitespace-nowrap opacity-0 group-hover:opacity-100 metadata-hover transition-opacity duration-200`}
     >
       <CopyButton content={displayContent} />
+      {msg.role === "user" && <ScheduleThisButton request={displayContent} />}
       {showTimestamp && msg.timestamp && (
         <span className="text-3xs text-muted-foreground">{formatRelativeTime(msg.timestamp)}</span>
       )}
@@ -466,7 +507,6 @@ function MessageItem({
   isLast,
   isStreaming,
   streamingState,
-  preparingTool,
   displayDetail,
   onRetry,
 }: {
@@ -477,7 +517,6 @@ function MessageItem({
   isLast: boolean;
   isStreaming: boolean;
   streamingState: StreamingState;
-  preparingTool?: PreparingTool | null;
   displayDetail: DisplayDetail;
   onRetry?: () => void;
 }) {
@@ -486,6 +525,15 @@ function MessageItem({
   const displayContent = contextMatch ? msg.content.slice(contextMatch[0].length) : msg.content;
   const showTimestamp =
     displayDetail === "verbose" || (displayDetail === "balanced" && !!msg.timestamp);
+
+  // The answer to a plugin request card reads as that answer, under the card.
+  if (msg.role === "user" && msg.pluginRequestAnswer) {
+    return (
+      <div className="flex w-full self-start">
+        <PluginRequestAnswerLine answer={msg.pluginRequestAnswer} />
+      </div>
+    );
+  }
 
   return (
     <div
@@ -511,7 +559,6 @@ function MessageItem({
           isLast={isLast}
           isStreaming={isStreaming}
           streamingState={streamingState}
-          preparingTool={preparingTool}
           displayDetail={displayDetail}
           onRetry={onRetry}
         />
@@ -525,7 +572,6 @@ export function MessageList({
   messages,
   isStreaming,
   streamingState,
-  preparingTool,
   displayDetail,
   compact = false,
   onRetry,
@@ -588,7 +634,6 @@ export function MessageList({
               isLast={idx === messages.length - 1}
               isStreaming={isStreaming}
               streamingState={streamingState}
-              preparingTool={preparingTool}
               displayDetail={displayDetail}
               onRetry={onRetry}
             />

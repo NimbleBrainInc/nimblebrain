@@ -1,0 +1,155 @@
+---
+title: Layout Views
+description: Return a chart, a table or a form-like layout from a tool as data. The host draws it with its own renderer, and the model reads only the result's text.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+A layout view is a view your server describes and the host draws. Your tool names a layout, a JSON list of components bound to paths in a data model, and its result's `structuredContent` is the data. No code of yours runs in the browser.
+
+It is the [A2UI MCP extension](https://github.com/google/A2UI) (`org.a2ui/ui`), version 1.0. The other kind of view, an [MCP App](/concepts/mcp-apps/), is a document your server ships. Use a layout when the view is a chart, a table, or text and controls laid out; use an MCP App when it needs behavior of its own. The built-in datasets plugin's [`datasets__chart`](/using/spreadsheets/#charts) is a layout view.
+
+## What your server returns
+
+Three things: a tool that names a layout, the layout as a resource, and a result with the data.
+
+**The tool** names the layout under `_meta["org.a2ui/ui"]`:
+
+```json
+{
+  "name": "show_sales",
+  "description": "Show revenue by month as a chart and a table.",
+  "inputSchema": { "type": "object", "properties": {} },
+  "_meta": { "org.a2ui/ui": { "resourceUri": "a2ui://sales/by-month" } }
+}
+```
+
+**The layout** is what `resources/read` answers for that URI: a JSON array of A2UI messages, with the media type `application/a2ui+json`. This one creates a surface and puts a title, a chart and a table in a column:
+
+```json
+[
+  {
+    "version": "1.0",
+    "createSurface": {
+      "surfaceId": "main",
+      "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
+    }
+  },
+  {
+    "version": "1.0",
+    "updateComponents": {
+      "surfaceId": "main",
+      "components": [
+        { "id": "root", "component": "Column", "children": ["title", "chart", "table"] },
+        {
+          "id": "title",
+          "component": "Text",
+          "text": { "@call": "formatString", "args": { "value": "#### ${/title}" } }
+        },
+        {
+          "id": "chart",
+          "component": "VegaChart",
+          "@catalogId": "https://a2ui.org/specification/v1_0/catalogs/vegachart/catalog.json",
+          "spec": { "@path": "/chart" },
+          "height": 240
+        },
+        {
+          "id": "table",
+          "component": "Table",
+          "@catalogId": "https://schemas.nimblebrain.ai/a2ui/catalogs/table/v1/catalog.json",
+          "rows": { "@path": "/rows" }
+        }
+      ]
+    }
+  }
+]
+```
+
+**The result** carries text for the model and the data for the view:
+
+```json
+{
+  "content": [{ "type": "text", "text": "4 months of revenue, shown as a chart and a table." }],
+  "structuredContent": {
+    "title": "Revenue by month",
+    "rows": [
+      { "month": "Jan", "revenue": 12990 },
+      { "month": "Feb", "revenue": 15400.25 }
+    ],
+    "chart": {
+      "data": { "values": [
+        { "month": "Jan", "revenue": 12990 },
+        { "month": "Feb", "revenue": 15400.25 }
+      ] },
+      "mark": "bar",
+      "encoding": {
+        "x": { "field": "month", "type": "nominal" },
+        "y": { "field": "revenue", "type": "quantitative" }
+      }
+    }
+  }
+}
+```
+
+The host binds `structuredContent` as the root of the surface's data model, so `/title`, `/rows` and `/chart` resolve.
+
+`Text` draws Markdown and has two variants, `body` and `caption`, so a heading is a line that starts with `#`. `formatString` puts a value from the data model into one.
+
+<Aside type="caution">
+The model reads `content` and nothing else. For a call with a view, `structuredContent` is not carried to the model, so say in the text what the model needs to answer the person: what was shown, and the figures that matter.
+</Aside>
+
+## Which layout a call draws
+
+- A result may name its own layout under `_meta["org.a2ui/ui"].resourceUri`. It replaces the tool's for that call, and `[]` draws none.
+- `resourceUri` is one URI or a list. The layouts apply in order.
+- A tool with both a layout and an MCP App (`_meta.ui.resourceUri`) draws the layout.
+- A failed call (`isError`) draws no layout.
+- A layout is read from the server whose tool named it, by `resources/read`, and only for an `a2ui://` URI.
+
+The host applies a call's view in the extension's order: each layout's messages, then the messages in the result's `_meta["org.a2ui/ui"].messages`, then any embedded resource of type `application/a2ui+json` in `content`, then `structuredContent` as the root data of the surface. The surface is the one `structuredContentSurfaceId` names, on the result or the tool, or the only one there is. A surface that a message already gave data keeps it.
+
+## What the host draws
+
+The host claims these catalogs in `capabilities.extensions["org.a2ui/ui"]` ([protocol support](/mcp/protocol-support/#client-capabilities-the-host-advertises)). A surface names one as its `catalogId` and uses a component from another with `@catalogId` on that component.
+
+| Catalog | Components |
+|---|---|
+| `https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json` | The A2UI basic catalog: `Text`, `Row`, `Column`, `List`, `Card`, `Tabs`, `Button`, inputs and the rest. |
+| `https://a2ui.org/specification/v1_0/catalogs/vegachart/catalog.json` | `VegaChart`: a Vega-Lite or Vega `spec`, and an optional `height` in pixels. |
+| `https://schemas.nimblebrain.ai/a2ui/catalogs/table/v1/catalog.json` | `Table`: `rows`, an array of records, and optional `columns`, each with a `key`, a `label` and an `align`. |
+
+A message that fails its catalog's validation is skipped and the rest apply. A view left with nothing to draw says so in place of the view.
+
+### Charts
+
+- **A chart draws from the values in its spec.** A `data.url`, a lookup's source, an image mark and a link are refused, and the chart says some of its data could not be loaded. Bind the rows into the spec's `data.values`.
+- **Give rows as JSON.** Inline CSV or TSV text in a spec is not read.
+- **A category axis keeps the order of your rows** unless the field has its own `sort`.
+- Expressions run in Vega's interpreter. A spec that needs anything else does not draw.
+
+### Tables
+
+`Table` shows values as text. Without `columns`, the columns are the keys of the first row. A column of numbers is right-aligned unless `align` says otherwise. It shows the first 500 rows and says how many there are.
+
+## What a view cannot do
+
+- **It loads nothing from the network.** The view is drawn in a sandboxed frame with no connection and no remote image, script, style or font. An `Image`, `Video` or `AudioPlayer` shows an embedded `data:` URL and says that anything else could not be loaded. Markdown in `Text` keeps its formatting and drops images and links.
+- **It sends nothing back.** A control changes the view's own state: a tab, a checkbox, a field. An action that would send an event to your server is not sent, and the person is told so where they acted. The basic catalog's `openUrl` asks the host to open an `http`, `https`, `mailto` or `tel` link.
+- **It belongs to its call.** Each call's view is its own. A later call draws another view and never updates an earlier one.
+
+## When a conversation is reopened
+
+The host stores the result's `structuredContent` with the call, up to 50,000 characters, and reads the layout from your server again. So a reopened conversation draws the view again when the call had one layout and its data was the `structuredContent`.
+
+A call shows its text instead when its view's data came another way (messages in `_meta`, an embedded resource, several layouts, a named surface), when the data is over the bound, or when the layout no longer reads. Keep a layout readable for as long as conversations that used it are.
+
+## Tools a view would call
+
+The extension reserves four tool names for a view's own traffic: `a2ui_action`, `a2ui_error`, `a2ui_call_function` and `a2ui_function_response`. The host never offers a tool with one of these names to an agent, whatever visibility it declares. A tool's visibility is read from `_meta["org.a2ui/ui"].visibility`, then `_meta.ui.visibility`.
+
+## Related
+
+- [Tool Results & Content Routing](/apps/tool-results/): what the model reads from a result.
+- [Protocol support](/mcp/protocol-support/): the claim and what the host reads from a server.
+- [MCP Apps](/concepts/mcp-apps/): the view your server ships as a document.

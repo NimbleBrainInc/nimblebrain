@@ -1,0 +1,13 @@
+{
+  "description": "Recommended meter names for a usage report (usage.schema.json), each with the unit it is reported in. A convention, not a closed list: a server may report any meter the schema's pattern accepts, and a host records and shows it under its own name. Sharing these names is what lets usage add up across servers. Add a name here when a second server needs it.",
+  "meters": [
+    { "meter": "search.request", "unit": "request", "description": "One search or discovery request sent to a provider." },
+    { "meter": "search.result", "unit": "result", "description": "One result a search returned." },
+    { "meter": "page.render", "unit": "page", "description": "One web page fetched and rendered to text." },
+    { "meter": "email.validation", "unit": "check", "description": "One check of whether an email address can receive mail." },
+    { "meter": "email.lookup", "unit": "request", "description": "One lookup of a person's email address." },
+    { "meter": "company.lookup", "unit": "request", "description": "One lookup of companies, such as ones similar to a given company or the people at a domain." },
+    { "meter": "model.input", "unit": "token", "description": "Input tokens a model the server runs read." },
+    { "meter": "model.output", "unit": "token", "description": "Output tokens a model the server runs wrote." }
+  ]
+}

@@ -1,8 +1,17 @@
-import type { ConnectorHealthPayload } from "../engine/schemas/events.ts";
-import type { EventSink } from "../engine/types.ts";
+import type { ConnectorHealthPayload } from "../run/events.ts";
+import type { EventSink } from "../run/types.ts";
+import type { JobHandle, Scheduler } from "../scheduling/types.ts";
 import type { McpSource } from "./mcp-source.ts";
 
-export type ProcessLiveness = "healthy" | "restarting" | "cooldown" | "dead";
+/**
+ * What the monitor is doing with one source. `awaiting_reconnect` is a source
+ * whose connection needs the user's Reconnect (`awaitingReconnect`): the
+ * monitor leaves it alone, since no restart can replace a rejected credential,
+ * and it is not counted as down. It is not `dead`, which is terminal: the same
+ * source object can return to `running` (a broker's Reconnect keeps it), and
+ * the monitor then handles it as usual.
+ */
+export type ProcessLiveness = "healthy" | "restarting" | "cooldown" | "awaiting_reconnect" | "dead";
 
 export interface ConnectorHealth {
   name: string;
@@ -41,11 +50,24 @@ const DEFAULT_CHECK_INTERVAL_MS = 30_000;
  * the upstream recovering.
  */
 const DEFAULT_COOLDOWN_MS = 300_000;
+/**
+ * How long one check may take before its run counts as an overrun: past a
+ * full restart burst on one source (the longest backoff wait, then the
+ * restart itself), since sources are checked together.
+ */
+const CHECK_DEADLINE_MS = 120_000;
 
 export interface HealthMonitorOptions {
   checkIntervalMs?: number;
   baseDelayMs?: number;
   cooldownMs?: number;
+  /**
+   * Whether a source's connection is waiting on the user's Reconnect. The
+   * lifecycle owns that answer (credential state, which outlives a restart);
+   * this monitor owns transport liveness only, so it asks rather than infers.
+   * Read on every check and status read. Absent, no source is waiting.
+   */
+  awaitingReconnect?: (source: McpSource) => boolean;
 }
 
 /**
@@ -53,15 +75,19 @@ export interface HealthMonitorOptions {
  * exponential-backoff restart bursts, then a slow re-probe cooldown so a
  * transient upstream outage self-heals instead of bricking the connector. Only
  * a deliberate teardown (`isStopped()`) is terminal.
+ *
+ * The check runs as the scheduler job `connectors.health` ({@link schedule}),
+ * every `checkIntervalMs` with no jitter, first one interval after it is
+ * scheduled. Not exclusive: each process heals its own sources.
  */
 export class HealthMonitor {
   /** One record per live source object, keyed by identity: the same bundle in
    *  two workspaces is two sources with one name, each healed on its own. */
   private records = new Map<McpSource, ConnectorRecord>();
-  private timer: ReturnType<typeof setInterval> | null = null;
   private checkIntervalMs: number;
   private baseDelayMs: number;
   private cooldownMs: number;
+  private awaitingReconnect: (source: McpSource) => boolean;
 
   /**
    * `sources` is read on every check and status read, not once: the set of
@@ -77,6 +103,7 @@ export class HealthMonitor {
     this.checkIntervalMs = opts.checkIntervalMs ?? DEFAULT_CHECK_INTERVAL_MS;
     this.baseDelayMs = opts.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
     this.cooldownMs = opts.cooldownMs ?? DEFAULT_COOLDOWN_MS;
+    this.awaitingReconnect = opts.awaitingReconnect ?? (() => false);
     this.syncRecords();
   }
 
@@ -99,8 +126,12 @@ export class HealthMonitor {
           // them out of `nb_connector_unhealthy`, until the first sweep a full interval
           // later. (A source awaiting interactive auth is NOT such a case: it parks
           // with transport and client set, so `isAlive()` is true and it seeds
-          // healthy either way.)
-          state: source.isAlive() ? "healthy" : "restarting",
+          // healthy either way.) A source waiting on Reconnect is not down.
+          state: this.awaitingReconnect(source)
+            ? "awaiting_reconnect"
+            : source.isAlive()
+              ? "healthy"
+              : "restarting",
           restartCount: 0,
           cooldownUntil: null,
         },
@@ -109,18 +140,15 @@ export class HealthMonitor {
     this.records = next;
   }
 
-  /** Start the periodic health check loop. */
-  start(): void {
-    if (this.timer) return;
-    this.timer = setInterval(() => this.check(), this.checkIntervalMs);
-  }
-
-  /** Stop the periodic health check loop. */
-  stop(): void {
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
+  /** Register the periodic check on `scheduler`; cancel the returned handle to stop it. */
+  schedule(scheduler: Scheduler): JobHandle {
+    return scheduler.register({
+      name: "connectors.health",
+      every: this.checkIntervalMs,
+      jitter: 0,
+      deadlineMs: CHECK_DEADLINE_MS,
+      run: () => this.check(),
+    });
   }
 
   /** Run a single health check across all connectors. */
@@ -129,12 +157,17 @@ export class HealthMonitor {
     await Promise.all([...this.records.values()].map((record) => this.checkOne(record)));
   }
 
-  /** Get per-connector health info. */
+  /**
+   * Get per-connector health info. A source waiting on Reconnect reads so from
+   * the moment its connection does, not from the next check, so the
+   * `nb_connector_unhealthy` gauge never counts it.
+   */
   getStatus(): ConnectorHealth[] {
     this.syncRecords();
     return [...this.records.values()].map((r) => ({
       name: r.source.name,
-      state: r.state,
+      state:
+        r.state !== "dead" && this.awaitingReconnect(r.source) ? "awaiting_reconnect" : r.state,
       uptime: r.source.uptime(),
       restartCount: r.restartCount,
     }));
@@ -146,6 +179,17 @@ export class HealthMonitor {
     // to the `cooldown` slow re-probe — so this early-out never strands a
     // recoverable source.
     if (record.state === "dead") return;
+
+    // The connection needs the user's Reconnect: its credential was rejected,
+    // so a restart would fail the same way, and each attempt is another refused
+    // refresh against the vendor. Leave the source and its backoff as they are.
+    // Not sticky: the answer is re-read every check, and once the connection is
+    // `running` again (a broker's Reconnect keeps this source) the checks below
+    // resume.
+    if (this.awaitingReconnect(record.source)) {
+      record.state = "awaiting_reconnect";
+      return;
+    }
 
     // Alive sources need no restart. Clear any cooldown, mark healthy, and (after
     // sustained uptime) reset the backoff counter for the next crash episode —
@@ -237,16 +281,23 @@ export class HealthMonitor {
 
     await sleep(delay);
 
-    // Remote sources reconnect via transport stop+start cycle; stdio sources
-    // restart the subprocess.
+    // A disconnect can land during the backoff. Its source is terminal even
+    // though this check admitted it before sleeping.
+    if (record.source.isStopped()) {
+      record.state = "dead";
+      return;
+    }
+
+    // Remote sources reconnect via a transport stop+start cycle; in-process
+    // sources restart their linked server pair.
     const ok = remote ? await this.reconnectRemote(record.source) : await record.source.restart();
 
     if (ok) {
       record.state = "healthy";
       this.emitConnectorEvent(record, "connector.recovered", remote);
     } else {
-      // Restart failed — check again on next cycle (might hit max)
-      record.state = "restarting";
+      // A stop during the cycle is terminal; only a failed reconnect retries.
+      record.state = record.source.isStopped() ? "dead" : "restarting";
     }
   }
 

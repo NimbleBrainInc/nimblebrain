@@ -7,6 +7,10 @@ import { Steps, Aside } from '@astrojs/starlight/components';
 
 Get NimbleBrain running locally with Docker Compose. You need Docker and an [Anthropic API key](https://console.anthropic.com/).
 
+<Aside type="tip">
+One command does all of this: `npx nimblebrain` checks your machine, starts NimbleBrain, asks what runs its agents (your Claude subscription, your ChatGPT plan, an API key, or a local model), and connects your coding agent. See [The nimblebrain CLI](/cli/nimblebrain/). The steps below are the same setup by hand.
+</Aside>
+
 <Steps>
 
 1. **Create a config file**
@@ -15,7 +19,7 @@ Get NimbleBrain running locally with Docker Compose. You need Docker and an [Ant
 
    ```json title="nimblebrain.json"
    {
-     "$schema": "https://schemas.nimblebrain.ai/v1/nimblebrain-config.schema.json",
+     "$schema": "https://schemas.nimblebrain.ai/config/v1/config.schema.json",
      "version": "1"
    }
    ```
@@ -41,7 +45,7 @@ Get NimbleBrain running locally with Docker Compose. You need Docker and an [Ant
    ```yaml title="docker-compose.yml"
    services:
      platform:
-       image: ghcr.io/nimblebraininc/nimblebrain:latest
+       image: ghcr.io/nimblebraininc/nimblebrain:${NIMBLEBRAIN_TAG:-latest}
        restart: unless-stopped
        volumes:
          - workspace:/data
@@ -49,14 +53,35 @@ Get NimbleBrain running locally with Docker Compose. You need Docker and an [Ant
          - ./instance.json:/data/instance.json:ro
        environment:
          - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+         # Where the browser reaches this install. OAuth callbacks are built on it.
+         - NB_PUBLIC_ORIGIN=${NB_PUBLIC_ORIGIN:-http://127.0.0.1:27246}
+         # Every turn runs on the agent service below; `npx nimblebrain use` or
+         # .env can name another worker.
+         - NB_AGENT_RUNTIME=${NB_AGENT_RUNTIME:-nimblebrain-agent}
+         - NB_AGENT_RUNTIME_URL=${NB_AGENT_RUNTIME_URL:-http://agent:8080/acp}
+       depends_on:
+         agent:
+           condition: service_started
+       networks:
+         - internal
+
+     agent:
+       image: ghcr.io/nimblebraininc/nimblebrain-agent:v0.9.1
+       restart: unless-stopped
+       environment:
+         - NB_AGENT_AUTH_JWKS_URL=http://platform:27247/.well-known/run-keys.json
+       healthcheck:
+         interval: 5s
+         timeout: 5s
+         start_period: 30s
        networks:
          - internal
 
      web:
-       image: ghcr.io/nimblebraininc/nimblebrain-web:latest
+       image: ghcr.io/nimblebraininc/nimblebrain-web:${NIMBLEBRAIN_TAG:-latest}
        restart: unless-stopped
        ports:
-         - "27246:8080"
+         - "127.0.0.1:27246:8080"
        environment:
          - PLATFORM_URL=http://platform:27247
        depends_on:
@@ -72,7 +97,11 @@ Get NimbleBrain running locally with Docker Compose. You need Docker and an [Ant
      internal:
    ```
 
-   The `platform` image runs the agent API on port 27247 (internal). The `web` image serves the UI and is published on port 27246.
+   The `platform` image runs the agent API on port 27247 (internal). Every turn runs on the `agent` service, a nimblebrain-agent worker on the internal network: your API key stays in the platform's environment, and the platform hands the worker the providers to call over a connection it signs. The `web` image serves the UI and is published on port 27246 of this machine only (`127.0.0.1`).
+
+   <Aside type="note">
+   The images are published for `linux/amd64` and `linux/arm64`, so this file runs natively on Apple Silicon and other arm64 hosts.
+   </Aside>
 
 3. **Set your API key and start**
 
@@ -84,15 +113,16 @@ Get NimbleBrain running locally with Docker Compose. You need Docker and an [Ant
    You should see output like:
 
    ```
+   ✔ Container quickstart-agent-1     Healthy
    ✔ Container quickstart-platform-1  Healthy
    ✔ Container quickstart-web-1       Started
    ```
 
-   The platform container reports healthy once `http://localhost:27247/v1/health` responds (checked internally). The web container then starts.
+   The agent container starts first and reports healthy once it serves. The platform container then reports healthy once `http://localhost:27247/v1/health` responds (checked internally), and the web container starts.
 
 4. **Open the web UI**
 
-   Go to [http://localhost:27246](http://localhost:27246).
+   Go to [http://127.0.0.1:27246](http://127.0.0.1:27246), the address connector sign-ins return to and the sign-in cookie is set on.
 
    There is no login screen: the `dev` adapter in `instance.json` makes you a single built-in user. This is the right setup for trying things out locally.
 

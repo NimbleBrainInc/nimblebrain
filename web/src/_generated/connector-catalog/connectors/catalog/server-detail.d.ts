@@ -12,7 +12,7 @@
  * future HTTP-backed source reads the same shape natively. Consumers always
  * see one type. The `_meta` extension
  * `ai.nimblebrain/connector` carries our platform-specific fields
- * (auth, operatorSetup, etc.) without polluting upstream-defined slots.
+ * (auth, oauthClientSetup, etc.) without polluting upstream-defined slots.
  *
  * Validated at every system boundary so an invalid entry is dropped
  * at the source it came from, never reaching the UI / agent. Each
@@ -22,7 +22,6 @@
  */
 import type { CredentialRef } from "../../tools/credential-ref.ts";
 import type { ConnectorAuthKind } from "../auth-kind.ts";
-import type { HostManifestMeta } from "../runtime/types.ts";
 /** Optional sized icon. Upstream Icon definition. */
 export interface Icon {
     src: string;
@@ -179,7 +178,7 @@ export interface SecretHeaderRef extends CredentialRef {
 /**
  * NimbleBrain-specific extension carried inside `ServerDetail._meta`
  * under the key `ai.nimblebrain/connector`. Holds the platform-specific
- * fields that don't fit upstream slots: OAuth flow type, operator-setup
+ * fields that don't fit upstream slots: OAuth flow type, OAuth client setup
  * pointers, recommended scope, search tags, and UI hints.
  *
  * Authored on entries we curate (loaded by the catalog read from the
@@ -194,12 +193,13 @@ export interface NimbleBrainConnectorMeta {
      *
      * Runtime-native ({@link RUNTIME_NATIVE_AUTH_KINDS}):
      * - `dcr`: dynamic client registration (RFC 7591). Provider issues
-     *   a client at first use; no operator setup.
-     * - `static`: pre-registered OAuth client. Operator provides
-     *   `clientId` + `clientSecret` from the vendor's developer portal.
+     *   a client at first use; no OAuth client setup.
+     * - `static`: pre-registered OAuth client. A workspace admin provides
+     *   `clientId` + `clientSecret` from the vendor's developer portal, or the
+     *   instance declares them once (`connectors.oauthClients`).
      * - `provider`: a platform-managed connector whose credential is produced
-     *   server-side by a named credential provider (no user/operator OAuth, no
-     *   per-user secret). Required: the `providerAuth` block below.
+     *   server-side by a named credential provider (no user OAuth, no OAuth client,
+     *   no per-user secret). Required: the `providerAuth` block below.
      *
      * Anything else names a **brokered** provider (`composio`, `smithery`) — a
      * third party that holds the upstream credential and hosts the MCP session.
@@ -215,8 +215,11 @@ export interface NimbleBrainConnectorMeta {
      * we ship, not an enumeration the runtime enforces.
      */
     auth?: ConnectorAuthKind;
-    /** Required for `auth: "static"`: where the operator creates the OAuth app. */
-    operatorSetup?: {
+    /**
+     * Required for `auth: "static"`: where a workspace admin creates the OAuth
+     * client and which credential key holds its secret.
+     */
+    oauthClientSetup?: {
         portalUrl: string;
         hint: string;
         clientSecretKey: string;
@@ -271,20 +274,30 @@ export interface NimbleBrainConnectorMeta {
     requiredScopes?: string[];
     /** Optional extra authorize-URL params (e.g. Google's access_type=offline). */
     additionalAuthorizationParams?: Record<string, string>;
-    /** Search/filter tags surfaced on the Browse card. */
+    /**
+     * Text this server puts in an `isError` tool result when it rejects the
+     * access token, for a server that answers a rejected token in-band (HTTP 200)
+     * instead of with the 401 the MCP authorization spec requires. Matched as
+     * case-insensitive substrings of the result's text. A match is handled as a
+     * 401 would be: refresh once and retry, else `reauth_required`. Declared per
+     * entry because only the vendor's own wording is safe to read as "this
+     * credential was refused"; a pattern applied to every connector would read a
+     * tool reporting on some other credential the same way.
+     */
+    inBandAuthErrors?: string[];
+    /**
+     * The job the connector does, as the text to show ("Sales & support"). Optional
+     * display metadata: Browse groups and filters by it when an entry has one, and
+     * shows nothing for it when an entry has none. The runtime holds no list of
+     * categories, so any catalog's value is shown as written.
+     */
+    category?: string;
+    /** Search keywords: words a person might type that the title and description lack. */
     tags?: string[];
     /** Marks the connector as exposing a UI surface — sets the "Interactive" badge. */
     interactive?: boolean;
     /** Optional connector-specific docs URL surfaced on the Configure page. */
     docsUrl?: string;
-    /**
-     * Offer this connector for PERSONAL (identity-plane) connection — the curated
-     * set surfaced on the profile's Connectors page. Only DCR connectors are
-     * actually installable on the identity plane today, so a non-DCR entry flagged
-     * `personal` is still filtered out server-side (`list_personal_catalog`); the
-     * flag is the operator's opt-in, the auth check is the hard gate.
-     */
-    personal?: boolean;
     /**
      * How to ask the connected service which account it is signed in as, for a
      * service whose sign-in names none: `{ tool, arguments?, field }`. Read
@@ -307,7 +320,8 @@ export interface ServerDetail {
     remotes?: RemoteTransport[];
     _meta?: Record<string, unknown> & {
         "ai.nimblebrain/connector"?: NimbleBrainConnectorMeta;
-        "ai.nimblebrain/host"?: HostManifestMeta;
+        /** Raw catalog JSON; read it through `getNimbleBrainHostMeta` (`host-meta.ts`). */
+        "ai.nimblebrain/host"?: unknown;
     };
 }
 /** Reverse-DNS namespace key for our `_meta` extension. */
@@ -317,36 +331,11 @@ export declare function getNimbleBrainConnectorMeta(s: ServerDetail): NimbleBrai
 /**
  * Reverse-DNS namespace key for the host-integration `_meta` extension —
  * how a server declares its UI placement in the NimbleBrain host shell.
- * See schemas.nimblebrain.ai/v1/nimblebrain-host.schema.json.
+ * See schemas.nimblebrain.ai/host/v1/host.schema.json. Read through
+ * `getNimbleBrainHostMeta` (`host-meta.ts`), never directly: the block is raw
+ * catalog JSON.
  */
 export declare const NIMBLEBRAIN_HOST_META_KEY = "ai.nimblebrain/host";
-/** Convenience accessor for the host-integration extension. */
-export declare function getNimbleBrainHostMeta(s: ServerDetail): HostManifestMeta | undefined;
-/**
- * The connector-skill identity rule, over the two values that determine it.
- * Identity is a FLAT connector slug — a gmail connector is `gmail` whether it
- * is Composio-backed or a remote MCP server. For a Composio connector that is
- * the toolkit slug (stable across deployments, unlike the per-account auth
- * config id); otherwise it is the connector segment of the reverse-DNS server
- * name (`com.notion/mcp` -> `notion`, `app.linear/mcp` -> `linear`). Shared by
- * {@link connectorSkillIdentity} (ServerDetail callers) and the install path
- * (which has the toolkit + server name directly, not a ServerDetail).
- *
- * The non-Composio rule takes the LAST dotted label before the path, which fits
- * our curated first-party forms (`com.notion`, `app.linear`). It would derive
- * `<org>` (not `<server>`) from the registry-standard `io.github.<org>/<server>`
- * form — harmless today (overlays exist only for curated first-party connectors
- * and a wrong slug is a non-fatal 404), but revisit if an
- * `io.github.*`-style connector ever needs an overlay.
- */
-export declare function connectorSkillIdentityFrom(composioToolkit: string | undefined, serverName: string): string;
-/**
- * Stable identity used to look up a curated connector-skill overlay in the
- * public overlay repo, laid out as `<identity>/SKILL.md`. See
- * {@link connectorSkillIdentityFrom} for the rule. `name` is required on
- * `ServerDetail`, so a usable identity is always derivable.
- */
-export declare function connectorSkillIdentity(detail: ServerDetail): string;
 /** Result of validating a candidate against the upstream schema. */
 export interface ServerDetailValidation {
     valid: boolean;

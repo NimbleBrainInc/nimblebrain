@@ -19,6 +19,8 @@ During a response, you see streaming states:
 
 Tool calls appear inline as expandable cards. Each shows the tool name, which app it belongs to, and whether it succeeded or failed. Expand a card to see what the tool returned.
 
+A call made through a plugin is labeled with that plugin's icon and name. A call through one of your own personal connectors carries a small person badge (**Yours**), so you can tell it acted on your account rather than the workspace's. Built-in platform tools carry no label. A skill that came with a plugin is labeled with it the same way, both in the skills line and on the call that loaded it.
+
 External MCP clients (Claude Desktop, Cursor, and others) can also drive the agent over the `/mcp` endpoint. See [Connect via MCP](/connect/mcp-endpoint/) and [External Clients](/connect/external-clients/).
 
 ## Chat panel modes
@@ -48,7 +50,7 @@ The agent has access to:
 |------|---------|
 | `nb__search` | Search installed tools (`scope: "tools"`) or the connector catalog (`scope: "catalog"`) |
 | `nb__status` | Platform status; `scope: "connectors"` for per-connector health, `scope: "skills"` for loaded skills |
-| `nb__open_app` | Open an app on your screen, optionally at a record inside it ("open People and find Chris") |
+| `nb__open_app` | Open an app on your screen, or a record, file or conversation in whichever app shows it ("open People and find Chris") |
 
 The agent also has identity-level tools for managing your apps, connectors, conversations, files, and tasks. It uses these when you ask it to install a capability or set up a scheduled run.
 
@@ -57,6 +59,10 @@ When you ask the agent to open or show something, it can move your screen: it fi
 <Aside type="tip">
   When more than 30 tools are available, NimbleBrain uses tiered tool surfacing. Only system tools and matched skill tools are surfaced directly; the agent uses `nb__search` to find other tools as needed.
 </Aside>
+
+## Images in replies
+
+Images in chat load from the app's origin, such as a file stored in the workspace. An image from any other site is shown as a link to it, labelled with its description, or with its address when it has none. Like every link in a reply, it asks you to confirm before it opens. The same holds in markdown artifacts and on skill pages.
 
 ## Attaching files
 
@@ -81,7 +87,7 @@ Skills are prompt guidance the agent composes into its instructions for a turn (
 - **Following `<skill>` · matched `<tool>`** when one skill loaded, or
 - **Following N skills · ~N tokens** when several did.
 
-The line is text-only and muted at rest, the same treatment as the activity chips. Click it to expand a drawer that lists each skill with where it came from, why it loaded, and how many tokens it added to the prompt. A skill you or your org wrote shows its tier (org, workspace, or user); a skill published by a connector shows the connector's name, since connector guidance is usually named for its job (`usage`, `workflows`) and the publisher is what tells two of them apart.
+The line is text-only and muted at rest, the same treatment as the activity chips. Click it to expand a drawer that lists each skill with where it came from, why it loaded, and how many tokens it added to the prompt. A skill you or your org wrote shows its tier (org, workspace, or user); a skill published by a connector shows the plugin it came with, since connector guidance is usually named for its job (`usage`, `workflows`) and the publisher is what tells two of them apart.
 
 The "why" covers every way a skill loads:
 
@@ -105,6 +111,8 @@ The ledger reflects what actually loaded, and it persists — reopening a past c
 
 When a tool or app returns a document via an `artifact://` resource, the chat renders an **artifact chip**. Click it to open the **Artifacts panel** — a slide-out drawer alongside the conversation that shows the full document with a title header and sticky **Copy** and **Download** actions. Markdown is rendered; plain text and other formats fall back to a readable view. Press **Esc** to close the panel.
 
+A Markdown, text, CSV or TSV file a tool links to opens the same way: a chip in the conversation, its contents in the panel. An image or a PDF is shown in the conversation itself.
+
 This keeps long deliverables (reports, generated files, structured output) out of the message stream while leaving them one click away.
 
 ## App context
@@ -117,7 +125,7 @@ For example, with a calendar app open, asking "What's on my schedule?" leads the
 
 - **Be specific about what you want.** "Search for MCP servers related to Slack" works better than "find me something."
 - **Name the app when relevant.** If you have multiple apps installed, say "Use Granola to list my meetings" rather than just "list my meetings."
-- **Ask the agent what would help.** The agent can search the connector catalog and suggest a connector; a workspace admin installs it from **Settings → Connectors**.
+- **Ask the agent what would help.** The agent can search the connector catalog and suggest a connector; a workspace admin installs it from **Plugins → Browse plugins**.
 
 ## Cost transparency
 
@@ -126,6 +134,17 @@ Each assistant response shows a token-count breakdown — input and output token
 ## Resume a conversation
 
 Open a past conversation from the Conversations sidebar in the web UI. See [Conversations](/using/conversations) for details on history and storage.
+
+## Link to a chat
+
+A link can open the chat panel, so a calendar event, a bookmark or a document can take someone straight to it. Add one of these to a workspace's address:
+
+| Address | What it opens |
+|------|-------------------|
+| `/w/<workspace>/?ask=<text>` | A new chat with the text in the message box. Nothing is sent until you press **Enter**. |
+| `/w/<workspace>/?chat=<conversation-id>` | That conversation. It wins when a link has both. |
+
+URL-encode the text: `?ask=Show%20me%20my%20brief`. Someone who is signed out signs in first, then lands on it. If the path and query, URL-encoded, are longer than 2,048 characters, they land on the start page instead. They need to be a member of the workspace. A link's text can be kept in browser history and server logs, so leave secrets out of it.
 
 ## What's next
 

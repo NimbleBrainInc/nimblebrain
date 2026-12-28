@@ -1,10 +1,10 @@
 import { appendFileSync, mkdirSync, readdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import type { EngineEvent, EngineEventType, EventSink } from "../engine/types.ts";
 import { log } from "../observability/log.ts";
+import type { EventSink, RunEvent, RunEventType } from "../run/types.ts";
 
 /** Event types that belong in the workspace log. */
-const WORKSPACE_EVENTS = new Set<EngineEventType>([
+const WORKSPACE_EVENTS = new Set<RunEventType>([
   "connector.installed",
   "connector.uninstalled",
   "config.changed",
@@ -31,12 +31,6 @@ const WORKSPACE_EVENTS = new Set<EngineEventType>([
   // made it. The connector cannot record the person, so this is where "who
   // changed that setting" is answered.
   "audit.admin_tool_call",
-  // Tool-list mutations are workspace-level signal: billing wants per-workspace
-  // tool-usage rollups, policy hooks want to know what surface area tenants
-  // are exercising. Volume is bounded by the LRU cap (typically 0-3 events
-  // per turn).
-  "tool.promoted",
-  "tool.released",
   // The inbox prunes at 90 days; this line is what survives it. An item that
   // reached a workspace and was routed to a human is the kind of thing an
   // operator asks about long after the item itself is gone.
@@ -58,7 +52,7 @@ export interface WorkspaceLogConfig {
  */
 export class WorkspaceLogSink implements EventSink {
   private dir: string;
-  /** First-failure-of-an-episode flag — see structured-log-sink. */
+  /** Set on the first write failure of an episode; a later success clears it. */
   private writeWarned = false;
 
   constructor(config: WorkspaceLogConfig) {
@@ -70,7 +64,7 @@ export class WorkspaceLogSink implements EventSink {
     }
   }
 
-  emit(event: EngineEvent): void {
+  emit(event: RunEvent): void {
     if (!WORKSPACE_EVENTS.has(event.type)) return;
 
     const record: Record<string, unknown> = {

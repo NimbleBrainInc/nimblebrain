@@ -1,5 +1,7 @@
 /**
- * The durable half of the spend chokepoint: one JSONL line per priced LLM call.
+ * The durable half of the spend chokepoint: one JSONL line per priced LLM call,
+ * one per entry of a tool call's usage report (`kind: "tool"`, ADR-0084), and
+ * one per completed connector call (`kind: "call"`).
  *
  * Usage derived from a storage side effect — a conversation file happening to
  * exist, in a workspace still on disk — misses every call path that does not
@@ -34,7 +36,7 @@ import {
 } from "./paths.ts";
 import type { UsageLedgerEntry } from "./types.ts";
 
-/** Config for the durable ledger, mirrored in `nimblebrain-config.schema.json`. */
+/** Config for the durable ledger, mirrored in `schemas/config/v1/config.schema.json`. */
 export interface UsageLedgerConfig {
   /** Default true. False disables the write path entirely; the reader still reads. */
   enabled?: boolean;

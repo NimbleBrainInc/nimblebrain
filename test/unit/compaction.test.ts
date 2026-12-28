@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
+import type {
+  ConversationEvent,
+  HistoryCompactedEvent,
+  StoredMessage,
+} from "../../src/conversation/types.ts";
 import {
   compactConversationMessages,
   compactionSummaryMessages,
@@ -11,13 +16,10 @@ import {
   runCompaction,
   selectRetainedOperatorMessages,
   summarizeMessages,
-} from "../../src/conversation/compaction.ts";
-import { reconstructMessages } from "../../src/conversation/event-reconstructor.ts";
-import type {
-  ConversationEvent,
-  HistoryCompactedEvent,
-  StoredMessage,
-} from "../../src/conversation/types.ts";
+} from "../../src/history/compaction.ts";
+import { reconstructMessages } from "../../src/history/event-reconstructor.ts";
+import { completeWithModel } from "../helpers/complete-with-model.ts";
+import { stub } from "../helpers/stub.ts";
 
 // --- builders --------------------------------------------------------------
 
@@ -39,11 +41,31 @@ function conversation(turns: number, charsPerMsg: number): StoredMessage[] {
   return msgs;
 }
 
+type GenerateResult = Awaited<ReturnType<LanguageModelV4["doGenerate"]>>;
+
+const NO_USAGE: GenerateResult["usage"] = {
+  inputTokens: {
+    total: undefined,
+    noCache: undefined,
+    cacheRead: undefined,
+    cacheWrite: undefined,
+  },
+  outputTokens: { total: undefined, text: undefined, reasoning: undefined },
+};
+
+/** A doGenerate result holding `text` as its one text block, or no content when `text` is empty. */
+function generated(text: string, usage: GenerateResult["usage"] = NO_USAGE): GenerateResult {
+  return {
+    content: text ? [{ type: "text", text }] : [],
+    finishReason: { unified: "stop", raw: undefined },
+    usage,
+    warnings: [],
+  };
+}
+
 /** Minimal fake model whose doGenerate returns a fixed text block. */
 function fakeModel(text: string): LanguageModelV4 {
-  return {
-    doGenerate: async () => ({ content: text ? [{ type: "text", text }] : [] }),
-  } as unknown as LanguageModelV4;
+  return stub<LanguageModelV4>({ doGenerate: async () => generated(text) });
 }
 
 // --- planCompaction --------------------------------------------------------
@@ -108,27 +130,28 @@ describe("compactionSummaryMessages", () => {
 
 describe("summarizeMessages + runCompaction", () => {
   test("summarizeMessages returns the model's trimmed text", async () => {
-    const out = await summarizeMessages(fakeModel("  a dense summary  "), conversation(2, 40));
+    const out = await summarizeMessages(
+      completeWithModel(fakeModel("  a dense summary  ")),
+      conversation(2, 40),
+    );
     expect(out).toBe("a dense summary");
   });
 
   test("summarizeMessages reports the call's usage via onUsage", async () => {
-    const model = {
-      doGenerate: async () => ({
-        content: [{ type: "text", text: "a dense summary" }],
-        usage: {
-          inputTokens: { total: 1200, cacheRead: 300, cacheWrite: 100 },
-          outputTokens: { total: 40 },
-        },
-      }),
-    } as unknown as LanguageModelV4;
+    const model = stub<LanguageModelV4>({
+      doGenerate: async () =>
+        generated("a dense summary", {
+          inputTokens: { total: 1200, noCache: undefined, cacheRead: 300, cacheWrite: 100 },
+          outputTokens: { total: 40, text: undefined, reasoning: undefined },
+        }),
+    });
     let seen:
       | {
           usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number };
           ms: number;
         }
       | undefined;
-    const out = await summarizeMessages(model, conversation(2, 40), {
+    const out = await summarizeMessages(completeWithModel(model), conversation(2, 40), {
       onUsage: (usage, ms) => {
         seen = { usage, ms };
       },
@@ -141,7 +164,9 @@ describe("summarizeMessages + runCompaction", () => {
   });
 
   test("summarizeMessages throws on an empty model response", async () => {
-    await expect(summarizeMessages(fakeModel(""), conversation(2, 40))).rejects.toThrow();
+    await expect(
+      summarizeMessages(completeWithModel(fakeModel("")), conversation(2, 40)),
+    ).rejects.toThrow();
   });
 
   test("transcript names tool calls and results so the summary can preserve them", async () => {
@@ -149,12 +174,12 @@ describe("summarizeMessages + runCompaction", () => {
     // `[tool-call]` / `[tool-result]` placeholder, so the summarizer could not
     // honor its instruction to preserve "files/entities/tools touched".
     let captured = "";
-    const capturing = {
-      doGenerate: async (opts: { prompt: Array<{ role: string; content: unknown }> }) => {
+    const capturing = stub<LanguageModelV4>({
+      doGenerate: async (opts) => {
         captured = JSON.stringify(opts.prompt.find((p) => p.role === "user")?.content ?? "");
-        return { content: [{ type: "text", text: "summary" }] };
+        return generated("summary");
       },
-    } as unknown as LanguageModelV4;
+    });
 
     const msgs = [
       user("look up the weather", ts(0)),
@@ -184,7 +209,7 @@ describe("summarizeMessages + runCompaction", () => {
       },
     ] as StoredMessage[];
 
-    await summarizeMessages(capturing, msgs);
+    await summarizeMessages(completeWithModel(capturing), msgs);
     expect(captured).toContain("get_weather");
     expect(captured).toContain("Honolulu");
     expect(captured).toContain("72F and sunny");
@@ -192,13 +217,15 @@ describe("summarizeMessages + runCompaction", () => {
 
   test("runCompaction returns null below threshold (model never called)", async () => {
     let called = false;
-    const model = {
+    const model = stub<LanguageModelV4>({
       doGenerate: async () => {
         called = true;
-        return { content: [] };
+        return generated("");
       },
-    } as unknown as LanguageModelV4;
-    const out = await runCompaction(model, conversation(2, 40), { budget: 100_000 });
+    });
+    const out = await runCompaction(completeWithModel(model), conversation(2, 40), {
+      budget: 100_000,
+    });
     expect(out).toBeNull();
     expect(called).toBe(false);
   });
@@ -206,7 +233,9 @@ describe("summarizeMessages + runCompaction", () => {
   test("runCompaction summarizes the pre-boundary slice and reports the boundary", async () => {
     const msgs = conversation(40, 800);
     const plan = planCompaction(msgs, { budget: 5000 });
-    const out = await runCompaction(fakeModel("SUMMARY"), msgs, { budget: 5000 });
+    const out = await runCompaction(completeWithModel(fakeModel("SUMMARY")), msgs, {
+      budget: 5000,
+    });
     expect(out).not.toBeNull();
     expect(out!.summary).toBe("SUMMARY");
     expect(out!.compactedThroughTs).toBe(plan.boundaryTs);
@@ -218,26 +247,26 @@ describe("summarizeMessages + runCompaction", () => {
 
 /** Mimics the provider rejecting an over-context prompt, like the real API. */
 function contextLimitedModel(summaryText: string, contextTokens: number): LanguageModelV4 {
-  return {
-    doGenerate: async (opts: { prompt: unknown }) => {
+  return stub<LanguageModelV4>({
+    doGenerate: async (opts) => {
       const tokens = Math.ceil(JSON.stringify(opts.prompt).length / 4);
       if (tokens > contextTokens) {
         throw new Error(`prompt is too long: ${tokens} tokens > ${contextTokens} maximum`);
       }
-      return { content: [{ type: "text", text: summaryText }] };
+      return generated(summaryText);
     },
-  } as unknown as LanguageModelV4;
+  });
 }
 
 /** Records the prompt-token size the model was actually handed. */
 function sizeCapturingModel(): { model: LanguageModelV4; lastPromptTokens: () => number } {
   let last = 0;
-  const model = {
-    doGenerate: async (opts: { prompt: unknown }) => {
+  const model = stub<LanguageModelV4>({
+    doGenerate: async (opts) => {
       last = Math.ceil(JSON.stringify(opts.prompt).length / 4);
-      return { content: [{ type: "text", text: "s" }] };
+      return generated("s");
     },
-  } as unknown as LanguageModelV4;
+  });
   return { model, lastPromptTokens: () => last };
 }
 
@@ -245,14 +274,16 @@ describe("summarizeMessages — bounds the transcript to the summarizer context"
   test("a fold far larger than the summarizer context is bounded under it", async () => {
     const fold = conversation(100, 4000); // ~200k tokens of fold
     const { model, lastPromptTokens } = sizeCapturingModel();
-    await summarizeMessages(model, fold, { summarizerContextTokens: 50_000 });
+    await summarizeMessages(completeWithModel(model), fold, { summarizerContextTokens: 50_000 });
     expect(lastPromptTokens()).toBeLessThanOrEqual(50_000);
   });
 
   test("a single message larger than the whole budget is truncated, not dropped or overflowed", async () => {
     const huge = user("X".repeat(2_000_000), ts(0)); // ~500k tokens in ONE message
     const { model, lastPromptTokens } = sizeCapturingModel();
-    const out = await summarizeMessages(model, [huge], { summarizerContextTokens: 40_000 });
+    const out = await summarizeMessages(completeWithModel(model), [huge], {
+      summarizerContextTokens: 40_000,
+    });
     expect(out).toBe("s"); // the call happened (didn't throw / infinite-loop)
     expect(lastPromptTokens()).toBeLessThanOrEqual(40_000);
   });
@@ -267,13 +298,17 @@ describe("compactConversationMessages — large fold + small summarizer (product
     const msgs = conversation(120, 4000); // ~240k tokens of history
     const events: HistoryCompactedEvent[] = [];
     const errors: unknown[] = [];
-    const out = await compactConversationMessages(contextLimitedModel("SUMMARY", 12_500), msgs, {
-      budget: 100_000,
-      summarizerContextTokens: 12_500, // tiny summarizer window
-      now: ts(999),
-      onEvent: (e) => events.push(e),
-      onError: (e) => errors.push(e),
-    });
+    const out = await compactConversationMessages(
+      completeWithModel(contextLimitedModel("SUMMARY", 12_500)),
+      msgs,
+      {
+        budget: 100_000,
+        summarizerContextTokens: 12_500, // tiny summarizer window
+        now: ts(999),
+        onEvent: (e) => events.push(e),
+        onError: (e) => errors.push(e),
+      },
+    );
     expect(errors).toEqual([]); // did NOT fall back on an over-context error
     expect(events).toHaveLength(1); // it actually compacted
     expect(out).not.toBe(msgs);
@@ -286,13 +321,13 @@ describe("compactConversationMessages", () => {
   test("compacts: emits one event and returns summary seed + kept tail", async () => {
     const msgs = conversation(40, 800);
     const events: HistoryCompactedEvent[] = [];
-    const out = await compactConversationMessages(fakeModel("SUMMARY"), msgs, {
+    const out = await compactConversationMessages(completeWithModel(fakeModel("SUMMARY")), msgs, {
       budget: 5000,
       now: ts(99),
       onEvent: (e) => events.push(e),
     });
     expect(events).toHaveLength(1);
-    expect(events[0]!.type).toBe("history.compacted");
+    expect(events[0]!.type).toBe("ai.nimblebrain.history.compacted");
     expect(events[0]!.summary).toBe("SUMMARY");
     expect(events[0]!.ts).toBe(ts(99));
     // returns a NEW array: summary seed (2 msgs) + the kept tail
@@ -305,14 +340,14 @@ describe("compactConversationMessages", () => {
   test("no-op below threshold: same reference, no event, model never called", async () => {
     const msgs = conversation(2, 40);
     let called = false;
-    const model = {
+    const model = stub<LanguageModelV4>({
       doGenerate: async () => {
         called = true;
-        return { content: [] };
+        return generated("");
       },
-    } as never;
+    });
     const events: HistoryCompactedEvent[] = [];
-    const out = await compactConversationMessages(model, msgs, {
+    const out = await compactConversationMessages(completeWithModel(model), msgs, {
       budget: 100_000,
       now: ts(99),
       onEvent: (e) => events.push(e),
@@ -324,13 +359,13 @@ describe("compactConversationMessages", () => {
 
   test("best-effort: a summarizer failure falls back to full history, no event", async () => {
     const msgs = conversation(40, 800);
-    const model = {
+    const model = stub<LanguageModelV4>({
       doGenerate: async () => {
         throw new Error("model boom");
       },
-    } as never;
+    });
     const events: HistoryCompactedEvent[] = [];
-    const out = await compactConversationMessages(model, msgs, {
+    const out = await compactConversationMessages(completeWithModel(model), msgs, {
       budget: 5000,
       now: ts(99),
       onEvent: (e) => events.push(e),
@@ -351,7 +386,7 @@ describe("reconstructMessages — history.compacted", () => {
       // appended AFTER the turns it summarizes; boundary = ts(4) (the kept turn)
       {
         ts: ts(9),
-        type: "history.compacted",
+        type: "ai.nimblebrain.history.compacted",
         summary: "the user did two old things",
         compactedThroughTs: ts(4),
         summarizedMessageCount: 2,
@@ -380,7 +415,7 @@ describe("reconstructMessages — history.compacted", () => {
       { ts: ts(2), type: "user.message", content: [{ type: "text", text: "middle" }] },
       {
         ts: ts(3),
-        type: "history.compacted",
+        type: "ai.nimblebrain.history.compacted",
         summary: "first summary",
         compactedThroughTs: ts(2),
         summarizedMessageCount: 1,
@@ -388,7 +423,7 @@ describe("reconstructMessages — history.compacted", () => {
       { ts: ts(4), type: "user.message", content: [{ type: "text", text: "recent" }] },
       {
         ts: ts(5),
-        type: "history.compacted",
+        type: "ai.nimblebrain.history.compacted",
         summary: "second summary subsumes first",
         compactedThroughTs: ts(4),
         summarizedMessageCount: 2,
@@ -432,16 +467,16 @@ describe("reconstructMessages — history.compacted", () => {
     expect((msgs[0]!.content as { text?: string }[])[0]?.text).toBe("hi");
   });
 
-  test("ignoreCompaction returns the full verbatim history (fork/UI projection)", () => {
+  test("ignoreCompaction returns the full verbatim history (UI projection)", () => {
     // The truth projection: every turn replays and the summary seed is absent.
-    // This is what fork() and the web client must read — NOT the model view.
+    // This is what the web client must read — NOT the model view.
     const events: ConversationEvent[] = [
       { ts: ts(0), type: "user.message", content: [{ type: "text", text: "old turn 1" }] },
       { ts: ts(2), type: "user.message", content: [{ type: "text", text: "old turn 2" }] },
       { ts: ts(4), type: "user.message", content: [{ type: "text", text: "kept turn" }] },
       {
         ts: ts(9),
-        type: "history.compacted",
+        type: "ai.nimblebrain.history.compacted",
         summary: "the user did two old things",
         compactedThroughTs: ts(4),
         summarizedMessageCount: 2,
@@ -577,7 +612,7 @@ describe("compactConversationMessages — carries operator turns into the seed",
   test("folds the pre-boundary operator turns into the summary seed verbatim", async () => {
     const msgs = conversation(40, 800);
     const events: HistoryCompactedEvent[] = [];
-    const out = await compactConversationMessages(fakeModel("SUMMARY"), msgs, {
+    const out = await compactConversationMessages(completeWithModel(fakeModel("SUMMARY")), msgs, {
       budget: 5000,
       // A verbatim operator correction from before the boundary (ts(0) is the
       // earliest turn, so it sorts before any boundary the planner picks).
@@ -597,7 +632,7 @@ describe("compactConversationMessages — carries operator turns into the seed",
     // 500 large operator turns, all before the boundary — the cap must hold so
     // retention never quietly un-compacts the conversation.
     for (let i = 0; i < 500; i++) flood.push({ text: "Z".repeat(2_000), ts: ts(i) });
-    const out = await compactConversationMessages(fakeModel("SUMMARY"), msgs, {
+    const out = await compactConversationMessages(completeWithModel(fakeModel("SUMMARY")), msgs, {
       budget: 5000,
       retainedOperatorTurns: flood,
       now: ts(9999),
@@ -627,7 +662,7 @@ describe("reconstructMessages — operator corrections survive REPEATED compacti
       });
       events.push({
         ts: ts(round * 10 + 1),
-        type: "history.compacted",
+        type: "ai.nimblebrain.history.compacted",
         summary: `summary after round ${round}`,
         compactedThroughTs: ts(round * 10), // boundary always past the ts(0) correction
         summarizedMessageCount: round + 1,

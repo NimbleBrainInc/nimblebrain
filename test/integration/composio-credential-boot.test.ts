@@ -28,8 +28,8 @@ import {
   _resetCredentialProvidersForTest,
   getCredentialProvider,
 } from "../../src/tools/credential-provider.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 
 let runtime: Runtime;
 let testDir: string;
@@ -44,7 +44,7 @@ beforeAll(async () => {
 
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: testDir,
   });

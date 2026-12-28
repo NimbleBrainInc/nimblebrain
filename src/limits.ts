@@ -1,4 +1,4 @@
-// --- Engine Hard Caps ---
+// --- Run Hard Caps ---
 
 /** Absolute ceiling on agentic iterations. Not configurable. */
 export const MAX_ITERATIONS = 50;
@@ -18,15 +18,10 @@ export const DEFAULT_MAX_INPUT_TOKENS = 500_000;
  */
 export const DEFAULT_MAX_OUTPUT_TOKENS = 16_384;
 /**
- * Cap on the number of tools the model sees in any single turn. Enforced
- * at two lifecycle points against the same invariant:
- *   1. `surfaceTools` (run start): workspaces with ≤ this many installed
- *      tools get Tier-1 (all direct); above it, Tier-2 (system tools only,
- *      app tools discoverable via nb__search).
- *   2. Engine `addTool` (in-run): when an agent-promoted addition would
- *      push past this cap, the least-recently-used agent-promoted tool
- *      is evicted. Initial tools passed to `engine.run()` are exempt —
- *      they're operator-opted-in, not agent-promoted.
+ * How many tools a run may carry in its list beside the kernel tools: a run
+ * that declares its own `allowedTools` (a task) gets the tools that list names
+ * only when kernel and named tools together fit it (`callToolSurface`). Every
+ * other tool is called through nb__call_tool.
  */
 export const DEFAULT_MAX_DIRECT_TOOLS = 30;
 

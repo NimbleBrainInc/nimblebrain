@@ -13,6 +13,8 @@ import { useTheme } from "../context/ThemeContext";
 import { useWorkspaceContext } from "../context/WorkspaceContext";
 import { useAppDisplayName } from "../hooks/useAppDisplayName";
 import { useHostContextSync } from "../hooks/useHostContextSync";
+import type { DeliveryOffer } from "../lib/delivery-offers";
+import { shellOpenCallbacks } from "../lib/open-app";
 import type { PlacementEntry } from "../types";
 import { buildSizedHtml, DEFAULT_CONTENT_HEIGHT, RUNAWAY_HEIGHT_GUARD } from "./content-height";
 import { useNotice } from "./notices";
@@ -38,15 +40,33 @@ interface SlotRendererProps {
    */
   target?: { id: string; key: string };
   /**
-   * Whether the viewer can manage the connector these placements belong to.
-   * Set only by the connector settings page; when set, it reaches the app as
-   * the `connector` host-context extension. Every other mount leaves it unset.
+   * Whether the viewer can manage the connector these placements belong to:
+   * the older, coarser signal (a role, not the tools it unlocks). Set only by
+   * the connector settings page; when set, it reaches the app as
+   * `connector.canManage`. Every other mount leaves it unset. Prefer
+   * `allowedTools`.
    */
   canManage?: boolean;
   /**
+   * The bare names of the connector's tools the viewer may call, from its
+   * installed-connector entry. Set by the connector settings page and by a
+   * workspace app's own page (`AppWithChat`); when set, it reaches the app as
+   * `connector.allowedTools`. Left unset on every other mount, and until the
+   * entry has loaded.
+   */
+  allowedTools?: readonly string[];
+  /**
+   * The deliveries the workspace's connectors offer the viewer, sent as the
+   * `deliveries` host-context key. Set only by an app page whose app is in
+   * `DELIVERIES_APPS` (`AppWithChat`); left unset on every other mount.
+   */
+  deliveries?: readonly DeliveryOffer[];
+  /**
    * Size each iframe to its content instead of filling the container. For a
    * placement in a flow layout (a page section), where `height: 100%` has no
-   * height to resolve against.
+   * height to resolve against. It also decides the frame's border: a content-sized
+   * placement keeps the border the app asks for (`_meta.ui.prefersBorder`), and a
+   * full-pane one is always borderless.
    */
   fitContent?: boolean;
 }
@@ -127,7 +147,12 @@ function mountPlacement(
     frameDomains: metaUi?.csp?.frameDomains,
     baseUriDomains: metaUi?.csp?.baseUriDomains,
     permissions: metaUi?.permissions,
-    prefersBorder: metaUi?.prefersBorder,
+    // A placement that fills its pane is already bounded by the shell's chrome,
+    // and a border there doubles the header rule above it, so it renders
+    // borderless whatever the app asks. One sized to its content sits in a
+    // page's flow, as an inline view sits among chat content, and keeps the
+    // border the app asks for.
+    prefersBorder: fitContent ? metaUi?.prefersBorder : false,
   });
   iframe.style.width = "100%";
   iframe.style.height = fitContent ? `${DEFAULT_CONTENT_HEIGHT}px` : "100%";
@@ -173,6 +198,8 @@ export function SlotRenderer({
   onLocation,
   target,
   canManage,
+  allowedTools,
+  deliveries,
   fitContent = false,
 }: SlotRendererProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -190,7 +217,8 @@ export function SlotRenderer({
   workspaceRef.current = activeWorkspace;
   // Same reason as `workspaceRef`: the handshake reads the value current when
   // the iframe finishes loading, not the one from the render that mounted it.
-  const connector: ConnectorForHostContext = canManage === undefined ? undefined : { canManage };
+  const connector: ConnectorForHostContext =
+    canManage === undefined && allowedTools === undefined ? undefined : { canManage, allowedTools };
   const connectorRef = useRef(connector);
   connectorRef.current = connector;
   // Instance config, fixed at startup; a ref only so the callbacks built once
@@ -198,6 +226,8 @@ export function SlotRenderer({
   const uploadLimits = useFileLimits();
   const uploadLimitsRef = useRef(uploadLimits);
   uploadLimitsRef.current = uploadLimits;
+  const deliveriesRef = useRef(deliveries);
+  deliveriesRef.current = deliveries;
 
   // Keep callbacks in refs so the iframe-mounting effect doesn't re-run
   // when callback identity changes (e.g. during chat streaming).
@@ -261,8 +291,14 @@ export function SlotRenderer({
     const bridgeCallbacks: BridgeCallbacks = {
       onChat: (...args) => onChatRef.current?.(...args),
       getHostExtensions: () =>
-        buildHostExtensions(workspaceRef.current, connectorRef.current, uploadLimitsRef.current),
+        buildHostExtensions(
+          workspaceRef.current,
+          connectorRef.current,
+          uploadLimitsRef.current,
+          deliveriesRef.current,
+        ),
       getUploadLimits: () => uploadLimitsRef.current,
+      ...shellOpenCallbacks,
     };
 
     // Fetch + mount one placement. A failure is contained here: it renders its
@@ -337,7 +373,14 @@ export function SlotRenderer({
   // Iframes stay mounted across a theme, workspace or role change; apps that
   // observe `useHostContext()` (or `useTheme()`) re-render and refetch
   // workspace-scoped data without losing local state.
-  useHostContextSync(() => bridgesRef.current, mode, activeWorkspace, connector, uploadLimits);
+  useHostContextSync(
+    () => bridgesRef.current,
+    mode,
+    activeWorkspace,
+    connector,
+    uploadLimits,
+    deliveries,
+  );
 
   if (filtered.length === 0) return null;
 

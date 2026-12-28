@@ -3,7 +3,10 @@ import {
   projectServerDetailToCatalogListing,
   serverDetailToCatalogEntry,
 } from "../../src/connectors/catalog/projection.ts";
-import type { ServerDetail } from "../../src/connectors/catalog/server-detail.ts";
+import {
+  type ServerDetail,
+  validateServerDetail,
+} from "../../src/connectors/catalog/server-detail.ts";
 
 function detail(over: Partial<ServerDetail> = {}): ServerDetail {
   return {
@@ -14,6 +17,37 @@ function detail(over: Partial<ServerDetail> = {}): ServerDetail {
     ...over,
   };
 }
+
+describe("category", () => {
+  const remote = [{ type: "streamable-http" as const, url: "https://example.com/mcp" }];
+  // Catalog meta arrives as raw YAML, so the value under test can be any JSON.
+  const withCategory = (category: unknown): ServerDetail =>
+    JSON.parse(
+      JSON.stringify({
+        ...detail({ remotes: remote }),
+        _meta: { "ai.nimblebrain/connector": { auth: "dcr", category } },
+      }),
+    );
+
+  test("carries the entry's category, as written, onto the listing and the catalog entry", () => {
+    const s = withCategory("Sales & support");
+    expect(projectServerDetailToCatalogListing(s)?.category).toBe("Sales & support");
+    expect(serverDetailToCatalogEntry(s)?.category).toBe("Sales & support");
+  });
+
+  test("trims it, and treats a blank or non-string value as no category", () => {
+    expect(projectServerDetailToCatalogListing(withCategory("  Docs & files "))?.category).toBe(
+      "Docs & files",
+    );
+    for (const value of ["", "   ", 3, ["Sales"], null, undefined]) {
+      const listing = projectServerDetailToCatalogListing(withCategory(value));
+      expect(listing).not.toBeNull();
+      expect(listing && "category" in listing).toBe(false);
+      const entry = serverDetailToCatalogEntry(withCategory(value));
+      expect(entry && "category" in entry).toBe(false);
+    }
+  });
+});
 
 describe("projectServerDetailToCatalogListing", () => {
   test("uses ServerDetail.name as the CatalogListing id", () => {
@@ -92,7 +126,7 @@ describe("projectServerDetailToCatalogListing", () => {
             auth: "static",
             requiredScopes: ["read", "write"],
             additionalAuthorizationParams: { access_type: "offline" },
-            operatorSetup: {
+            oauthClientSetup: {
               portalUrl: "https://example.com/portal",
               hint: "Create app",
               clientSecretKey: "x.client_secret",
@@ -108,7 +142,7 @@ describe("projectServerDetailToCatalogListing", () => {
       expect(e.install.auth).toBe("static");
       expect(e.install.requiredScopes).toEqual(["read", "write"]);
       expect(e.install.additionalAuthorizationParams).toEqual({ access_type: "offline" });
-      expect(e.install.operatorSetup?.clientSecretKey).toBe("x.client_secret");
+      expect(e.install.oauthClientSetup?.clientSecretKey).toBe("x.client_secret");
     }
   });
 
@@ -274,7 +308,7 @@ describe("directory and catalog projections agree on shared meta auth fields", (
   // helper; if a future change re-forks the derivation, these assertions
   // fail in CI before the surfaces can drift.
 
-  test("a static-auth entry yields identical auth/scopes/params/operatorSetup on both paths", () => {
+  test("a static-auth entry yields identical auth/scopes/params/oauthClientSetup on both paths", () => {
     const s = detail({
       remotes: [{ type: "streamable-http", url: "https://example.com/mcp" }],
       _meta: {
@@ -282,7 +316,7 @@ describe("directory and catalog projections agree on shared meta auth fields", (
           auth: "static",
           requiredScopes: ["read", "write"],
           additionalAuthorizationParams: { access_type: "offline", prompt: "consent" },
-          operatorSetup: {
+          oauthClientSetup: {
             portalUrl: "https://example.com/portal",
             hint: "Create app",
             clientSecretKey: "x.client_secret",
@@ -302,7 +336,7 @@ describe("directory and catalog projections agree on shared meta auth fields", (
     expect(dir.install.auth).toBe(cat.auth);
     expect(dir.install.requiredScopes).toEqual(cat.requiredScopes);
     expect(dir.install.additionalAuthorizationParams).toEqual(cat.additionalAuthorizationParams);
-    expect(dir.install.operatorSetup).toEqual(cat.operatorSetup);
+    expect(dir.install.oauthClientSetup).toEqual(cat.oauthClientSetup);
     // Concrete values, so the assertion fails loudly if BOTH paths regress together.
     expect(cat.auth).toBe("static");
     expect(cat.requiredScopes).toEqual(["read", "write"]);
@@ -310,7 +344,7 @@ describe("directory and catalog projections agree on shared meta auth fields", (
       access_type: "offline",
       prompt: "consent",
     });
-    expect(cat.operatorSetup?.clientSecretKey).toBe("x.client_secret");
+    expect(cat.oauthClientSetup?.clientSecretKey).toBe("x.client_secret");
   });
 
   test("a provider-auth entry carries identical providerAuth on both paths", () => {
@@ -387,5 +421,35 @@ describe("directory and catalog projections agree on shared meta auth fields", (
     expect(cat.requiredScopes).toBeUndefined();
     expect(dir.install.providerAuth).toBeUndefined();
     expect(cat.providerAuth).toBeUndefined();
+  });
+});
+
+describe("a catalog entry's retired `personal` key", () => {
+  // Whether a person can install an entry follows from its auth, not a catalog
+  // flag. A catalog that still sets the key must load, and the key changes nothing.
+  const remote = {
+    remotes: [{ type: "streamable-http" as const, url: "https://example.com/mcp" }],
+  };
+  const unflagged = detail({
+    ...remote,
+    _meta: { "ai.nimblebrain/connector": { auth: "dcr", tags: ["notes"] } },
+  });
+  // Built apart from the literal: the key is no longer part of the meta type,
+  // which is how an older catalog file reaches the projection.
+  const retiredMeta = { auth: "dcr" as const, tags: ["notes"], personal: true };
+  const flagged = detail({ ...remote, _meta: { "ai.nimblebrain/connector": retiredMeta } });
+
+  test("still validates against the upstream schema", () => {
+    expect(validateServerDetail(flagged).errors).toEqual([]);
+    expect(validateServerDetail(flagged).valid).toBe(true);
+  });
+
+  test("projects to the same listing and catalog entry as an unflagged entry", () => {
+    expect(projectServerDetailToCatalogListing(flagged)).toEqual(
+      projectServerDetailToCatalogListing(unflagged),
+    );
+    expect(serverDetailToCatalogEntry(flagged)).toEqual(serverDetailToCatalogEntry(unflagged));
+    expect(projectServerDetailToCatalogListing(flagged)).not.toHaveProperty("personal");
+    expect(serverDetailToCatalogEntry(flagged)).not.toHaveProperty("personal");
   });
 });

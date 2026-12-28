@@ -1,5 +1,5 @@
 /**
- * Tests for `src/engine/token-estimate.ts` — the part-aware pre-flight token
+ * Tests for `src/history/token-estimate.ts` — the part-aware pre-flight token
  * estimator that replaced `approxTokens(JSON.stringify(message))`.
  *
  * Regression anchor: a `file` part with `data: new Uint8Array(207_007)`
@@ -10,13 +10,13 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import type { LanguageModelV4Message } from "@ai-sdk/provider";
+import type { Message } from "../../src/conversation/message.ts";
 import {
   estimateMessageTokens,
   estimateToolDescriptionTokens,
   imageTokensFromDimensions,
-} from "../../src/engine/token-estimate.ts";
-import type { ToolSchema } from "../../src/engine/types.ts";
+} from "../../src/history/token-estimate.ts";
+import type { ToolSchema } from "../../src/run/types.ts";
 
 /** Build a minimal 1×1 PNG byte buffer so dimension decoding hits the PNG branch. */
 function makeTinyPng(): Uint8Array {
@@ -46,7 +46,7 @@ function makePngWithDimensions(width: number, height: number): Uint8Array {
 
 describe("estimateMessageTokens — text-only", () => {
   test("user message with a single text part — tokens scale with text length", () => {
-    const msg: LanguageModelV4Message = {
+    const msg: Message = {
       role: "user",
       content: [{ type: "text", text: "hello world" }],
     };
@@ -55,7 +55,7 @@ describe("estimateMessageTokens — text-only", () => {
   });
 
   test("system message — content is a bare string", () => {
-    const msg: LanguageModelV4Message = {
+    const msg: Message = {
       role: "system",
       content: "you are a helpful agent",
     };
@@ -63,7 +63,7 @@ describe("estimateMessageTokens — text-only", () => {
   });
 
   test("empty user content — zero tokens, no throw", () => {
-    const msg: LanguageModelV4Message = { role: "user", content: [] };
+    const msg: Message = { role: "user", content: [] };
     expect(estimateMessageTokens(msg)).toBe(0);
   });
 });
@@ -80,7 +80,7 @@ describe("estimateMessageTokens — image regression", () => {
     // IHDR header; padding bytes are ignored.
     const padded = new Uint8Array(207_007);
     padded.set(bytes, 0);
-    const msg: LanguageModelV4Message = {
+    const msg: Message = {
       role: "user",
       content: [
         {
@@ -104,7 +104,7 @@ describe("estimateMessageTokens — image regression", () => {
     const bytes = makePngWithDimensions(4000, 3000);
     const padded = new Uint8Array(711_000);
     padded.set(bytes, 0);
-    const msg: LanguageModelV4Message = {
+    const msg: Message = {
       role: "user",
       content: [{ type: "file", mediaType: "image/png", data: { type: "data", data: padded } }],
     };
@@ -119,7 +119,7 @@ describe("estimateMessageTokens — image regression", () => {
     a.set(makePngWithDimensions(1024, 768), 0);
     const b = new Uint8Array(711_000);
     b.set(makePngWithDimensions(2400, 1800), 0);
-    const msg: LanguageModelV4Message = {
+    const msg: Message = {
       role: "user",
       content: [
         { type: "text", text: "Look at these screenshots" },
@@ -141,7 +141,7 @@ describe("estimateMessageTokens — image regression", () => {
   });
 
   test("image without a recognizable header falls back to flat estimate", () => {
-    const msg: LanguageModelV4Message = {
+    const msg: Message = {
       role: "user",
       content: [
         {
@@ -169,7 +169,7 @@ describe("estimateMessageTokens — image regression", () => {
 
 describe("estimateMessageTokens — non-image files", () => {
   test("PDF attachment is tokenized as metadata, not bytes", () => {
-    const msg: LanguageModelV4Message = {
+    const msg: Message = {
       role: "user",
       content: [
         {
@@ -189,7 +189,7 @@ describe("estimateMessageTokens — non-image files", () => {
 
 describe("estimateMessageTokens — tool-call parts", () => {
   test("tool-call serializes input args, not surrounding shell", () => {
-    const msg: LanguageModelV4Message = {
+    const msg: Message = {
       role: "assistant",
       content: [
         {
@@ -206,7 +206,7 @@ describe("estimateMessageTokens — tool-call parts", () => {
   });
 
   test("tool-call with nested object args", () => {
-    const msg: LanguageModelV4Message = {
+    const msg: Message = {
       role: "assistant",
       content: [
         {
@@ -223,7 +223,7 @@ describe("estimateMessageTokens — tool-call parts", () => {
 
 describe("estimateMessageTokens — tool-result parts", () => {
   test("text output is tokenized straightforwardly", () => {
-    const msg: LanguageModelV4Message = {
+    const msg: Message = {
       role: "tool",
       content: [
         {
@@ -246,7 +246,7 @@ describe("estimateMessageTokens — tool-result parts", () => {
     // serialize to — and verify the estimator stays inside the image
     // clamp rather than reporting ~175K tokens (700K/4).
     const fakeBase64 = "A".repeat(700_000);
-    const msg: LanguageModelV4Message = {
+    const msg: Message = {
       role: "tool",
       content: [
         {
@@ -275,7 +275,7 @@ describe("estimateMessageTokens — tool-result parts", () => {
   });
 
   test("json output is tokenized by serialized length", () => {
-    const msg: LanguageModelV4Message = {
+    const msg: Message = {
       role: "tool",
       content: [
         {
@@ -292,7 +292,7 @@ describe("estimateMessageTokens — tool-result parts", () => {
 
 describe("estimateMessageTokens — reasoning parts", () => {
   test("reasoning text contributes its char-count tokens", () => {
-    const msg: LanguageModelV4Message = {
+    const msg: Message = {
       role: "assistant",
       content: [{ type: "reasoning", text: "let me think about this carefully" }],
     };
@@ -304,7 +304,7 @@ describe("estimateMessageTokens — reasoning parts", () => {
 
 describe("estimateMessageTokens — tiny PNG dimension decoding", () => {
   test("decodes 1×1 PNG header and applies the clamp", () => {
-    const msg: LanguageModelV4Message = {
+    const msg: Message = {
       role: "user",
       content: [
         { type: "file", mediaType: "image/png", data: { type: "data", data: makeTinyPng() } },

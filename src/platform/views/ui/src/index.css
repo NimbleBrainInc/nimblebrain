@@ -1,0 +1,237 @@
+/*
+ * The view renderer's own styles. Colors and fonts are the host's theme
+ * variables, which the bridge writes on the document root; nothing here names
+ * a literal color. The reference catalog reads `--a2ui-*` variables, so the
+ * first block maps those onto the host's.
+ */
+
+:root {
+  --a2ui-color-background: var(--color-background-primary);
+  --a2ui-color-on-background: var(--color-text-primary);
+  --a2ui-color-surface: var(--color-background-secondary);
+  --a2ui-color-on-surface: var(--color-text-primary);
+  --a2ui-color-primary: var(--color-text-accent);
+  --a2ui-color-on-primary: var(--color-text-inverse);
+  --a2ui-color-secondary: var(--color-background-tertiary);
+  --a2ui-color-on-secondary: var(--color-text-primary);
+  --a2ui-color-border: var(--color-border-primary);
+  --a2ui-color-input: var(--color-background-primary);
+  --a2ui-color-on-input: var(--color-text-primary);
+  --a2ui-font-family-title: var(--nb-font-heading);
+  --a2ui-font-family-monospace: var(--font-mono);
+  --a2ui-font-size: 0.9375rem;
+  --a2ui-font-size-s: 0.8125rem;
+  --a2ui-font-size-xs: 0.75rem;
+  --a2ui-text-caption-color: var(--color-text-secondary);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-sans);
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  color: var(--color-text-primary);
+  background: transparent;
+  -webkit-font-smoothing: antialiased;
+}
+
+#root {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.75rem;
+}
+
+.nb-view-surface {
+  min-width: 0;
+}
+
+.a2ui-text :is(h1, h2, h3, h4, h5, h6) {
+  font-weight: 600;
+}
+
+.nb-view-note {
+  margin: 0.25rem 0 0;
+  font-size: 0.8125rem;
+  color: var(--color-text-secondary);
+}
+
+/* ===== Table ===== */
+
+.nb-table-wrap {
+  width: 100%;
+  min-width: 0;
+}
+
+.nb-table-scroll {
+  max-width: 100%;
+  max-height: 24rem;
+  overflow: auto;
+  border: 1px solid var(--color-border-primary);
+  border-radius: 0.5rem;
+}
+
+.nb-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.nb-table th,
+.nb-table td {
+  padding: 0.375rem 0.75rem;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--color-border-primary);
+}
+
+.nb-table th {
+  position: sticky;
+  top: 0;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  background: var(--color-background-secondary);
+}
+
+.nb-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.nb-align-left {
+  text-align: left;
+}
+
+.nb-align-center {
+  text-align: center;
+}
+
+.nb-align-right {
+  text-align: right;
+}
+
+/* ===== Chart ===== */
+
+.nb-chart {
+  width: 100%;
+  min-width: 0;
+}
+
+.nb-chart-canvas {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.nb-chart-canvas svg {
+  display: block;
+}
+
+/* ===== Icon ===== */
+
+.nb-icon {
+  display: inline-block;
+  width: 1.5rem;
+  height: 1.5rem;
+  flex-shrink: 0;
+  vertical-align: middle;
+  fill: currentColor;
+}
+
+/* ===== Media ===== */
+
+.nb-image {
+  display: block;
+  max-width: 100%;
+  border-radius: 0.375rem;
+}
+
+.nb-image-icon {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
+.nb-image-avatar {
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 50%;
+}
+
+.nb-image-smallFeature {
+  width: 6rem;
+  height: 6rem;
+}
+
+.nb-image-mediumFeature {
+  width: 100%;
+  max-height: 12rem;
+}
+
+.nb-image-largeFeature {
+  width: 100%;
+  max-height: 24rem;
+}
+
+.nb-image-header {
+  width: 100%;
+  max-height: 10rem;
+}
+
+.nb-video {
+  display: block;
+  width: 100%;
+  border-radius: 0.375rem;
+}
+
+.nb-audio {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.nb-audio-description {
+  font-size: 0.8125rem;
+  color: var(--color-text-secondary);
+}
+
+.nb-media-missing {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.5rem;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.8125rem;
+  color: var(--color-text-secondary);
+  background: var(--color-background-secondary);
+  border: 1px dashed var(--color-border-primary);
+  border-radius: 0.375rem;
+}
+
+.nb-media-missing-compact {
+  width: 2.5rem;
+  height: 2.5rem;
+  padding: 0;
+}
+
+/* ===== Notice ===== */
+
+.nb-view-notice {
+  position: absolute;
+  z-index: 10;
+  max-width: min(20rem, 100%);
+  padding: 0.375rem 0.625rem;
+  font-size: 0.8125rem;
+  color: var(--color-text-primary);
+  background: var(--color-background-secondary);
+  border: 1px solid var(--color-border-primary);
+  border-radius: 0.375rem;
+}

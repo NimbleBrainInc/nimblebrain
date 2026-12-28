@@ -17,7 +17,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import { ConnectorCatalog } from "../../src/connectors/catalog/catalog.ts";
 import type { CatalogListing } from "../../src/connectors/catalog/types.ts";
 import {
   _resetConnectorsConfigForTest,
@@ -27,6 +26,8 @@ import { buildManagedConnectorRegistry } from "../../src/connectors/providers/re
 import { _resetSmitheryConfigForTest } from "../../src/connectors/providers/smithery/config.ts";
 import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
 import type { ConnectorRef } from "../../src/connectors/runtime/types.ts";
+import type { UserStore } from "../../src/identity/user.ts";
+import type { PermissionStore } from "../../src/permissions/permission-store.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
 import {
   createManageConnectorsTool,
@@ -34,12 +35,19 @@ import {
 } from "../../src/tools/connector-tools.ts";
 import { ToolRegistry } from "../../src/tools/registry.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
+import { connectorListPluginRuntime } from "../helpers/connector-list-catalog.ts";
+import {
+  installTestCredentialStore,
+  resetTestCredentialStore,
+} from "../helpers/credential-store.ts";
 import { fakeFetch } from "../helpers/fake-fetch.ts";
+import { makeIdentity } from "../helpers/identity.ts";
+import { stub } from "../helpers/stub.ts";
 import { seedWorkspace } from "../helpers/test-workspace.ts";
 
 const BASSETHOUND_ID = "ai.bassethound/mcp";
 const SERVER = "nimblebrain/bassethound";
-const ADMIN = { id: "usr_admin", name: "Admin", email: "admin@test" };
+const ADMIN = makeIdentity({ id: "usr_admin", displayName: "Admin", email: "admin@test" });
 
 function bassethoundEntry(): CatalogListing {
   return {
@@ -53,7 +61,7 @@ function bassethoundEntry(): CatalogListing {
       auth: "smithery",
       smithery: { server: SERVER },
     },
-  } as unknown as CatalogListing;
+  };
 }
 
 interface Harness {
@@ -65,12 +73,13 @@ interface Harness {
 
 function buildHarness(): Harness {
   const workDir = mkdtempSync(join(tmpdir(), "nb-smithery-install-"));
+  installTestCredentialStore(workDir);
   const wsId = "ws_0076759dbbe19fcc";
   const workspaceStore = new WorkspaceStore(workDir);
   // The catalog must PUBLISH the entry: a smithery install is permitted only for
-  // a server the operator's own catalog names, so an empty catalog would (now
-  // correctly) reject every install. This mirrors a real deployment pointing
-  // NB_CURATED_CATALOG_DIR at its brokered entries.
+  // a server the operator's own catalog names, so an empty catalog would reject
+  // every install. Read as a path catalog of bare connectors, as a deployment
+  // mounts its brokered entries.
   writeFileSync(
     join(workDir, "catalog.yaml"),
     [
@@ -93,24 +102,28 @@ function buildHarness(): Harness {
   const lifecycle = new ConnectorLifecycleManager(new NoopEventSink());
   const workspaceRegistry = new ToolRegistry();
 
-  const runtime = {
+  const runtime = stub<Runtime>({
     getWorkDir: () => workDir,
     getWorkspaceStore: () => workspaceStore,
-    getConnectorCatalog: () => new ConnectorCatalog(join(workDir, "catalog.yaml")),
+    ...connectorListPluginRuntime(join(workDir, "catalog.yaml"), {
+      workDir,
+      workspaces: workspaceStore,
+    }),
     getLifecycle: () => lifecycle,
     getRegistryForWorkspace: () => workspaceRegistry,
     getAllowInsecureRemotes: () => false,
     getEventSink: () => new NoopEventSink(),
-    getPermissionStore: () => ({
-      deleteConnector: async () => {},
-      listConnectorGrants: async () => ({}),
-      getConnectorGrants: async () => [],
-      revokeConnector: async () => {},
-    }),
-    getUserStore: () => ({ get: async () => null }),
+    getPermissionStore: () =>
+      stub<PermissionStore>({
+        deleteConnector: async () => {},
+        listConnectorGrants: async () => ({}),
+        getConnectorGrants: async () => [],
+        revokeConnector: async () => false,
+      }),
+    getUserStore: () => stub<UserStore>({ get: async () => null }),
     getConnectorInstancesForWorkspace: () => lifecycle.getInstances(),
     getManagedConnectorRegistry: () => buildManagedConnectorRegistry(),
-  } as unknown as Runtime;
+  });
 
   return { workDir, wsId, workspaceStore, runtime };
 }
@@ -120,7 +133,7 @@ function buildTool(h: Harness) {
     runtime: h.runtime,
     getIdentity: () => ADMIN,
     getWorkspaceId: () => h.wsId,
-  } as unknown as ManageConnectorsContext;
+  };
   return createManageConnectorsTool(ctx);
 }
 
@@ -159,6 +172,7 @@ afterEach(() => {
   _resetSmitheryConfigForTest();
   _resetConnectorsConfigForTest();
   globalThis.fetch = realFetch;
+  resetTestCredentialStore();
   rmSync(h.workDir, { recursive: true, force: true });
 });
 
@@ -284,7 +298,7 @@ describe("manage_connectors.install (smithery-auth)", () => {
     const result = await buildTool(h).handler({ action: "install", entry: forged, wsId: h.wsId });
 
     expect(result.isError).toBe(true);
-    expect(JSON.stringify(result.content)).toContain('not a recognized \\"smithery\\" connector');
+    expect((result.structuredContent as { error?: string }).error).toBe("NOT_IN_CATALOG");
     // The broker was never called, so no connection exists at the operator's account.
     expect(calls).toHaveLength(0);
     const ws = await h.workspaceStore.get(h.wsId);
@@ -307,8 +321,18 @@ describe("manage_connectors.install (smithery-auth)", () => {
 
     // The harness has no real MCP server, so the eager start fails — but that it
     // was ATTEMPTED is the assertion: the warning only exists on that path.
-    const structured = result.structuredContent as { warning?: string } | undefined;
+    const structured = result.structuredContent as
+      | { warning?: string; serverName?: string }
+      | undefined;
     expect(structured?.warning).toBeTruthy();
+    // The seed recorded the connection running; the failed start must undo that,
+    // or the Plugins page reads it as Connected.
+    const connection = h.runtime
+      .getLifecycle()
+      .getInstance(structured?.serverName ?? "", h.wsId)
+      ?.connections?.get("_workspace");
+    expect(connection?.state).toBe("dead");
+    expect(connection?.lastError).toBe(structured?.warning);
   });
 
   test("(e2) refuses when the broker returns no session coordinates", async () => {
@@ -338,14 +362,14 @@ describe("manage_connectors.install (smithery-auth)", () => {
         providerRef: { connectionId: "", namespace: "test-ns", baseUrl: "https://api.smithery.ai" },
       });
     }
-    const ctx = {
-      runtime: {
+    const ctx: ManageConnectorsContext = {
+      runtime: stub<Runtime>({
         ...h.runtime,
         getManagedConnectorRegistry: () => registry,
-      },
+      }),
       getIdentity: () => ADMIN,
       getWorkspaceId: () => h.wsId,
-    } as unknown as ManageConnectorsContext;
+    };
     const result = await createManageConnectorsTool(ctx).handler({
       action: "install",
       entry: bassethoundEntry(),

@@ -22,8 +22,10 @@
 //     relay in hooks/useServerNotificationRelay.ts
 //
 // NimbleBrain extensions (ai.nimblebrain/ namespace — no spec equivalent):
-//   ai.nimblebrain/action, ai.nimblebrain/keydown, ai.nimblebrain/request-file,
-//   ai.nimblebrain/location (in) and ai.nimblebrain/navigate (out)
+//   ai.nimblebrain/open, ai.nimblebrain/open-connector-settings,
+//   ai.nimblebrain/notify, ai.nimblebrain/keydown, ai.nimblebrain/request-file,
+//   ai.nimblebrain/upload-files, ai.nimblebrain/location (in) and
+//   ai.nimblebrain/navigate (out)
 //   Each is served only because it is declared: see host-capabilities.ts.
 // ---------------------------------------------------------------------------
 
@@ -36,22 +38,36 @@ import {
   type McpError,
   sendMcpRequest,
 } from "../mcp-bridge-client";
-import type { FileEntry } from "../types";
+import type { FileRecord } from "../types";
 import { openAppChannel } from "./app-channel";
 import {
-  ACTION_METHOD,
   HOST_STYLES_EXTENSION,
   KEYDOWN_METHOD,
   LOCATION_METHOD,
   NAVIGATE_METHOD,
   NOTIFY_METHOD,
+  OPEN_CONNECTOR_SETTINGS_METHOD,
+  OPEN_METHOD,
   REQUEST_FILE_METHOD,
   UPLOAD_FILES_APPS,
   UPLOAD_FILES_METHOD,
 } from "./extensions";
 import { buildHostCapabilities, TASKS_EXTENSION_ID } from "./host-capabilities";
 import { buildHostStyles, type UploadLimits } from "./host-extensions";
-import type { LoggingMessageNotification } from "./schemas";
+import { appWindowOf, onAppMessage, postToAppWindow } from "./iframe";
+import {
+  DEFAULT_PICKER_MAX_SIZE,
+  MAX_NOTICE_DESCRIPTION,
+  MAX_NOTICE_TITLE,
+  NOTICE_BURST,
+  NOTICE_LEVELS,
+  NOTICE_WINDOW_MS,
+} from "./limits";
+import type {
+  LoggingMessageNotification,
+  UiOpenConnectorSettingsMessage,
+  UiOpenMessage,
+} from "./schemas";
 import { getHostThemeMode, getModeExtensionTokens, getSpecThemeTokens } from "./theme";
 import type {
   AppNotice,
@@ -64,7 +80,6 @@ import type {
   ResourcesReadMessage,
   SynapseRequestFileMessage,
   SynapseUploadFilesMessage,
-  UiActionMessage,
   UiMessageMessage,
   UiToolResultError,
   UiToolResultResponse,
@@ -186,7 +201,7 @@ export function createBridge(
     // work (iframe.ts TODO in createAppIframe) that gives iframes a real
     // origin. The iframe→parent direction (where the real leak lives) is
     // hardened via `hostContext.origin` in the handshake response below.
-    iframe.contentWindow?.postMessage(data, "*");
+    postToAppWindow(iframe, data);
   }
 
   // A frame that makes a held one redundant takes its place rather than
@@ -210,7 +225,7 @@ export function createBridge(
   function handleMessage(event: MessageEvent): void {
     if (destroyed) return;
     // Security: only accept messages from this iframe's window
-    if (event.source !== iframe.contentWindow) return;
+    if (event.source !== appWindowOf(iframe)) return;
 
     const msg = event.data;
     if (!msg || typeof msg !== "object") return;
@@ -365,10 +380,12 @@ export function createBridge(
         break;
 
       // -----------------------------------------------------------------
-      // Extension: ai.nimblebrain/action — semantic host actions
+      // Extension: ai.nimblebrain/open (what a URI names) and
+      // ai.nimblebrain/open-connector-settings (the sender's own)
       // -----------------------------------------------------------------
-      case ACTION_METHOD:
-        handleSynapseAction(msg.params, callbacks, appName);
+      case OPEN_METHOD:
+      case OPEN_CONNECTOR_SETTINGS_METHOD:
+        void answerOpen(msg, callbacks, appName, postToIframe);
         break;
 
       // -----------------------------------------------------------------
@@ -434,7 +451,7 @@ export function createBridge(
     }
   }
 
-  window.addEventListener("message", handleMessage);
+  const stopListening = onAppMessage(iframe, handleMessage);
 
   return {
     sendToolResult(result: ExtAppsToolResultNotification["params"]): void {
@@ -480,7 +497,7 @@ export function createBridge(
       offScreenBridges.delete(stateKey);
       screenObserver?.disconnect();
       closeChannel();
-      window.removeEventListener("message", handleMessage);
+      stopListening();
     },
   };
 }
@@ -511,13 +528,6 @@ function supersedes(next: unknown, prev: unknown): boolean {
   if (a.method === "ui/notifications/host-context-changed") return true;
   return JSON.stringify(next) === JSON.stringify(prev);
 }
-
-const NOTICE_LEVELS = new Set(["success", "info", "warning", "error"]);
-const MAX_NOTICE_TITLE = 120;
-const MAX_NOTICE_DESCRIPTION = 500;
-/** At most this many notices per app in any window of `NOTICE_WINDOW_MS`. */
-const NOTICE_BURST = 5;
-const NOTICE_WINDOW_MS = 10_000;
 
 /** A per-bridge limiter: true while the app is within its notice budget. */
 export function createNoticeLimiter(now: () => number = Date.now): () => boolean {
@@ -849,8 +859,8 @@ function handleResourcesRead(
   // the wire (`readResourceViaMcp`). The URI itself passes through verbatim;
   // SSRF safety lives in the connector.
   readResourceViaMcp(appName, params.uri)
-    .then((result) => {
-      postToIframe({ jsonrpc: "2.0", id, result });
+    .then((answer) => {
+      postToIframe(toIframe(id, answer));
     })
     .catch((err: unknown) => {
       const errorMsg = err instanceof Error ? err.message : "Resource read failed";
@@ -895,8 +905,7 @@ function handleResourceListing(
 
   sendMcpRequest(method, request)
     .then((answer) => {
-      if ("error" in answer) throw new Error(answer.error.message);
-      postToIframe({ jsonrpc: "2.0", id, result: answer.result });
+      postToIframe(toIframe(id, answer));
     })
     .catch((err: unknown) => {
       const errorMsg = err instanceof Error ? err.message : "Resource listing failed";
@@ -975,29 +984,43 @@ function handleUpdateModelContext(
 }
 
 /**
- * Handle an ai.nimblebrain/action: invoke onAction, or dispatch an `nb:action`
- * event when no callback is wired. The shell resolves the action by name.
- *
- * `serverName` is the server whose view sent the action, set here and last so
- * a param of the same name from the app cannot replace it. An action about
- * "this connector" reads it; the app never names itself.
+ * Answer an open request once the shell has acted: `{}` when the destination
+ * is on screen, or an error carrying the shell's reason. Settings are always
+ * the sender's own: the connector is `appName`, never a param. A bridge with no
+ * shell behind it refuses at once rather than leaving the app's request waiting.
  */
-function handleSynapseAction(
-  params: UiActionMessage["params"],
+async function answerOpen(
+  msg: UiOpenMessage | UiOpenConnectorSettingsMessage,
   callbacks: BridgeCallbacks | undefined,
   appName: string,
-): void {
-  const { action, ...rest } = params;
-  const actionParams = { ...rest, serverName: appName };
-  if (callbacks?.onAction) {
-    callbacks.onAction(action, actionParams);
+  postToIframe: (msg: unknown) => void,
+): Promise<void> {
+  const { id } = msg;
+  const onOpen = callbacks?.onOpen;
+  const onOpenSettings = callbacks?.onOpenConnectorSettings;
+  let run: (() => Promise<void>) | undefined;
+  if (msg.method === OPEN_METHOD) {
+    const { uri } = msg.params;
+    run = onOpen && (() => onOpen(uri));
   } else {
-    window.dispatchEvent(new CustomEvent("nb:action", { detail: { action, ...actionParams } }));
+    run = onOpenSettings && (() => onOpenSettings(appName));
+  }
+  if (!run) {
+    postToIframe({
+      jsonrpc: "2.0",
+      id,
+      error: { code: -32601, message: "Opening is not served here" },
+    });
+    return;
+  }
+  try {
+    await run();
+    postToIframe({ jsonrpc: "2.0", id, result: {} });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    postToIframe({ jsonrpc: "2.0", id, error: { code: -32602, message } });
   }
 }
-
-/** The picker's per-file cap when the host supplies no upload limits. */
-const DEFAULT_PICKER_MAX_SIZE = 26_214_400; // 25 MB
 
 /**
  * The host's upload limits, or `undefined` when it supplies none. Wrapped for
@@ -1171,16 +1194,14 @@ async function callToolViaMcp(
   //      it does for reads, so `/mcp` knows the call is this app's and holds it
   //      to the MCP Apps app scope: a tool whose `ui.visibility` lacks "app" is
   //      refused there, since only the runtime knows each tool's visibility.
-  //      A personal connector's marker needs no special handling here, and that
-  //      is a property of the code rather than an assumption. `server` is the
-  //      name the iframe was mounted under, which comes from
-  //      `appNameFromToolName` — and that KEEPS the marker. So if a connector
-  //      ever does mount an iframe, `my_gmail__send` goes out marked and lands on
-  //      the identity door. Today none can: a `ui://` read resolves through
-  //      `readIdentityAppResource` (kernel identity sources) or `readAppResource`
-  //      (the workspace registry) and a connector is in neither, so
-  //      `BlockTimeline` refuses to mount one. Both halves fail safe; neither
-  //      relies on the other.
+  //      A personal connector's marker needs no special handling here.
+  //      `server` is the name the iframe was mounted under, which comes from
+  //      `appNameFromToolName` and KEEPS the marker, so a personal app's
+  //      `my_gmail__send` goes out marked: `/mcp` routes it through the
+  //      identity door to the caller's own granted connection, and its reads
+  //      and listings resolve `my_gmail` there too. A personal app cannot name
+  //      the workspace's `gmail__*` (another server, refused above and on
+  //      `/mcp`), and a workspace app cannot name `my_gmail__*`.
   const qualifiedName = params.name.includes("__") ? params.name : `${server}__${params.name}`;
   if (!getActiveWorkspaceId()) {
     return {
@@ -1207,20 +1228,18 @@ async function callToolViaMcp(
 
 /**
  * Forward a `resources/read` to `/mcp`, scoped to `server` — the calling app's
- * own. Resolves the ReadResourceResult (`{ contents }`); a JSON-RPC error from
- * `/mcp` rejects with its message.
+ * own. Resolves `/mcp`'s answer: the ReadResourceResult (`{ contents }`), or
+ * its JSON-RPC error with code and `data` intact.
  */
-async function readResourceViaMcp(server: string, uri: string): Promise<Record<string, unknown>> {
+async function readResourceViaMcp(server: string, uri: string): Promise<McpAnswer> {
   // `server` goes on the wire under `RESOURCE_SOURCE_META_KEY`, as it does for
   // listings, and `/mcp` reads from that one source. It is the only thing that
   // can: the bridge sends every iframe's requests as one client, so without it
   // a read resolves across the whole workspace and the user's files.
-  const answer = await sendMcpRequest("resources/read", {
+  return sendMcpRequest("resources/read", {
     uri,
     _meta: { [RESOURCE_SOURCE_META_KEY]: server },
   });
-  if ("error" in answer) throw new Error(answer.error.message);
-  return answer.result;
 }
 
 // ---------------------------------------------------------------------------
@@ -1300,7 +1319,7 @@ function filterHostContextForSpec(ctx: Record<string, unknown>): Record<string, 
 /**
  * Open the OS file picker, then upload the selected files to the
  * workspace file store via `POST /v1/workspaces/:wsId/resources`. Returns the
- * persisted `FileEntry` entries — bytes never traverse the
+ * persisted `FileRecord` entries — bytes never traverse the
  * iframe-bridge boundary, so files of any size the server's
  * `maxFileSize` allows work without base64 inflation or hitting the
  * 1 MB tool-call JSON cap.
@@ -1372,7 +1391,7 @@ async function pickFiles(
  * `result.files` alone, so a result field would never reach the app.
  */
 interface RequestFileResult {
-  files: FileEntry[];
+  files: FileRecord[];
 }
 
 interface RequestFileRefusal extends RequestFileResult {

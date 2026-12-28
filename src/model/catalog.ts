@@ -1,13 +1,17 @@
 /**
- * Model Catalog — provides model metadata, pricing, and capabilities.
+ * Model Catalog — provides model metadata, pricing, capabilities, and how each
+ * model accepts a reasoning instruction.
  *
- * Data is vendored from models.dev at build time (catalog-data.json).
- * Run `bun run sync-models` to refresh.
+ * The catalog is nimblebrain-agent's (ADR-0082): `agent-catalog.v1.json` is a
+ * copy of the document the pinned agent release publishes
+ * (`catalog/v1/catalog.json`), updated with the pin and never by hand. This
+ * module reads it to price usage, size runs and list models, adds the models a
+ * deployment's config defines, and filters it to what an installation offers.
  */
 
 import { log } from "../observability/log.ts";
-import catalogData from "./catalog-data.json";
-import nebiusData from "./catalog-nebius.json";
+import agentCatalog from "./agent-catalog.v1.json";
+import type { LocalProviderConfig } from "./registry.ts";
 
 // ============================================================================
 // Types
@@ -23,6 +27,24 @@ export interface ModelCost {
   /** USD per 1M cache write tokens */
   cacheWrite?: number;
   /** USD per 1M reasoning tokens */
+  reasoning?: number;
+  /**
+   * Rate cards for longer prompts, ascending by `aboveInputTokens`. A call
+   * whose prompt (every input-side token, cached or not) exceeds a tier's
+   * threshold bills every bucket at that tier's rates instead of the base
+   * ones. Absent for a model with one rate card.
+   */
+  tiers?: ModelCostTier[];
+}
+
+/** One prompt-length rate card; the rates have the same units as `ModelCost`. */
+export interface ModelCostTier {
+  /** The tier applies to a call whose prompt is longer than this many tokens. */
+  aboveInputTokens: number;
+  input: number;
+  output: number;
+  cacheRead?: number;
+  cacheWrite?: number;
   reasoning?: number;
 }
 
@@ -53,26 +75,115 @@ export interface CatalogModel {
   deprecated?: boolean;
 }
 
+/**
+ * One model's reasoning control, as the agent's catalog records it. `control`
+ * names the dialect: `effort` (a tier from a set), `level` (a Gemini 3
+ * `thinkingLevel` from a set), `budget` (a token budget, with a range where the
+ * provider publishes one), `adaptive` (Anthropic's adaptive-only shape, which
+ * rejects a budget), `fixed` (reasons, takes no parameter), `unmeasured`
+ * (reasons, and gets the provider's `defaultReasoning`).
+ */
+export type Reasoning =
+  | { control: "effort"; efforts: string[] }
+  | { control: "level"; levels: string[] }
+  | { control: "budget"; min?: number; max?: number; canDisable?: boolean }
+  | { control: "adaptive" }
+  | { control: "fixed" }
+  | { control: "unmeasured"; reason: string };
+
 // ============================================================================
 // Catalog
 // ============================================================================
 
 type CatalogData = Record<
   string,
-  { name: string; models: Record<string, Omit<CatalogModel, "provider">> }
+  {
+    name: string;
+    defaultReasoning?: Reasoning;
+    models: Record<string, DocumentModel>;
+  }
 >;
 
-// Nebius metadata comes from the account's own `/v1/models` API via
-// `bun run sync-nebius`, not from models.dev, and lands in catalog-nebius.json
-// to be merged here. models.dev does carry a `nebius` entry, but it is
-// community-maintained and drifts from what a given account actually serves —
-// it omits ids this account serves, lists ids it doesn't, and includes
-// 8K-context `-fast` variants that the sync's own context floor exists to
-// reject. The account API is the source of record for a gateway whose lineup is
-// account- and tier-specific. Keeping this out of catalog-data.json means
-// `bun run sync-models` (which rewrites only the models.dev-backed providers)
-// can never clobber it.
-const data = { ...catalogData, ...nebiusData } as CatalogData;
+/**
+ * A model as the document carries it. Its `reasoning` entry is read by the
+ * lookups below and left off the `CatalogModel` this module returns, which the
+ * API serves as is.
+ */
+type DocumentModel = Omit<CatalogModel, "provider"> & { reasoning?: Reasoning };
+
+/** The model a lookup returns: the document's entry under its provider, without `reasoning`. */
+function toCatalogModel(m: DocumentModel, provider: string): CatalogModel {
+  const { reasoning: _reasoning, ...model } = m;
+  return { ...model, provider };
+}
+
+/** The catalog document's major version this module reads. */
+const CATALOG_MAJOR = 1;
+
+/**
+ * The agent's catalog document, refused at load when it is another major: a
+ * major version removes or repurposes a field, so a copy of one would be read
+ * wrongly rather than fail. The unit test holds the copy to the pinned release.
+ */
+function readCatalog(doc: unknown): CatalogData {
+  const { version, providers } = doc as { version?: unknown; providers?: unknown };
+  const major = typeof version === "string" ? Number(version.split(".")[0]) : Number.NaN;
+  if (major !== CATALOG_MAJOR || typeof providers !== "object" || providers === null) {
+    throw new Error(
+      `[catalog] agent-catalog.v1.json has version ${String(version)}; this runtime reads ${CATALOG_MAJOR}.x`,
+    );
+  }
+  return providers as CatalogData;
+}
+
+const data: CatalogData = readCatalog(agentCatalog);
+
+/**
+ * Models a deployment's config defines, which no bundled catalog can know: a
+ * local model server's models, whose limits come from the operator. Read before
+ * the bundled data, so budgets, output caps, pricing and the picker treat them
+ * as any other model. Set once at boot (`setConfiguredModels`).
+ */
+const configured: CatalogData = {};
+
+function providerData(provider: string): CatalogData[string] | undefined {
+  return configured[provider] ?? data[provider];
+}
+
+/** Replace a provider's configured models; an empty list removes the provider. */
+export function setConfiguredModels(
+  provider: string,
+  name: string,
+  models: Omit<CatalogModel, "provider">[],
+): void {
+  if (models.length === 0) {
+    delete configured[provider];
+    return;
+  }
+  configured[provider] = { name, models: Object.fromEntries(models.map((m) => [m.id, m])) };
+}
+
+/** A local server's context window when the config gives none. */
+export const DEFAULT_LOCAL_CONTEXT_WINDOW = 32_768;
+
+/**
+ * The catalog entries for `providers.local`: each model it serves, with the
+ * configured window, an output cap of a quarter of it (at most 8,192) unless one
+ * is given, tool calling, text in and out, and no price, since it runs on the
+ * operator's own hardware.
+ */
+export function localCatalogModels(cfg: LocalProviderConfig): Omit<CatalogModel, "provider">[] {
+  const context = cfg.contextWindow ?? DEFAULT_LOCAL_CONTEXT_WINDOW;
+  const output = cfg.maxOutputTokens ?? Math.min(8_192, Math.floor(context / 4));
+  return (cfg.models ?? []).map((id) => ({
+    id,
+    name: id,
+    cost: { input: 0, output: 0 },
+    limits: { context, output },
+    capabilities: { toolCall: true, reasoning: false, attachment: false },
+    modalities: { input: ["text"], output: ["text"] },
+  }));
+}
 
 /**
  * Reverse lookup: bare model id → owning provider. Built once at module
@@ -109,11 +220,11 @@ const idToProvider: Map<string, string> = (() => {
  * Returns undefined if not in catalog.
  */
 export function getModel(provider: string, modelId: string): CatalogModel | undefined {
-  const p = data[provider];
+  const p = providerData(provider);
   if (!p) return undefined;
   const m = p.models[modelId];
   if (!m) return undefined;
-  return { ...m, provider };
+  return toCatalogModel(m, provider);
 }
 
 /**
@@ -141,10 +252,10 @@ export function findProviderForModelId(modelId: string): string | null {
  * List all models for a provider. Optionally filter by an allowlist.
  */
 export function listModels(provider: string, allowedModelIds?: string[]): CatalogModel[] {
-  const p = data[provider];
+  const p = providerData(provider);
   if (!p) return [];
   const entries = Object.values(p.models);
-  const models = entries.map((m) => ({ ...m, provider }));
+  const models = entries.map((m) => toCatalogModel(m, provider));
   if (allowedModelIds && allowedModelIds.length > 0) {
     return models.filter((m) => allowedModelIds.includes(m.id));
   }
@@ -153,12 +264,12 @@ export function listModels(provider: string, allowedModelIds?: string[]): Catalo
 
 /** List all provider IDs in the catalog. */
 export function listProviders(): string[] {
-  return Object.keys(data);
+  return [...new Set([...Object.keys(data), ...Object.keys(configured)])];
 }
 
 /** Get provider display name. */
 export function getProviderName(provider: string): string {
-  return data[provider]?.name ?? provider;
+  return providerData(provider)?.name ?? provider;
 }
 
 /**
@@ -182,7 +293,7 @@ export function isModelAllowed(
  * Get the list of available models for configured providers, respecting
  * allowlists. Deprecated models are excluded — this feeds the settings
  * model picker, and a model the upstream provider has shut down (e.g.
- * `openai:gpt-5.3-chat-latest`, retired 2026-08-10) must not be
+ * `openai:gpt-4-turbo`) must not be
  * re-selectable. `listModels` stays honest as "all models for a provider";
  * the "available to pick" filter lives here. Note this does not retroactively
  * fix a slot already pointing at a deprecated model — that override must be
@@ -237,6 +348,47 @@ export function isModelInPolicy(qualifiedModel: string, allowed?: string[]): boo
 }
 
 /**
+ * Working models this runtime does not offer by default, by `provider:id`. The
+ * agent's catalog lists every model that works; which of them an installation
+ * offers is the runtime's decision, made here. An operator who names one in a
+ * provider's `models` allowlist offers it.
+ */
+const NOT_OFFERED: ReadonlySet<string> = new Set([
+  // Anthropic's premium research tier ($10/$50 per 1M): not offered on the platform.
+  "anthropic:claude-fable-5",
+  "anthropic:claude-fable-5-1",
+  // GreenPT's response-style variants of glm-5.2: the same model and price under
+  // a house writing style. A style is a prompt concern, not a model choice, and
+  // nine of them would crowd the picker around the one model they share.
+  ...[
+    "caveman",
+    "caveman-lite",
+    "caveman-ultra",
+    "honey",
+    "honey-lite",
+    "honey-ultra",
+    "ponytail",
+    "ponytail-lite",
+    "ponytail-ultra",
+  ].map((style) => `greenpt:glm-5.2-${style}`),
+  // Workers AI refuses these on the Workers Free plan (403, "not available on
+  // the Workers Free plan"), the plan a new Cloudflare account starts on, so
+  // offering them by default offers models that fail. A paid account can call
+  // them, and offers them by naming them in its allowlist.
+  "cloudflare:@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+  "cloudflare:@cf/thinkingmachines/inkling-2-small",
+  "cloudflare:@cf/zai-org/glm-5.3",
+]);
+
+/**
+ * Whether the runtime offers this model by default. A model named in the
+ * provider's allowlist is the operator's choice, and is offered.
+ */
+function isOffered(provider: string, modelId: string, allowlist?: string[]): boolean {
+  return !NOT_OFFERED.has(`${provider}:${modelId}`) || (allowlist?.includes(modelId) ?? false);
+}
+
+/**
  * The models a deployment will offer for selection.
  *
  * Filtered, not flagged — and only here. `listModels` and `getModelByString`
@@ -250,7 +402,11 @@ export function getAvailableModels(
   const result: Record<string, CatalogModel[]> = {};
   for (const [provider, config] of Object.entries(configuredProviders)) {
     result[provider] = listModels(provider, config.models).filter(
-      (m) => !m.deprecated && isChatCapable(m) && isModelInPolicy(`${provider}:${m.id}`, allowed),
+      (m) =>
+        !m.deprecated &&
+        isChatCapable(m) &&
+        isOffered(provider, m.id, config.models) &&
+        isModelInPolicy(`${provider}:${m.id}`, allowed),
     );
   }
   return result;
@@ -275,25 +431,78 @@ export function getProviderFromModel(modelString: string): string {
   return parseModelString(modelString).provider;
 }
 
+// ============================================================================
+// Reasoning
+//
+// Each model's `reasoning` entry is a fact the agent's catalog records. These
+// lookups read it in the shapes the engine's builders take; how a requested
+// effort becomes provider options stays in the engine. Each keys on the bare
+// model id and reads its own provider's models, whatever provider the string
+// names (only `supportsEnabledThinking` reads the provider).
+// ============================================================================
+
+/** Gemini 3's thinking-level ladder, ascending. */
+export const GOOGLE_THINKING_LEVELS = ["minimal", "low", "medium", "high"] as const;
+export type GoogleThinkingLevel = (typeof GOOGLE_THINKING_LEVELS)[number];
+
+/** OpenAI's effort ladder as the platform can express it, ascending. */
+export const OPENAI_EFFORTS = ["low", "medium", "high"] as const;
+export type OpenAIEffort = (typeof OPENAI_EFFORTS)[number];
+
 /**
- * Anthropic model IDs that reject `thinking.type=enabled` and require
- * `thinking.type=adaptive` plus `output_config.effort` instead. Hardcoded
- * (not synced from models.dev — that source doesn't track this
- * distinction). Add new IDs here when Anthropic ships them.
- *
- * Matched by exact id. The catalog carries no dated variants for these
- * models, so exact match suffices; a dated id (e.g. `claude-opus-4-8-20260101`)
- * would fall through to the `enabled` shape and 400 — add it here if
- * models.dev ever emits one.
+ * Every tier OpenAI accepts on the wire. `minimal` sits below the ladder and is
+ * deliberately not in OPENAI_EFFORTS: it is reachable only by a caller that
+ * asks for it by name, never by stepping down from a requested depth.
  */
-const ADAPTIVE_ONLY_THINKING_MODELS: ReadonlySet<string> = new Set([
-  "claude-opus-4-7",
-  "claude-opus-4-8",
-  "claude-opus-5",
-  "claude-opus-5-5",
-  "claude-sonnet-5",
-  "claude-sonnet-5-5",
-]);
+export type OpenAIWireEffort = OpenAIEffort | "minimal";
+
+/** xAI's effort ladder as the platform can express it, ascending. */
+export const XAI_EFFORTS = ["low", "medium", "high"] as const;
+export type XAIEffort = (typeof XAI_EFFORTS)[number];
+
+/**
+ * Every tier xAI accepts on the wire. `none` sits below the ladder, the same
+ * split as OpenAI's `minimal`. Unlike `minimal`, `none` suppresses reasoning
+ * (`reasoning_tokens: 0`), so it is the only tier that can implement
+ * `thinking: "off"`.
+ */
+export type XAIWireEffort = XAIEffort | "none";
+
+/** GreenPT's effort ladder as the platform can express it, ascending. */
+export const GREENPT_EFFORTS = ["low", "medium", "high"] as const;
+export type GreenptEffort = (typeof GREENPT_EFFORTS)[number];
+
+/**
+ * Every tier GreenPT accepts on the wire. `none` and `minimal` sit below the
+ * ladder; `none` suppresses reasoning, so it implements `thinking: "off"` where
+ * a model takes it.
+ */
+export type GreenptWireEffort = GreenptEffort | "none" | "minimal";
+
+/**
+ * A model's reasoning entry, or its provider's default when it has none or is
+ * unmeasured.
+ */
+function reasoningOf(provider: string, modelId: string): Reasoning | undefined {
+  const p = data[provider];
+  const own = p?.models[modelId]?.reasoning;
+  return own && own.control !== "unmeasured" ? own : p?.defaultReasoning;
+}
+
+/** Reasoning models of `provider` with no reasoning entry at all, sorted. */
+function unclassifiedReasoningModels(provider: string): string[] {
+  return Object.values(data[provider]?.models ?? {})
+    .filter((m) => m.capabilities.reasoning && !m.reasoning)
+    .map((m) => m.id)
+    .sort();
+}
+
+/** Models of `provider` whose own entry is one of `controls`. */
+function modelIdsWith(provider: string, controls: Reasoning["control"][]): string[] {
+  return Object.values(data[provider]?.models ?? {})
+    .filter((m) => m.reasoning && controls.includes(m.reasoning.control))
+    .map((m) => m.id);
+}
 
 /**
  * Whether the model accepts Anthropic's `thinking.type=enabled` shape.
@@ -308,12 +517,8 @@ const ADAPTIVE_ONLY_THINKING_MODELS: ReadonlySet<string> = new Set([
 export function supportsEnabledThinking(modelString: string): boolean {
   const { provider, modelId } = parseModelString(modelString);
   if (provider !== "anthropic") return true;
-  return !ADAPTIVE_ONLY_THINKING_MODELS.has(modelId);
+  return reasoningOf("anthropic", modelId)?.control !== "adaptive";
 }
-
-/** Gemini 3's thinking-level ladder, ascending. */
-export const GOOGLE_THINKING_LEVELS = ["minimal", "low", "medium", "high"] as const;
-export type GoogleThinkingLevel = (typeof GOOGLE_THINKING_LEVELS)[number];
 
 /**
  * How a Google model accepts a reasoning instruction. The two dialects do not
@@ -324,273 +529,123 @@ export type GoogleThinkingSupport =
   | { dialect: "level"; levels: ReadonlySet<GoogleThinkingLevel> }
   | { dialect: "budget"; min: number; max: number; canDisable: boolean };
 
-/**
- * Per-model reasoning support for Google, hand-maintained from Google's
- * thinking docs. models.dev doesn't carry it, and — unlike Anthropic's split —
- * it is not even uniform within a generation: `gemini-3.7-flash` has no
- * `minimal`, while `gemini-3.6-flash` before it accepts all four, and
- * `gemini-2.5-pro` cannot disable thinking at all where the flash models can.
- *
- * Deriving this from the model id was tried and is wrong twice over: a version
- * prefix can't express a per-model level set, and it silently misses the
- * `-latest` aliases and the non-`gemini-` reasoning entries (deep-research-*).
- *
- * A model absent from this table gets NO thinking options — exactly what every
- * Google model got before this wiring existed. Guessing a dialect is how a
- * stock install starts returning 400s.
- *
- * Coverage is deliberately partial, and the rule is exactly one thing: an
- * entry exists when Google publishes that model's support. Note that "Google
- * publishes it" spans more than one page — the thinking guide and the Gemini 3
- * guide carry different tables, and a model absent from one can be listed in
- * the other. Check both before concluding a model is undocumented.
- *
- * Two categories stay out regardless. The `-latest` aliases (`gemini-flash-
- * latest`, `gemini-flash-lite-latest`) point at a moving target, so any level
- * set pinned to them expires silently on Google's schedule rather than ours.
- * And models with no published support at all — `deep-research-*`,
- * `gemini-robotics-*`, the tts/live variants — run at their own default until
- * there is something to cite. Adding a row from a sibling's values would be
- * the guesswork this table replaced.
- */
-const GOOGLE_THINKING: Record<string, GoogleThinkingSupport> = {
-  "gemini-3.8-flash": { dialect: "level", levels: new Set(["low", "medium", "high"]) },
-  "gemini-3.7-flash": { dialect: "level", levels: new Set(["low", "medium", "high"]) },
-  "gemini-3.6-flash": { dialect: "level", levels: new Set(GOOGLE_THINKING_LEVELS) },
-  "gemini-3.5-flash": { dialect: "level", levels: new Set(GOOGLE_THINKING_LEVELS) },
-  "gemini-3.5-flash-lite": { dialect: "level", levels: new Set(GOOGLE_THINKING_LEVELS) },
-  "gemini-3-flash-preview": { dialect: "level", levels: new Set(GOOGLE_THINKING_LEVELS) },
-  "gemini-3.1-pro-preview": { dialect: "level", levels: new Set(["low", "medium", "high"]) },
-  "gemini-3.1-flash-lite": { dialect: "level", levels: new Set(GOOGLE_THINKING_LEVELS) },
-  "gemini-3.1-flash-lite-image": { dialect: "level", levels: new Set(["minimal", "high"]) },
-  // The 2.5 rows are budget-shaped on purpose. Google's thinking page now
-  // shows these three in the same levels table as Gemini 3, but its 2.5
-  // reference states plainly that the 2.5 series does not support
-  // `thinkingLevel` and takes `thinkingBudget` instead — and the budget path
-  // is what the installed adapter and the live API accept. Left as budget
-  // until the two agree; don't "correct" these from the levels table alone.
-  "gemini-2.5-pro": { dialect: "budget", min: 128, max: 32768, canDisable: false },
-  "gemini-2.5-flash": { dialect: "budget", min: 0, max: 24576, canDisable: true },
-  "gemini-2.5-flash-lite": { dialect: "budget", min: 512, max: 24576, canDisable: true },
-};
+function toGoogleSupport(r: Reasoning | undefined): GoogleThinkingSupport | undefined {
+  if (r?.control === "level") {
+    return { dialect: "level", levels: new Set(r.levels as GoogleThinkingLevel[]) };
+  }
+  // The agent's catalog build refuses a Google budget without all three.
+  if (r?.control === "budget" && r.min !== undefined && r.max !== undefined) {
+    return { dialect: "budget", min: r.min, max: r.max, canDisable: r.canDisable ?? false };
+  }
+  return undefined;
+}
 
-/** The model ids this table classifies. Exposed so tests can check each one is real. */
+/** Each lookup's answers, built once from the catalog so a call allocates nothing. */
+function answers<T>(provider: string, toAnswer: (r: Reasoning | undefined) => T) {
+  const byId = new Map<string, T>();
+  for (const id of Object.keys(data[provider]?.models ?? {})) {
+    byId.set(id, toAnswer(reasoningOf(provider, id)));
+  }
+  const fallback = toAnswer(data[provider]?.defaultReasoning);
+  return (modelString: string): T => {
+    const { modelId } = parseModelString(modelString);
+    return byId.has(modelId) ? (byId.get(modelId) as T) : fallback;
+  };
+}
+
+/** An effort entry's tiers; a `fixed` model reasons and takes none. */
+function toEfforts<E extends string>(r: Reasoning | undefined): ReadonlySet<E> | undefined {
+  if (r?.control === "effort") return new Set(r.efforts as E[]);
+  if (r?.control === "fixed") return new Set();
+  return undefined;
+}
+
+const googleSupport = answers("google", toGoogleSupport);
+const openaiEfforts = answers(
+  "openai",
+  (r) => toEfforts<OpenAIWireEffort>(r) ?? new Set<OpenAIWireEffort>(OPENAI_EFFORTS),
+);
+const xaiEfforts = answers("xai", (r) => toEfforts<XAIWireEffort>(r));
+const greenptEfforts = answers("greenpt", (r) => toEfforts<GreenptWireEffort>(r));
+
+/** The Google model ids with a recorded dialect. Exposed so tests can check each one is real. */
 export function googleThinkingModelIds(): string[] {
-  return Object.keys(GOOGLE_THINKING);
+  return modelIdsWith("google", ["level", "budget"]);
 }
 
 /**
- * How this Google model accepts a reasoning instruction, or `undefined` when we
- * have no verified answer — in which case the engine sends nothing.
+ * How this Google model accepts a reasoning instruction, or `undefined` when
+ * Google publishes no answer — in which case the engine sends nothing.
  */
 export function googleThinkingSupport(modelString: string): GoogleThinkingSupport | undefined {
-  const { modelId } = parseModelString(modelString);
-  return GOOGLE_THINKING[modelId];
+  return googleSupport(modelString);
 }
 
-/** OpenAI's effort ladder as the platform can express it, ascending. */
-export const OPENAI_EFFORTS = ["low", "medium", "high"] as const;
-export type OpenAIEffort = (typeof OPENAI_EFFORTS)[number];
-
 /**
- * Every tier OpenAI accepts on the wire. `minimal` sits below the ladder and is
- * deliberately not in OPENAI_EFFORTS: it is reachable only by a caller that
- * asks for it by name, never by stepping down from a requested depth.
- */
-export type OpenAIWireEffort = OpenAIEffort | "minimal";
-
-/**
- * Effort ladder per OpenAI model, measured against `POST /v1/responses` rather
- * than taken from docs. Every reachable catalog reasoning model is listed,
- * restricted or not — presence means "someone measured this", which is what
- * `openaiUnmeasuredReasoningModels` below checks. Absent means unmeasured, and
- * the lookup falls back to the full ladder, so a model `sync-models` adds is
- * permissive by default until the coverage test forces a measurement.
- *
- * Restriction is per-model exactly as on Gemini 3, and the adapter doesn't gate
- * it — it forwards the string and the API rejects it. `gpt-5-pro` is the one
- * that bites with no configuration at all: it rejects `medium`, which is
- * `DEFAULT_THINKING_EFFORT`, so a slot pointed at it 400s on every call.
- * `gpt-5.2-chat-latest` is the one that breaks the shape the rest suggest —
- * bounded from above as well as below, and not a `-pro` model — so don't read
- * the restrictions as a `-pro` rule and skip measuring the rest.
- */
-const FULL_LADDER: ReadonlySet<OpenAIWireEffort> = new Set(OPENAI_EFFORTS);
-/** The three models that also take the sub-`low` `minimal` tier. */
-const FULL_PLUS_MINIMAL: ReadonlySet<OpenAIWireEffort> = new Set([...OPENAI_EFFORTS, "minimal"]);
-
-const OPENAI_EFFORT_SUPPORT: Record<string, ReadonlySet<OpenAIWireEffort>> = {
-  // Restricted — measured rejections.
-  "gpt-5-pro": new Set(["high"]),
-  "gpt-5.2-pro": new Set(["medium", "high"]),
-  "gpt-5.4-pro": new Set(["medium", "high"]),
-  "gpt-5.5-pro": new Set(["medium", "high"]),
-  // Deprecated, and hidden from the picker — but a pinned `providers.openai.models`
-  // entry still resolves it, and it still rejects `low` and `high` on the wire.
-  // Drop this row once models.dev stops carrying the model (OpenAI shutdown 2026-08-10).
-  "gpt-5.2-chat-latest": new Set(["medium"]),
-
-  // Measured and unrestricted — 23 of the 28 reachable models.
-  "gpt-5": FULL_PLUS_MINIMAL,
-  "gpt-5-mini": FULL_PLUS_MINIMAL,
-  "gpt-5-nano": FULL_PLUS_MINIMAL,
-  "gpt-5.1": FULL_LADDER,
-  "gpt-5.2": FULL_LADDER,
-  "gpt-5.3-codex": FULL_LADDER,
-  "gpt-5.4": FULL_LADDER,
-  "gpt-5.4-mini": FULL_LADDER,
-  "gpt-5.4-nano": FULL_LADDER,
-  "gpt-5.5": FULL_LADDER,
-  "gpt-5.6": FULL_LADDER,
-  "gpt-5.6-luna": FULL_LADDER,
-  "gpt-5.6-sol": FULL_LADDER,
-  "gpt-5.6-terra": FULL_LADDER,
-  "gpt-6-astra": FULL_LADDER,
-  "gpt-6-luna": FULL_LADDER,
-  "gpt-6-sol": FULL_LADDER,
-  o1: FULL_LADDER,
-  "o1-pro": FULL_LADDER,
-  o3: FULL_LADDER,
-  "o3-mini": FULL_LADDER,
-  "o3-pro": FULL_LADDER,
-  "o4-mini": FULL_LADDER,
-};
-
-/**
- * Reasoning models the API will not serve for this account — both return
- * "model does not exist" at every tier, so their ladder cannot be measured.
- *
- * This does NOT make them restricted: they are absent from the support map, so
- * a lookup still returns the full ladder. Its only effect is to exempt them
- * from the coverage guard below, which would otherwise fail CI forever over
- * models nobody can reach. Both are still offered in the picker and still fall
- * through to the full ladder, so this is a known gap, not a safe one — #811.
- */
-const OPENAI_UNAVAILABLE: ReadonlySet<string> = new Set([
-  "gpt-5.3-codex-spark",
-  "gpt-realtime-2.1",
-]);
-
-/**
- * Catalog reasoning models nobody has measured. Non-empty means `sync-models`
- * added one and its ladder is a guess — the map's "absent means full ladder"
- * default would silently hand it all three tiers.
+ * Catalog OpenAI reasoning models with no reasoning entry. The agent's catalog
+ * build refuses one, because the provider default would silently hand it the
+ * full ladder; an `unmeasured` entry is a decision, and is not listed.
  */
 export function openaiUnmeasuredReasoningModels(): string[] {
-  const models = data.openai?.models ?? {};
-  return Object.entries(models)
-    .filter(
-      ([id, m]) =>
-        m.capabilities.reasoning && !(id in OPENAI_EFFORT_SUPPORT) && !OPENAI_UNAVAILABLE.has(id),
-    )
-    .map(([id]) => id)
-    .sort();
+  return unclassifiedReasoningModels("openai");
 }
 
 /** The model ids with a restricted ladder. Exposed so tests can check each is real. */
 export function openaiRestrictedEffortModelIds(): string[] {
-  return Object.entries(OPENAI_EFFORT_SUPPORT)
-    .filter(([, tiers]) => OPENAI_EFFORTS.some((e) => !tiers.has(e)))
-    .map(([id]) => id);
+  return modelIdsWith("openai", ["effort"]).filter((id) => {
+    const tiers = openaiEfforts(id);
+    return OPENAI_EFFORTS.some((e) => !tiers.has(e));
+  });
 }
 
 /**
- * Which effort tiers this OpenAI model accepts. Keyed on the bare model id.
+ * Which effort tiers this OpenAI model accepts. Keyed on the bare model id; a
+ * model with no entry, or an unmeasured one, gets the provider default, the
+ * full ladder.
  *
- * OpenAI only — Nebius has its own builder and consults no table, because it
- * accepts all three tiers on every catalog model (measured) and its catalog is
- * curated and probe-verified rather than synced wholesale.
+ * OpenAI only — Nebius has its own builder and consults no entry, because it
+ * accepts all three tiers on every catalog model (measured).
  */
 export function openaiSupportedEfforts(modelString: string): ReadonlySet<OpenAIWireEffort> {
-  const { modelId } = parseModelString(modelString);
-  return OPENAI_EFFORT_SUPPORT[modelId] ?? FULL_LADDER;
+  return openaiEfforts(modelString);
 }
 
-/** xAI's effort ladder as the platform can express it, ascending. */
-export const XAI_EFFORTS = ["low", "medium", "high"] as const;
-export type XAIEffort = (typeof XAI_EFFORTS)[number];
-
-/**
- * Every tier xAI accepts on the wire. `none` sits below the ladder and is
- * deliberately not in XAI_EFFORTS — same split as OpenAI's `minimal`, reachable
- * only by a caller naming it, never by stepping down from a requested depth.
- *
- * Unlike `minimal`, `none` genuinely suppresses: measured on `grok-4.3`,
- * `reasoning_effort: "none"` returns `reasoning_tokens: 0` against 150 at
- * `high`. It is the only *tier* that can implement `thinking: "off"` — the
- * other effort dialects have no such value and send nothing. Google reaches the
- * same end through a zero token budget, not a tier.
- */
-export type XAIWireEffort = XAIEffort | "none";
-
-/**
- * Effort ladder per xAI model, measured against `POST /v1/chat/completions`.
- *
- * **Fail-closed, following Google's table rather than OpenAI's.** An id absent
- * here gets NO reasoning options. The permissive "absent means full ladder"
- * default that `OPENAI_EFFORT_SUPPORT` uses would be actively wrong on this
- * provider: `grok-4.20-0309-reasoning` and `grok-build-0.1` are both flagged
- * reasoning-capable upstream and both reject `reasoning_effort` at *every*
- * tier — `Model <id> does not support parameter reasoningEffort` — so a
- * permissive default 400s every call to them, not just the one tier
- * `gpt-5-pro` refuses.
- *
- * An **empty set** is a measured fact, not a gap: the model reasons but exposes
- * no knob. `grok-4.20-0309-reasoning` returns 227 reasoning tokens with the
- * parameter omitted. That is why `capabilities.reasoning` stays `true` for it
- * while its ladder is empty — the flag says whether the model reasons, this
- * table says whether you can ask it to. Do not "fix" the 400 by flipping the
- * capability flag; that would misreport reasoning cost to say nothing of being
- * false.
- *
- * Absent vs. empty both send nothing at the engine, but an operator-requested
- * tier on an absent row logs a warning. They also differ to
- * `xaiUnmeasuredReasoningModels` below, which keeps a newly-synced Grok from
- * silently inheriting a guessed ladder.
- *
- * Only reasoning-capable models belong here. A non-reasoning one needs no row:
- * `resolveThinking` drops the override on `capabilities.reasoning` before the
- * builder runs, and `xaiUnmeasuredReasoningModels` filters on the same flag, so
- * a row for one classifies nothing.
- */
-const XAI_EFFORT_SUPPORT: Record<string, ReadonlySet<XAIWireEffort>> = {
-  // Full ladder plus suppression.
-  "grok-4.3": new Set([...XAI_EFFORTS, "none"]),
-  // Reject `none` specifically ("This model does not support `reasoning_effort`
-  // value..."); take the rest.
-  "grok-4.5": new Set(XAI_EFFORTS),
-  "grok-4.6": new Set(XAI_EFFORTS),
-  "grok-4.7": new Set(XAI_EFFORTS),
-  // Reasons, no knob — every tier 400s. See the header.
-  "grok-4.20-0309-reasoning": new Set(),
-  "grok-build-0.1": new Set(),
-};
-
-/**
- * Catalog xAI reasoning models nobody has measured. Non-empty means
- * `sync-models` added one and its ladder is unknown — it will get no reasoning
- * options until measured, which is the safe direction but still a gap worth
- * failing CI over.
- */
+/** Catalog xAI reasoning models with no reasoning entry; the agent's build refuses one. */
 export function xaiUnmeasuredReasoningModels(): string[] {
-  const models = data.xai?.models ?? {};
-  return Object.entries(models)
-    .filter(([id, m]) => m.capabilities.reasoning && !(id in XAI_EFFORT_SUPPORT))
-    .map(([id]) => id)
-    .sort();
+  return unclassifiedReasoningModels("xai");
 }
 
-/** The model ids this table classifies. Exposed so tests can check each one is real. */
+/** The xAI model ids with a measured entry. Exposed so tests can check each one is real. */
 export function xaiEffortModelIds(): string[] {
-  return Object.keys(XAI_EFFORT_SUPPORT);
+  return modelIdsWith("xai", ["effort", "fixed"]);
 }
 
 /**
  * Which effort tiers this xAI model accepts, or `undefined` when there is no
  * measured answer — in which case the engine sends nothing. An empty set means
- * measured-and-none, and the engine treats it the same way.
+ * the model reasons but takes no tier (`fixed`), and the engine sends nothing
+ * for it too.
  */
 export function xaiSupportedEfforts(modelString: string): ReadonlySet<XAIWireEffort> | undefined {
-  const { modelId } = parseModelString(modelString);
-  return XAI_EFFORT_SUPPORT[modelId];
+  return xaiEfforts(modelString);
+}
+
+/** Catalog GreenPT reasoning models with no reasoning entry; the agent's build refuses one. */
+export function greenptUnmeasuredReasoningModels(): string[] {
+  return unclassifiedReasoningModels("greenpt");
+}
+
+/** The GreenPT model ids with a measured entry. Exposed so tests can check each one is real. */
+export function greenptEffortModelIds(): string[] {
+  return modelIdsWith("greenpt", ["effort", "fixed"]);
+}
+
+/**
+ * Which effort tiers this GreenPT model accepts, or `undefined` when there is
+ * no measured answer — in which case the engine sends nothing.
+ */
+export function greenptSupportedEfforts(
+  modelString: string,
+): ReadonlySet<GreenptWireEffort> | undefined {
+  return greenptEfforts(modelString);
 }

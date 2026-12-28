@@ -2,10 +2,10 @@
 // The events the two SSE streams send to a client, by stream.
 //
 // `WorkspaceStreamEvents` is `GET /v1/events`; `ConversationStreamEvents` is
-// `GET /v1/conversations/:id/events`. Each maps an
+// `GET /v1/workspaces/:wsId/conversations/:id/events`. Each maps an
 // SSE `event:` name to its `data:` payload.
 //
-// Each catalog is also the stream's allowlist: an engine event reaches a client
+// Each catalog is also the stream's allowlist: a run event reaches a client
 // only if its stream's catalog lists it (`SSE_ROUTES` in `src/api/events.ts`,
 // `STREAMED_RUN_EVENTS` in `src/runtime/turn-stream.ts`). An event no client
 // reads is not listed, so it stays on the server; the system prompt in
@@ -13,8 +13,8 @@
 //
 // Like `responses.ts`, this module imports nothing outside this directory, so
 // `bun run codegen` emits it into `web/src/_generated/api/` on its own. An
-// engine event forwarded to a stream is restated here from
-// `EngineEventPayloads`, and `events-drift-guard.ts` holds each restatement to
+// run event forwarded to a stream is restated here from
+// `RunEventPayloads`, and `events-drift-guard.ts` holds each restatement to
 // its source: the same keys, and the engine payload assignable to the wire one.
 // A field whose type another package owns (an AI SDK content block) is restated
 // as loosely as the web needs it.
@@ -45,7 +45,7 @@ export interface ConnectorUiMeta {
   placements?: PlacementDeclaration[];
 }
 
-/** Mirrors `ResourceLinkInfo` (`src/engine/content-helpers.ts`). */
+/** Mirrors `ResourceLinkInfo` (`src/run/content-helpers.ts`). */
 export interface ResourceLinkInfo {
   uri: string;
   name?: string;
@@ -53,7 +53,7 @@ export interface ResourceLinkInfo {
   description?: string;
 }
 
-/** Mirrors `SkillsLoadedEntry` (`src/engine/schemas/events.ts`). */
+/** Mirrors `SkillsLoadedEntry` (`src/run/events.ts`). */
 export interface SkillsLoadedEntry {
   id: string;
   /** The skill's own name. */
@@ -98,9 +98,15 @@ export interface ConnectorUninstalledEvent {
   wsId: string;
 }
 
-/** A remote connector's connection changed state for one principal. */
-export interface ConnectionStateChangedEvent {
+/** A person's personal connector was turned on or off in a workspace. Sent to that person only. */
+export interface ConnectorGrantChangedEvent {
+  userId: string;
+  serverName: string;
   wsId: string;
+  granted: boolean;
+}
+
+interface ConnectionStateChangedFields {
   serverName: string;
   connectorName: string;
   principalId: string;
@@ -108,6 +114,15 @@ export interface ConnectionStateChangedEvent {
   authorizationUrl?: string;
   lastError?: string;
 }
+
+/**
+ * A remote connector's connection changed state for one principal. Names exactly
+ * one owner: a workspace (`wsId`), or a person (`userId`) for their own plugin,
+ * sent to that person only.
+ */
+export type ConnectionStateChangedEvent =
+  | (ConnectionStateChangedFields & { wsId: string })
+  | (ConnectionStateChangedFields & { userId: string });
 
 interface ServerNotificationFields {
   /** The bare server name, an iframe's `data-app`. */
@@ -182,6 +197,7 @@ export interface WorkspaceStreamEvents {
   heartbeat: HeartbeatEvent;
   "connector.installed": ConnectorInstalledEvent;
   "connector.uninstalled": ConnectorUninstalledEvent;
+  "connector.grant_changed": ConnectorGrantChangedEvent;
   "connection.state_changed": ConnectionStateChangedEvent;
   "server.notification": ServerNotificationEvent;
   "conversation.title": ConversationTitleEvent;
@@ -192,7 +208,7 @@ export interface WorkspaceStreamEvents {
   "notification.delivery_failed": NotificationDeliveryFailedEvent;
 }
 
-// ── GET /v1/conversations/:id/events ────────────────────────────────────────
+// ── GET /v1/workspaces/:wsId/conversations/:id/events ────────────────────────
 
 /** The first frame of every subscription. */
 export interface SubscribedEvent {
@@ -206,6 +222,12 @@ export interface SubscribedEvent {
 export interface UserMessageEvent {
   content: string;
   userId?: string;
+  /**
+   * Set when the message answers a plugin request card: the shape of
+   * `PluginRequestAnswer` (`src/platform/schemas/plugins.ts`), restated
+   * because these wire types import nothing outside this folder.
+   */
+  pluginRequestAnswer?: { serverName: string; answer: "use" | "not_now" };
   /** Set on a frame a peer tab broadcast; absent from a turn's own replay. */
   displayName?: string;
   timestamp: string;
@@ -216,7 +238,26 @@ export type CancelledEvent = Record<string, never>;
 
 /** The turn failed. */
 export interface StreamErrorEvent {
-  /** Machine-readable error code. */
+  /**
+   * Machine-readable error code: `model_auth_failed` when the agent called one
+   * of the installation's model providers and its API key was rejected
+   * (retrying cannot succeed), a model call the provider failed by what its
+   * status says: `model_rate_limited` (429), `model_overloaded` (503, 529),
+   * `model_request_too_large` (413, retrying cannot fix it),
+   * `model_provider_error` (any other 5xx) or `model_request_refused` (any
+   * other status), each with a plain message and never the provider's body,
+   * `buffer_overflow` when the turn hit the per-run
+   * event cap, `agent_unreachable` when the runtime's agent worker did not
+   * answer, `agent_busy` when every agent worker stayed at its session cap
+   * (retrying in a moment can succeed), `agent_model_unavailable` when the
+   * agent refuses the conversation's model (retrying cannot fix it),
+   * `agent_<code>` for a failure the agent classified (such as
+   * `agent_signed_out`, which retrying cannot fix), `budget_needs_gateway`
+   * when the run has a spend budget and the installation has no model gateway
+   * to hold it (retrying cannot fix it), `budget_needs_grants` when it has one
+   * and the installation's model gateway does not hold the run to a grant
+   * (retrying cannot fix it), `engine_error` otherwise.
+   */
   error: string;
   message: string;
 }
@@ -234,13 +275,6 @@ export interface TextDeltaEvent {
   text: string;
 }
 
-/** The model began streaming a tool call's arguments. */
-export interface ToolPreparingEvent {
-  runId: string;
-  id: string;
-  name: string;
-}
-
 /** A tool call is about to execute, with the input as the model sent it. */
 export interface ToolStartEvent {
   runId: string;
@@ -249,6 +283,8 @@ export interface ToolStartEvent {
   /** The tool's inline `ui://` binding, when it has one. */
   resourceUri?: string;
   input: Record<string, unknown>;
+  /** The model called it through `nb__call_tool`; `name` and `input` are the tool it called. */
+  unwrapped?: true;
 }
 
 /** A tool's raw result, sent when the tool has an inline UI binding. */
@@ -273,8 +309,27 @@ export interface ToolDoneEvent {
   supervisorTripped?: true;
   trippedTool?: string;
   consecutiveRepeats?: number;
+  /** The call did not run; it waits for guidance or instructions the model has not read yet. */
+  held?: true;
+  /** The host refused the call before dispatching it; no tool ran. */
+  refused?: true;
+  /** Why it was held; absent when it waits for skill guidance. */
+  heldReason?: "tool_schema_pending";
+  /** The tool whose instructions the result carries, and their hash. */
+  schemaRead?: { name: string; hash: string };
+  /** What the call used, as the server reported it: one entry per meter. */
+  usage?: ToolUsageItem[];
   /** The workspace the call ran in. */
   workspaceId?: string;
+}
+
+/** One entry of a tool call's usage report. Every number is a decimal string. */
+export interface ToolUsageItem {
+  meter: string;
+  quantity: string;
+  unit: "request" | "result" | "page" | "token" | "check" | "second" | "byte";
+  status: "final" | "estimated";
+  cost?: { amount: string; unit: string };
 }
 
 /** A provider call completed. */
@@ -285,10 +340,10 @@ export interface LlmDoneEvent {
   content: unknown[];
   usage: TokenUsage;
   llmMs: number;
-  ttftMs?: number;
-  estimatedInputTokens: number;
   finishReason: FinishReason;
   finishReasonRaw?: string;
+  /** Content an external agent's turn produced, recorded for replay: not a model call. */
+  transcriptOnly?: boolean;
 }
 
 /** The skills composed into this turn's prompt. */
@@ -298,13 +353,13 @@ export interface SkillsLoadedEvent {
   totalTokens: number;
 }
 
-/** The frames the runtime builds for a turn itself; every other run frame is a forwarded engine event. */
+/** The frames the runtime builds for a turn itself; every other run frame is a forwarded run event. */
 export type TurnFrame = "user.message" | "done" | "cancelled" | "error";
 
 /** The stream's control frames, which carry no turn content. */
 export type ControlFrame = "subscribed" | "heartbeat";
 
-/** Every event `GET /v1/conversations/:id/events` sends, by SSE event name. */
+/** Every event `GET /v1/workspaces/:wsId/conversations/:id/events` sends, by SSE event name. */
 export interface ConversationStreamEvents {
   subscribed: SubscribedEvent;
   heartbeat: HeartbeatEvent;
@@ -315,7 +370,6 @@ export interface ConversationStreamEvents {
   "chat.start": ChatStartEvent;
   "text.delta": TextDeltaEvent;
   "reasoning.delta": TextDeltaEvent;
-  "tool.preparing": ToolPreparingEvent;
   "tool.start": ToolStartEvent;
   "tool.done": ToolDoneEvent;
   "llm.done": LlmDoneEvent;

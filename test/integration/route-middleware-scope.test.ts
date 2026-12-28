@@ -26,7 +26,7 @@ import { _resetComposioConfigForTest } from "../../src/connectors/providers/comp
 import type { VerifiedIdentity } from "../../src/identity/provider.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import type { IdentityStores } from "../../src/runtime/types.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { TEST_IDENTITY, TestAuthAdapter } from "../helpers/test-auth-adapter.ts";
 
 const API_KEY = "route-middleware-scope-test-key";
@@ -42,9 +42,9 @@ class CountingProvider extends TestAuthAdapter {
 
 /**
  * The routes that answer without credentials, as `METHOD path` from the route
- * table: discovery, health, the brand the sign-in page paints, metrics, the
- * sign-in flow, the OAuth callbacks a vendor's browser returns to, hook
- * deliveries, and bare `/mcp` (refused with 404 before auth). Every other route
+ * table: discovery, the run key set a gateway verifies with, health, the brand
+ * the sign-in page paints, metrics and the job list (in-cluster only), the sign-in flow, the OAuth callbacks a
+ * vendor's browser returns to, the client metadata document a vendor's authorization server fetches, hook deliveries, and bare `/mcp` (refused with 404 before auth). Every other route
  * in the table authenticates.
  */
 const PUBLIC = new Set([
@@ -52,6 +52,7 @@ const PUBLIC = new Set([
   "GET /.well-known/oauth-protected-resource/*",
   "GET /.well-known/oauth-protected-resource/mcp/:wsId",
   "GET /.well-known/oauth-authorization-server",
+  "GET /.well-known/run-keys.json",
   "GET /v1/health",
   "GET /v1/brand.js",
   "GET /metrics",
@@ -60,6 +61,7 @@ const PUBLIC = new Set([
   "POST /v1/auth/refresh",
   "POST /v1/auth/logout",
   "GET /v1/mcp-auth/callback",
+  "GET /v1/mcp-auth/client-metadata.json",
   "GET /v1/composio-auth/callback",
   "GET /v1/composio-auth/proxy",
   "ALL /v1/hooks/:deliveryId",
@@ -94,7 +96,7 @@ beforeAll(async () => {
   runtime = await Runtime.start({
     identityProvider: ({ workDir, userStore }: IdentityStores) =>
       new CountingProvider(API_KEY, userStore, workDir),
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: testDir,
   });
@@ -183,7 +185,8 @@ describe("every route in the table", () => {
       "POST /v1/workspaces/:wsId/chat/start",
       "POST /v1/workspaces/:wsId/tools/call",
       "POST /v1/workspaces/:wsId/resources/read",
-      "GET /v1/conversations/:id/events",
+      "GET /v1/workspaces/:wsId/conversations/:id/events",
+      "POST /v1/workspaces/:wsId/conversations/:id/cancel",
       "ALL /mcp/:wsId",
       // Mounted after bootstrap, chat, tools and resources.
       "GET /v1/events",

@@ -45,7 +45,7 @@ const ProvenanceSchema = Type.Object(
     "created-at": Type.Optional(Type.String()),
     "updated-at": Type.Optional(Type.String()),
     // Upstream source reference for a derived skill. For `connector` overlays
-    // this is `connector:<identity>@<version>` (e.g. `connector:gmail@v0.2.0`).
+    // this is `plugin:<plugin>@<catalog>:<skill>` (e.g. `plugin:gmail@nimblebrain:gmail`).
     source: Type.Optional(Type.String()),
   },
   { additionalProperties: false },
@@ -123,10 +123,10 @@ export interface SkillProvenance {
   createdAt?: string;
   updatedAt?: string;
   /**
-   * Upstream source reference for a derived skill. For `connector` overlays
-   * this is `connector:<identity>@<version>` (e.g.
-   * `connector:gmail@v0.2.0`), recording which curated overlay and
-   * pinned version the materialized copy came from.
+   * Upstream source reference for a derived skill. For a managed skill
+   * this is `plugin:<plugin>@<catalog>:<skill>` (e.g.
+   * `plugin:gmail@nimblebrain:gmail`), naming the plugin skill the
+   * materialized copy came from; the plugin's installed record holds its digest.
    */
   source?: string;
 }
@@ -206,7 +206,9 @@ export function mapFrontmatterToManifest(
     loadingStrategy: nb?.["loading-strategy"] ?? DEFAULT_LOADING_STRATEGY,
     priority: nb?.priority ?? DEFAULT_SKILL_PRIORITY,
     status: nb?.status ?? "active",
-    ...(nb?.["tool-affinity"]?.length ? { toolAffinity: nb["tool-affinity"] } : {}),
+    // An explicit empty list is kept: on a connector skill it means "bound to
+    // no tool" (catalog-only), where an absent field means the whole server.
+    ...(nb?.["tool-affinity"] ? { toolAffinity: nb["tool-affinity"] } : {}),
     ...(nb?.triggers?.length ? { triggers: nb.triggers } : {}),
     ...(allowed ? { allowedTools: allowed.split(/\s+/) } : {}),
     ...(fm.license ? { license: fm.license } : {}),

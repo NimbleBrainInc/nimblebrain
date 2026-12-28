@@ -13,7 +13,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RemoteTransportConfig } from "../../src/connectors/runtime/types.ts";
-import type { EngineEvent } from "../../src/engine/types.ts";
+import type { RunEvent } from "../../src/run/types.ts";
 import { _resetCredentialProvidersForTest } from "../../src/tools/credential-provider.ts";
 import {
   _resetCredentialStoreForTest,
@@ -26,11 +26,12 @@ import {
   registerCredentialTransportCredentialProvider,
 } from "../../src/tools/credential-transport-credential.ts";
 import { resolveTransportCredential } from "../../src/tools/remote-transport.ts";
+import { fakeFetch } from "../helpers/fake-fetch.ts";
 import { seedWorkspaceRoot } from "../helpers/test-workspace.ts";
 
 let workDir: string;
 let store: FileCredentialStore;
-let events: EngineEvent[];
+let events: RunEvent[];
 
 /** Capture the request a provider `fetch` would have made, without leaving the process. */
 function captureFetch(): {
@@ -38,10 +39,10 @@ function captureFetch(): {
   calls: Array<{ url: string; headers: Headers }>;
 } {
   const calls: Array<{ url: string; headers: Headers }> = [];
-  const impl = (async (input: string, init?: RequestInit) => {
+  const impl = fakeFetch(async (input, init) => {
     calls.push({ url: String(input), headers: new Headers(init?.headers) });
     return new Response("{}", { status: 200 });
-  }) as unknown as typeof fetch;
+  });
   return { fetch: impl, calls };
 }
 

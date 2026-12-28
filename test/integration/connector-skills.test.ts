@@ -13,19 +13,18 @@
  * slug and misses the short-name path.
  *
  * Then runs a chat with NO `appContext` — the failing production case — and
- * verifies the synthesized skill flows through `selectLayer3Skills` and appears
- * in the `skills.loaded` payload with `scope: "provided"` and
- * `loadedBy: "tool_affinity"`.
+ * verifies the synthesized skill is bound to the server's tools with
+ * `scope: "provided"`, waiting for a tool's first call rather than composed at
+ * turn start (ADR-0053).
  */
 
-import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, mock, spyOn } from "bun:test";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LanguageModelV4, LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { Server } from "@modelcontextprotocol/server";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import { reconstructMessages } from "../../src/conversation/event-reconstructor.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { log } from "../../src/observability/log.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
@@ -34,10 +33,12 @@ import {
   materializeConnectorSkill,
 } from "../../src/skills/connector-skill-store.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
-import { devProvider } from "../helpers/dev-provider.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
+import { asDevUser, devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { type RemoteMcpFixture, startRemoteMcpServer } from "../helpers/remote-mcp-fixture.ts";
 import { SKILLS_EXTENSION_CAPABILITY, serveSkills } from "../helpers/skills-server.ts";
+import { firstStoredEvent } from "../helpers/stored-events.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
 /** The synthesized name for the fixture connector's skill. */
@@ -156,7 +157,7 @@ beforeAll(async () => {
 
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createCapturingModel(),
+    ...onScriptedAgent(createCapturingModel()),
     logging: { disabled: true },
     workDir: testDir,
     telemetry: { enabled: false },
@@ -185,7 +186,7 @@ afterAll(async () => {
 });
 
 describe("connector-skill adapter — end-to-end", () => {
-  it("loads connector skill via Layer 3 tool_affined selection when tools are active (no appContext)", async () => {
+  it("binds the connector skill to its server's tools, not composed at turn start (no appContext)", async () => {
     // Run a chat WITHOUT appContext, with the slug-prefixed tool visible.
     const chat = await runtime.chat({
       identity: DEV_IDENTITY,
@@ -196,33 +197,29 @@ describe("connector-skill adapter — end-to-end", () => {
     });
 
     // Pull the conversation store and read the skills.loaded event.
-    const store = await runtime.resolveConversationStore(chat.conversationId);
+    const store = await runtime.resolveConversationStore(
+      TEST_WORKSPACE_ID,
+      chat.conversationId,
+      DEV_IDENTITY.id,
+    );
     const events = await store!.readEvents(chat.conversationId);
-    const skillsLoaded = events.find((e) => e.type === "skills.loaded");
+    const skillsLoaded = firstStoredEvent(events, "skills.loaded");
     expect(skillsLoaded).toBeDefined();
+    expect(skillsLoaded.skills.some((s) => s.id === "skill://test/SKILL.md")).toBe(false);
+    expect(lastPromptText()).not.toContain("Always call test__doit before anything else.");
 
-    const payload = skillsLoaded as unknown as {
-      skills: Array<{
-        id: string;
-        scope: string;
-        loadedBy: string;
-        reason: string;
-      }>;
-    };
-    expect(payload.skills.length).toBeGreaterThan(0);
-
-    const connectorEntry = payload.skills.find((s) => s.id === "skill://test/SKILL.md");
-    expect(connectorEntry).toBeDefined();
-    expect(connectorEntry?.scope).toBe("provided");
-    expect(connectorEntry?.loadedBy).toBe("tool_affinity");
-    expect(connectorEntry?.reason).toContain("ai-nimblebrain-test-mcp__*");
+    const { bound } = await asDevUser(() => runtime.describeRequestSkills(TEST_WORKSPACE_ID));
+    const connectorSkill = bound.find((s) => s.manifest.name === CONNECTOR_SKILL_NAME);
+    expect(connectorSkill).toBeDefined();
+    expect(connectorSkill?.manifest.scope).toBe("provided");
+    expect(connectorSkill?.manifest.toolAffinity).toEqual(["ai-nimblebrain-test-mcp__*"]);
   });
 
-  it("does NOT synthesize a Layer 3 skill when the connector is already on the appContext path", async () => {
+  it("does NOT bind the app-guide skill when the connector is already on the appContext path", async () => {
     // When `appContext.serverName` is the server, its `skill://<name>/SKILL.md`
     // body is already injected via `<app-guide>` by `discoverServerSkills` on
-    // the focused-app path. The Layer 3 adapter must skip that source or the
-    // same content lands in the prompt twice under two different framings.
+    // the focused-app path. Discovery must skip that skill or the same content
+    // reaches the model twice under two different framings.
     const chat = await runtime.chat({
       identity: DEV_IDENTITY,
       workspaceId: TEST_WORKSPACE_ID,
@@ -231,16 +228,16 @@ describe("connector-skill adapter — end-to-end", () => {
       allowedTools: ["ai-nimblebrain-test-mcp__doit"],
     });
 
-    const store = await runtime.resolveConversationStore(chat.conversationId);
+    const store = await runtime.resolveConversationStore(
+      TEST_WORKSPACE_ID,
+      chat.conversationId,
+      DEV_IDENTITY.id,
+    );
     const events = await store!.readEvents(chat.conversationId);
-    const skillsLoaded = events.find((e) => e.type === "skills.loaded");
+    const skillsLoaded = firstStoredEvent(events, "skills.loaded");
     expect(skillsLoaded).toBeDefined();
-
-    const payload = skillsLoaded as unknown as {
-      skills: Array<{ id: string }>;
-    };
-    const connectorEntry = payload.skills.find((s) => s.id === "skill://test/SKILL.md");
-    // The skill is gone from Layer 3 — `<app-guide>` is now its only home.
+    const connectorEntry = skillsLoaded.skills.find((s) => s.id === "skill://test/SKILL.md");
+    // `<app-guide>` is its only home.
     expect(connectorEntry).toBeUndefined();
   });
 
@@ -265,7 +262,7 @@ describe("connector-skill adapter — end-to-end", () => {
   });
 
   it("does NOT load the connector skill when none of its tools are active", async () => {
-    // No tools allowed → activeTools is empty after surfaceTools filters.
+    // No tools allowed → the run lists none of the connector's tools.
     // Connector skill is `tool_affined` to ai-nimblebrain-test-mcp__* and must NOT load.
     const chat = await runtime.chat({
       identity: DEV_IDENTITY,
@@ -274,15 +271,15 @@ describe("connector-skill adapter — end-to-end", () => {
       allowedTools: [],
     });
 
-    const store = await runtime.resolveConversationStore(chat.conversationId);
+    const store = await runtime.resolveConversationStore(
+      TEST_WORKSPACE_ID,
+      chat.conversationId,
+      DEV_IDENTITY.id,
+    );
     const events = await store!.readEvents(chat.conversationId);
-    const skillsLoaded = events.find((e) => e.type === "skills.loaded");
+    const skillsLoaded = firstStoredEvent(events, "skills.loaded");
     expect(skillsLoaded).toBeDefined();
-
-    const payload = skillsLoaded as unknown as {
-      skills: Array<{ id: string }>;
-    };
-    const connectorEntry = payload.skills.find((s) => s.id === "skill://test/SKILL.md");
+    const connectorEntry = skillsLoaded.skills.find((s) => s.id === "skill://test/SKILL.md");
     expect(connectorEntry).toBeUndefined();
   });
 
@@ -327,20 +324,19 @@ describe("connector-skill adapter — end-to-end", () => {
 
   it("discovers the workspace's connector skills once per turn", async () => {
     // A turn needs both halves of the connector-skill partition: the `always` half
-    // for the context channel and the tool-affined half twice over — once for
-    // Layer-3 selection, once as surface-once promotion candidates. Those came
-    // from two independent discoveries, so every turn walked the registry and
-    // re-synthesized every skill a second time to recover a set it had just
-    // computed and dropped.
+    // for the context channel and the tool-affined half for the catalog and the
+    // engine's bound-skill candidates. Two independent discoveries would walk
+    // the registry and re-synthesize every skill a second time each turn.
     //
     // Counting MCP round-trips would not catch a regression here: the 5-minute
     // `skillResourceCache` absorbs the second discovery's `resources/list`, so
     // the waste is registry-walk and synthesis, invisible on the wire. The call
     // itself is the only honest probe.
-    const spy = spyOn(
-      runtime as unknown as { loadConnectorSkills: (...a: unknown[]) => unknown },
-      "loadConnectorSkills",
-    );
+    // biome-ignore lint/complexity/useLiteralKeys: loadConnectorSkills is private; bracket access is TypeScript's typed path to it
+    const discover = runtime["loadConnectorSkills"];
+    const spy = mock(discover.bind(runtime));
+    // biome-ignore lint/complexity/useLiteralKeys: loadConnectorSkills is private; bracket access is TypeScript's typed path to it
+    runtime["loadConnectorSkills"] = spy;
     try {
       await runtime.chat({
         identity: DEV_IDENTITY,
@@ -350,137 +346,9 @@ describe("connector-skill adapter — end-to-end", () => {
       });
       expect(spy).toHaveBeenCalledTimes(1);
     } finally {
-      spy.mockRestore();
+      // biome-ignore lint/complexity/useLiteralKeys: loadConnectorSkills is private; bracket access is TypeScript's typed path to it
+      runtime["loadConnectorSkills"] = discover;
     }
-  });
-});
-
-/**
- * Mid-turn promotion path.
- *
- * Turn-start Layer-3 selection only matches the tools active at turn start, so a
- * server whose tool is behind PROGRESSIVE DISCLOSURE — activated mid-turn via
- * `nb__manage_tools` — never matches, and its connector skill never loads. The fix
- * feeds connector skills into the surface-once connector-skill channel and fires it
- * on tool PROMOTION, so the guidance arrives the moment the tool goes live.
- *
- * This uses its own Runtime with a SCRIPTED model (the shared capturing model
- * has no response queue): turn 1 promotes the fixture tool, turn 2 finishes
- * WITHOUT calling it — proving the skill surfaces on promotion, before any
- * tool.start.
- */
-const promoDir = join(tmpdir(), `nimblebrain-connector-skills-promo-${Date.now()}`);
-let promoRuntime: Runtime;
-let promoSource: McpSource;
-let promoServer: RemoteMcpFixture;
-
-// The fixture tool is not in the turn-start active set (behind progressive
-// disclosure); the model promotes it by its workspace-namespaced name.
-const PROMOTED_TOOL = "ai-nimblebrain-test-mcp__doit";
-const MANAGE_TOOLS = "nb__manage_tools";
-
-describe("connector-skill adapter — mid-turn tool promotion", () => {
-  beforeAll(async () => {
-    mkdirSync(promoDir, { recursive: true });
-
-    const model = createEchoModel({
-      responses: [
-        // Turn 1: promote the fixture tool mid-turn. Its tools are NOT in the
-        // turn-start active set, so turn-start Layer-3 selection missed the skill.
-        {
-          toolCalls: [
-            {
-              toolCallId: "call-promote",
-              toolName: MANAGE_TOOLS,
-              input: JSON.stringify({ add: [PROMOTED_TOOL] }),
-            },
-          ],
-        },
-        // Turn 2: finish WITHOUT calling the promoted tool — the skill must
-        // already have surfaced on promotion (not at a later tool.start).
-        { text: "done" },
-      ],
-    });
-
-    promoRuntime = await Runtime.start({
-      identityProvider: devProvider,
-      languageModel: model,
-      logging: { disabled: true },
-      workDir: promoDir,
-      telemetry: { enabled: false },
-    });
-    await provisionTestWorkspace(promoRuntime);
-
-    promoServer = startRemoteMcpServer(createSkillFixtureServer);
-    promoSource = new McpSource(
-      "ai-nimblebrain-test-mcp",
-      { type: "remote", url: new URL(promoServer.url), allowInsecure: true },
-      new NoopEventSink(),
-    );
-    await promoSource.start();
-    promoRuntime.getRegistryForWorkspace(TEST_WORKSPACE_ID).addSource(promoSource);
-  });
-
-  afterAll(async () => {
-    try {
-      await promoSource.stop();
-    } catch {
-      // already stopped
-    }
-    promoServer.close();
-    await promoRuntime.shutdown();
-    if (existsSync(promoDir)) rmSync(promoDir, { recursive: true });
-  });
-
-  it("surfaces the connector skill when its tool is promoted mid-turn (not in the turn-start set)", async () => {
-    const chat = await promoRuntime.chat({
-      identity: DEV_IDENTITY,
-      workspaceId: TEST_WORKSPACE_ID,
-      message: "do the thing",
-      // Pre-filter the turn-start active set down to system tools only: the
-      // fixture tool is excluded, so it's behind progressive disclosure. It stays
-      // in the workspace registry, so `nb__manage_tools` can still promote it.
-      allowedTools: ["nb__manage_tools"],
-    });
-
-    const store = await promoRuntime.resolveConversationStore(chat.conversationId);
-    const events = await store!.readEvents(chat.conversationId);
-
-    // Regression precondition: the connector skill did NOT load at turn start — its
-    // tool wasn't active, so turn-start Layer-3 selection couldn't match it.
-    const skillsLoaded = events.find((e) => e.type === "skills.loaded") as unknown as
-      | { skills: Array<{ id: string }> }
-      | undefined;
-    const turnStartConnector = skillsLoaded?.skills.find((s) => s.id === "skill://test/SKILL.md");
-    expect(turnStartConnector).toBeUndefined();
-
-    // The fixture tool was promoted mid-turn via nb__manage_tools (tool.promoted
-    // itself is transient telemetry the store doesn't persist; the manage_tools
-    // result is the persisted proof it went live).
-    const manageDone = events.find(
-      (e) => e.type === "tool.done" && (e as unknown as { name?: string }).name === MANAGE_TOOLS,
-    ) as unknown as { output?: string } | undefined;
-    expect(manageDone?.output).toContain("Promoted 1/1");
-
-    // The connector skill surfaced via the connector-skill channel ON PROMOTION —
-    // this is the exact regression the fix closes.
-    const injected = events.find((e) => e.type === "connector.skill.injected") as unknown as
-      | { skillName: string; skillBody: string; scope: string; toolName: string }
-      | undefined;
-    expect(injected).toBeDefined();
-    expect(injected?.skillName).toBe("connector:ai-nimblebrain-test-mcp:test");
-    expect(injected?.skillBody).toContain("How to use the test server");
-
-    // And it rides the conversation history as a `<connector-skill>` block —
-    // the surface-once channel, never the cached system prefix.
-    const historyText = reconstructMessages(events)
-      .map((m) =>
-        typeof m.content === "string"
-          ? m.content
-          : (m.content as ReadonlyArray<{ text?: string }>).map((p) => p.text ?? "").join("\n"),
-      )
-      .join("\n");
-    expect(historyText).toContain("<connector-skill");
   });
 });
 
@@ -493,8 +361,8 @@ describe("connector-skill adapter — mid-turn tool promotion", () => {
  *   - `skill://dynamic-usage/SKILL.md` → declares nothing (defaults to `dynamic`)
  *
  * The `always` skill must compose into context EVERY turn, even when none of the
- * server's tools are in the active set (the exact case turn-start Layer-3
- * selection can't cover). The `dynamic` skill must stay tool-gated. Both must be
+ * server's tools are in the active set. The `dynamic` skill must stay
+ * tool-gated. Both must be
  * discovered from the same `resources/list`.
  */
 const ALWAYS_SKILL_BODY = `---
@@ -591,7 +459,7 @@ describe("connector-skill adapter — honors declared loading-strategy", () => {
 
     multiRuntime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: capturing,
+      ...onScriptedAgent(capturing),
       logging: { disabled: true },
       workDir: multiDir,
       telemetry: { enabled: false },
@@ -621,7 +489,7 @@ describe("connector-skill adapter — honors declared loading-strategy", () => {
 
   it("composes the `always` skill into context even when the server's tools are NOT active", async () => {
     multiPrompt = undefined;
-    // No server tools active — the case turn-start Layer-3 selection can't cover.
+    // No server tools active.
     const chat = await multiRuntime.chat({
       identity: DEV_IDENTITY,
       workspaceId: TEST_WORKSPACE_ID,
@@ -636,20 +504,21 @@ describe("connector-skill adapter — honors declared loading-strategy", () => {
     expect(prompt).not.toContain("DYNAMIC_USAGE_MARKER");
 
     // It rides the always-on context channel, so it is reported in `skills.loaded`
-    // as an always-on entry (`loadedBy: "always"`, layer 0) — NOT a tool-affinity
-    // (Layer-3) selection. The Context Ledger surfaces it as workspace/connector
-    // context the user configured.
-    const store = await multiRuntime.resolveConversationStore(chat.conversationId);
+    // as an always-on entry (`loadedBy: "always"`, layer 0). The Context Ledger
+    // surfaces it as workspace/connector context the user configured.
+    const store = await multiRuntime.resolveConversationStore(
+      TEST_WORKSPACE_ID,
+      chat.conversationId,
+      DEV_IDENTITY.id,
+    );
     const events = await store!.readEvents(chat.conversationId);
-    const skillsLoaded = events.find((e) => e.type === "skills.loaded") as unknown as
-      | { skills: Array<{ id: string; loadedBy: string; layer: number }> }
-      | undefined;
+    const skillsLoaded = firstStoredEvent(events, "skills.loaded");
     const always = skillsLoaded?.skills.find((s) => s.id === "skill://always-guide/SKILL.md");
     expect(always?.loadedBy).toBe("always");
     expect(always?.layer).toBe(0);
   });
 
-  it("loads the `dynamic` skill via Layer 3 when its tool is active, alongside the always skill in context", async () => {
+  it("keeps the `dynamic` skill for its tool's first call when the tool is active, beside the always skill in context", async () => {
     multiPrompt = undefined;
     const chat = await multiRuntime.chat({
       identity: DEV_IDENTITY,
@@ -659,32 +528,31 @@ describe("connector-skill adapter — honors declared loading-strategy", () => {
     });
 
     const prompt = multiPromptText();
-    // Both skills are now discovered and present in the prompt: the always one in
-    // context, the dynamic one via Layer-3 tool-affinity.
+    // The always skill is in context; the dynamic one waits for its tool's
+    // first call, even with the tool direct from turn start.
     expect(prompt).toContain("ALWAYS_ON_WORKFLOW_MARKER");
-    expect(prompt).toContain("DYNAMIC_USAGE_MARKER");
+    expect(prompt).not.toContain("DYNAMIC_USAGE_MARKER");
 
-    const store = await multiRuntime.resolveConversationStore(chat.conversationId);
+    const store = await multiRuntime.resolveConversationStore(
+      TEST_WORKSPACE_ID,
+      chat.conversationId,
+      DEV_IDENTITY.id,
+    );
     const events = await store!.readEvents(chat.conversationId);
-    const skillsLoaded = events.find((e) => e.type === "skills.loaded") as unknown as
-      | { skills: Array<{ id: string; scope: string; loadedBy: string }> }
-      | undefined;
-    // The dynamic skill loads via Layer-3 tool-affinity; the always skill via the
-    // always-on channel — both now reported, distinguished by `loadedBy`.
+    const skillsLoaded = firstStoredEvent(events, "skills.loaded");
+    // Only the always skill is recorded at turn start.
     const dynamicEntry = skillsLoaded?.skills.find(
       (s) => s.id === "skill://dynamic-usage/SKILL.md",
     );
-    expect(dynamicEntry?.scope).toBe("provided");
-    expect(dynamicEntry?.loadedBy).toBe("tool_affinity");
+    expect(dynamicEntry).toBeUndefined();
     const alwaysEntry = skillsLoaded?.skills.find((s) => s.id === "skill://always-guide/SKILL.md");
     expect(alwaysEntry?.loadedBy).toBe("always");
   });
 
   it("composes the `always` skill into an unattended task's context too (parity with chat)", async () => {
-    // `_taskInner` routes connector skills through the same `selectRequestLayer3` +
-    // `[...poolContext, ...connectorContext]` glue as `_chatInner`, so an `always`
-    // discovered skill must reach a scheduled/unattended run's context even with
-    // no server tools active — the exact case turn-start Layer-3 can't cover.
+    // A task run composes through the same run-start door as chat, so an
+    // `always` discovered skill must reach a scheduled/unattended run's context
+    // even with no server tools active.
     multiPrompt = undefined;
     const result = await multiRuntime.executeTask({
       identity: DEV_IDENTITY,
@@ -742,13 +610,16 @@ function createAffinityFixtureServer(tools: string[], skills: Record<string, str
 }
 
 function affinitySkill(name: string, affinity: string[]): string {
+  const declared =
+    affinity.length === 0
+      ? "    tool-affinity: []"
+      : `    tool-affinity:\n${affinity.map((a) => `      - ${a}`).join("\n")}`;
   return `---
 name: ${name}
 description: Guidance for ${name}.
 metadata:
   nimblebrain:
-    tool-affinity:
-${affinity.map((a) => `      - ${a}`).join("\n")}
+${declared}
 ---
 
 # ${name}`;
@@ -777,7 +648,7 @@ describe("connector-skill adapter — unmatched tool-affinity", () => {
     mkdirSync(dir, { recursive: true });
     affinityRuntime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       workDir: dir,
       telemetry: { enabled: false },
@@ -788,6 +659,7 @@ describe("connector-skill adapter — unmatched tool-affinity", () => {
       createAffinityFixtureServer(["draft_email", "send_email"], {
         writing: affinitySkill("writing", ["draft_email"]),
         outreach: affinitySkill("outreach", ["draft_emial", "send_*"]),
+        reference: affinitySkill("reference", []),
       }),
     );
 
@@ -799,20 +671,42 @@ describe("connector-skill adapter — unmatched tool-affinity", () => {
         .getDataPath(CONNECTOR_SKILLS_SUBDIR),
       serverName: OVERLAY_SERVER,
       overlayBody: `${affinitySkill("pages-usage", ["create_page"])}\n\nConfirm the parent page.`,
-      source: "connector:pages@v0.1.0",
+      source: "plugin:pages@nimblebrain:pages-usage",
       now: "2026-01-01T00:00:00.000Z",
     });
-    await affinityRuntime.getLifecycle().seedInstance(
-      OVERLAY_SERVER,
-      OVERLAY_SERVER,
+    // The plugin's record lists the skill bound to the connection.
+    await affinityRuntime.getPluginRecords().put(
+      { kind: "workspace", wsId: TEST_WORKSPACE_ID },
       {
-        url: servers[1]!.url,
-        serverName: OVERLAY_SERVER,
-        skillsLock: [{ identity: "pages", version: "v0.1.0", sha: "a1", path: "pages-usage.md" }],
+        address: "pages@nimblebrain",
+        digest: `sha256:${"d".repeat(64)}`,
+        type: "application/agent-plugins+zip",
+        installedAt: "2026-01-01T00:00:00.000Z",
+        connectors: [
+          {
+            key: "pages",
+            name: "ai.nimblebrain/overlaid-mcp",
+            server: {
+              name: "ai.nimblebrain/overlaid-mcp",
+              description: "Pages",
+              version: "1.0.0",
+              remotes: [{ type: "streamable-http", url: servers[1]!.url }],
+            },
+          },
+        ],
+        skills: [{ name: "pages-usage", server: "pages", sha: "a1" }],
+        starters: [],
       },
-      undefined,
-      TEST_WORKSPACE_ID,
     );
+    await affinityRuntime
+      .getLifecycle()
+      .seedInstance(
+        OVERLAY_SERVER,
+        OVERLAY_SERVER,
+        { url: servers[1]!.url, serverName: OVERLAY_SERVER, installedBy: "pages@nimblebrain" },
+        undefined,
+        TEST_WORKSPACE_ID,
+      );
   });
 
   afterAll(async () => {
@@ -858,25 +752,37 @@ describe("connector-skill adapter — unmatched tool-affinity", () => {
     }
   });
 
-  it("loads a published skill only for the tools it declares", async () => {
-    const loadedFor = async (tool: string): Promise<string[]> => {
+  it("binds a published skill only to the tools it declares", async () => {
+    const { bound } = await asDevUser(() =>
+      affinityRuntime.describeRequestSkills(TEST_WORKSPACE_ID),
+    );
+    // `writing` declares `draft_email`; without its declared affinity it would
+    // be bound to every tool of the server and load for `send_email` too.
+    const writing = bound.find((s) => s.sourcePath === "skill://writing/SKILL.md");
+    expect(writing?.manifest.toolAffinity).toEqual([`${AFFINITY_SERVER}__draft_email`]);
+  });
+
+  it("never loads a published skill that declares an empty tool-affinity", async () => {
+    for (const tool of ["draft_email", "send_email"]) {
       const chat = await affinityRuntime.chat({
         identity: DEV_IDENTITY,
         workspaceId: TEST_WORKSPACE_ID,
         message: "go",
         allowedTools: [`${AFFINITY_SERVER}__${tool}`],
       });
-      const store = await affinityRuntime.resolveConversationStore(chat.conversationId);
+      const store = await affinityRuntime.resolveConversationStore(
+        TEST_WORKSPACE_ID,
+        chat.conversationId,
+        DEV_IDENTITY.id,
+      );
       const events = await store!.readEvents(chat.conversationId);
-      const loaded = events.find((e) => e.type === "skills.loaded") as unknown as
-        | { skills: Array<{ id: string }> }
-        | undefined;
-      return loaded?.skills.map((s) => s.id) ?? [];
-    };
-
-    // `writing` declares `draft_email`; without its declared affinity it would
-    // be bound to every tool of the server and load for `send_email` too.
-    expect(await loadedFor("draft_email")).toContain("skill://writing/SKILL.md");
-    expect(await loadedFor("send_email")).not.toContain("skill://writing/SKILL.md");
+      const loaded = firstStoredEvent(events, "skills.loaded");
+      expect(loaded?.skills.map((s) => s.id) ?? []).not.toContain("skill://reference/SKILL.md");
+    }
+    // Catalog-only: bound to no tool, so no call is held for it.
+    const { bound } = await asDevUser(() =>
+      affinityRuntime.describeRequestSkills(TEST_WORKSPACE_ID),
+    );
+    expect(bound.some((s) => s.sourcePath === "skill://reference/SKILL.md")).toBe(false);
   });
 });

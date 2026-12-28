@@ -1,11 +1,11 @@
+import { getModelByString } from "../model/catalog.ts";
+import { log } from "../observability/log.ts";
 import {
   DEFAULT_THINKING_EFFORT,
   type EffortSource,
   type ResolvedThinking,
   type ThinkingEffort,
-} from "../engine/types.ts";
-import { getModelByString } from "../model/catalog.ts";
-import { log } from "../observability/log.ts";
+} from "../run/types.ts";
 
 /**
  * Model strings already warned about, so a dropped override is reported once

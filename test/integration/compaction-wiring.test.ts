@@ -2,9 +2,9 @@
  * End-to-end wiring test for history compaction.
  *
  * The unit tests cover the pure helpers (planCompaction, summarizeMessages,
- * compactConversationMessages, reconstructMessages, fork). This test covers
+ * compactConversationMessages, reconstructMessages). This test covers
  * the ROUTE the units don't: enabling `features.compaction` and driving real
- * `/v1/workspaces/<wsId>/chat/start` turns through a live Runtime + EventSourcedConversationStore until
+ * `/v1/workspaces/<wsId>/chat/start` turns through a live Runtime and its conversation store until
  * the accumulated history crosses the budget, then proving that
  * `Runtime.maybeCompactHistory` actually fired — it persisted a
  * `history.compacted` event, the model-facing projection is compacted, and the
@@ -16,16 +16,18 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChatResponse } from "../../src/api/schemas/responses.ts";
 import type { ServerHandle } from "../../src/api/server.ts";
 import { startServer } from "../../src/api/server.ts";
-import { reconstructMessages } from "../../src/conversation/event-reconstructor.ts";
-import { workspaceConversationsDir } from "../../src/conversation/paths.ts";
 import type { ConversationEvent } from "../../src/conversation/types.ts";
+import { reconstructMessages } from "../../src/history/event-reconstructor.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { usageMonthDir, usageMonthOf } from "../../src/usage/paths.ts";
+import type { ModelUsageLedgerEntry } from "../../src/usage/types.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { postChatTurn } from "../helpers/chat-turn.ts";
 import { readJson } from "../helpers/http.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
@@ -67,7 +69,7 @@ beforeAll(async () => {
 
   runtime = await Runtime.start({
     identityProvider: testAuthAdapter(API_KEY),
-    languageModel: model,
+    ...onScriptedAgent(model),
     models: { fast: CONFIGURED_FAST_MODEL },
     logging: { disabled: true },
     workDir,
@@ -114,15 +116,13 @@ async function sendTurn(message: string, conversationId?: string): Promise<strin
   return body.conversationId as string;
 }
 
-function readEvents(conversationId: string): ConversationEvent[] {
+/** A conversation's stored events, once the runtime's queued writes for it have settled. */
+function readEvents(conversationId: string): Promise<ConversationEvent[]> {
   // The authenticated caller (usr_test via the test auth adapter) chats in
-  // TEST_WORKSPACE_ID, so the conversation lives in that workspace's owner partition.
-  const path = join(
-    workspaceConversationsDir(workDir, TEST_WORKSPACE_ID, TEST_IDENTITY.id),
-    `${conversationId}.jsonl`,
-  );
-  const lines = readFileSync(path, "utf-8").split("\n").filter(Boolean);
-  return lines.slice(1).map((l) => JSON.parse(l) as ConversationEvent);
+  // TEST_WORKSPACE_ID, so the conversation is in that workspace, under that owner.
+  return runtime
+    .workspaceConversationStore(TEST_WORKSPACE_ID, TEST_IDENTITY.id)
+    .readEvents(conversationId);
 }
 
 describe("history compaction — wired path", () => {
@@ -140,13 +140,15 @@ describe("history compaction — wired path", () => {
         `Follow up number ${i} with some additional content to grow the history.`,
         convId,
       );
-      compacted = readEvents(convId).some((e) => e.type === "history.compacted");
+      compacted = (await readEvents(convId)).some(
+        (e) => e.type === "ai.nimblebrain.history.compacted",
+      );
     }
 
-    const events = readEvents(convId);
+    const events = await readEvents(convId);
 
     // (a) The wired path actually persisted a compaction event.
-    expect(events.some((e) => e.type === "history.compacted")).toBe(true);
+    expect(events.some((e) => e.type === "ai.nimblebrain.history.compacted")).toBe(true);
 
     // (a.2) The summarizer's usage is persisted as an aux.usage event, so the
     // fold's cost is visible to the usage aggregator (not undercounted).
@@ -180,6 +182,22 @@ describe("history compaction — wired path", () => {
       /nb_llm_tokens_total\{(?=[^}]*source="title")(?=[^}]*origin="chat")[^}]*\}\s+[1-9]/,
     );
 
+    // (a.3b) The fold is recorded under a run of this conversation, the one the
+    // model gateway charges it to, rather than with no run at all.
+    const ledgerDir = usageMonthDir(workDir, usageMonthOf(new Date()));
+    const ledger = readdirSync(ledgerDir)
+      .filter((f) => f.endsWith(".jsonl"))
+      .flatMap((f) => readFileSync(join(ledgerDir, f), "utf-8").split("\n").filter(Boolean))
+      .map((l) => JSON.parse(l) as ModelUsageLedgerEntry)
+      .filter((l) => l.conversationId === convId);
+    const turnRuns = new Set(ledger.filter((l) => l.source === "main").map((l) => l.runId));
+    const foldLines = ledger.filter((l) => l.source === "compaction");
+    expect(foldLines.length).toBeGreaterThan(0);
+    for (const l of foldLines) {
+      expect(l.runId).toBeDefined();
+      expect(turnRuns.has(l.runId)).toBe(true);
+    }
+
     // (a.4) Running inside the turn's scope decides more than attribution:
     // `getModelSlot("fast")` reads `workspaceModelOverride` off that context,
     // so the fold resolves the BOUND WORKSPACE's fast slot rather than the
@@ -205,7 +223,7 @@ describe("history compaction — wired path", () => {
     expect(modelView).toContain("<operator-messages>");
     expect(modelView).toContain(OLDEST_NEEDLE);
 
-    // (c) The verbatim projection (what fork/UI read) still holds every turn
+    // (c) The verbatim projection (what the UI reads) still holds every turn
     //     and carries no summary seed.
     const verbatimView = JSON.stringify(reconstructMessages(events, { ignoreCompaction: true }));
     expect(verbatimView).toContain(OLDEST_NEEDLE);

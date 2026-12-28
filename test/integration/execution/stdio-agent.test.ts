@@ -1,0 +1,67 @@
+import { describe, expect, test } from "bun:test";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { StaticToolRouter } from "../../../src/adapters/static-router.ts";
+import { createAcpRuntime } from "../../../src/execution/acp/acp-runtime.ts";
+import type { AcpConnection } from "../../../src/execution/acp/driver.ts";
+import type { ResolvedRun } from "../../../src/execution/types.ts";
+import type { RunEvent } from "../../../src/run/types.ts";
+import { spawnStdioAgent } from "../../helpers/acp/stdio-agent-process.ts";
+
+// An ACP agent as a real child process: the transport, the environment a
+// driver hands it, and that nothing outlives the run.
+
+const AGENT = join(import.meta.dir, "../../helpers/acp/stdio-scripted-agent.ts");
+
+function stdioConnection(pids: number[]): AcpConnection {
+  return {
+    async open() {
+      const target = spawnStdioAgent({
+        command: process.execPath,
+        args: ["--no-env-file", AGENT],
+        cwd: tmpdir(),
+        env: { PATH: "/usr/bin:/bin", ONLY_THIS: "1" },
+      });
+      const found = Bun.spawnSync(["pgrep", "-f", AGENT]).stdout.toString().trim();
+      pids.push(...found.split("\n").filter(Boolean).map(Number));
+      return target;
+    },
+  };
+}
+
+const run: ResolvedRun = {
+  runId: "run_stdio",
+  conversationId: null,
+  system: "s",
+  messages: [{ role: "user", content: [{ type: "text", text: "what can you see?" }] }],
+  tools: [],
+  config: { model: "test:echo", maxIterations: 3, maxInputTokens: 10_000, maxOutputTokens: 100 },
+};
+
+describe("an ACP agent over stdio", () => {
+  test("sees only the environment its driver names, and is gone when the run ends", async () => {
+    const pids: number[] = [];
+    const events: RunEvent[] = [];
+    const result = await createAcpRuntime(
+      "stdio-test",
+      { toolSurface: "projection" },
+      stdioConnection(pids),
+    ).execute(run, {
+      tools: new StaticToolRouter([], () => ({ content: [], isError: false })),
+      events: { emit: (e) => events.push(e) },
+      billSummary: () => {},
+    });
+
+    expect(result.stopReason).toBe("complete");
+    const seen = result.output.replace(/^env:/, "").split(",");
+    expect(seen).toContain("ONLY_THIS");
+    expect(seen).not.toContain("HOME");
+    expect(seen.filter((k) => /KEY|TOKEN|SECRET/i.test(k))).toEqual([]);
+    expect(events.some((e) => e.type === "execution.bound")).toBe(true);
+
+    expect(pids.length).toBeGreaterThan(0);
+    for (const pid of pids) {
+      expect(() => process.kill(pid, 0)).toThrow();
+    }
+  });
+});

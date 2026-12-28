@@ -18,12 +18,12 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { extractText } from "../../src/engine/content-helpers.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
+import { extractText } from "../../src/run/content-helpers.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
 const testDir = join(tmpdir(), `nimblebrain-alwayson-cost-${Date.now()}`);
@@ -32,7 +32,8 @@ let runtime: Runtime;
 async function callTool(name: string, input: Record<string, unknown>) {
   const registry = runtime.getRegistryForWorkspace(TEST_WORKSPACE_ID);
   const res = await runWithRequestContext(
-    { identity: DEV_IDENTITY, workspaceId: TEST_WORKSPACE_ID },
+    // The Skills settings page's REST door, where an always-on skill is written.
+    { identity: DEV_IDENTITY, workspaceId: TEST_WORKSPACE_ID, shellCall: true },
     () => registry.execute({ id: `t-${Math.random()}`, name, input }),
   );
   return { content: extractText(res.content), isError: res.isError ?? false };
@@ -50,7 +51,7 @@ async function createAlwaysOn(scope: string, name: string, body: string) {
 beforeAll(async () => {
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: testDir,
     telemetry: { enabled: false },

@@ -26,6 +26,15 @@ async function waitForHealth(port: number, opts: { timeoutMs: number }): Promise
   return false;
 }
 
+/**
+ * A worker for `serve` to name: every run executes on one, and the boot refuses
+ * without it. Nothing here runs a turn, so it is never dialed.
+ */
+const WORKER_ENV = {
+  NB_AGENT_RUNTIME: "nimblebrain-agent",
+  NB_AGENT_RUNTIME_URL: "http://127.0.0.1:1/acp",
+};
+
 describe("serve entry", () => {
   it("the deploy command (`serve`) boots and serves /v1/health", async () => {
     const workDir = mkdtempSync(join(tmpdir(), "nb-serve-"));
@@ -44,7 +53,7 @@ describe("serve entry", () => {
         ".environments/empty/nimblebrain.json",
       ],
       {
-        env: { ...process.env, NB_WORK_DIR: workDir, NB_TELEMETRY_DISABLED: "1" },
+        env: { ...process.env, ...WORKER_ENV, NB_WORK_DIR: workDir, DO_NOT_TRACK: "1" },
         stdout: "pipe",
         stderr: "pipe",
       },
@@ -73,7 +82,7 @@ describe("serve entry", () => {
         ".environments/empty/nimblebrain.json",
       ],
       {
-        env: { ...process.env, NB_WORK_DIR: workDir, NB_TELEMETRY_DISABLED: "1" },
+        env: { ...process.env, ...WORKER_ENV, NB_WORK_DIR: workDir, DO_NOT_TRACK: "1" },
         stdout: "pipe",
         stderr: "pipe",
       },
@@ -100,4 +109,70 @@ describe("serve entry", () => {
     });
     expect(result.exitCode).toBe(2);
   });
+});
+
+// The dev provider admits every request, so `serve` must not hand it to the
+// network unless told to. The image sets NB_HOST=0.0.0.0 for its own network.
+describe("serve listen address", () => {
+  async function serveOutput(
+    port: number,
+    opts: { env?: Record<string, string>; config?: object; portFlag?: false },
+  ): Promise<string> {
+    const workDir = mkdtempSync(join(tmpdir(), "nb-serve-host-"));
+    writeFileSync(join(workDir, "instance.json"), JSON.stringify({ auth: { adapter: "dev" } }));
+    const config = join(workDir, "nimblebrain.json");
+    writeFileSync(config, JSON.stringify({ version: "1", ...opts.config }));
+    const portArgs = opts.portFlag === false ? [] : ["--port", String(port)];
+    const proc = spawn(
+      ["bun", "run", "--no-env-file", CLI, "serve", ...portArgs, "--config", config],
+      {
+        env: {
+          ...process.env,
+          ...WORKER_ENV,
+          NB_HOST: "",
+          PORT: "",
+          ...opts.env,
+          NB_WORK_DIR: workDir,
+          DO_NOT_TRACK: "1",
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    try {
+      expect(await waitForHealth(port, { timeoutMs: 20_000 })).toBe(true);
+    } finally {
+      proc.kill();
+      await proc.exited;
+      rmSync(workDir, { recursive: true, force: true });
+    }
+    return (await new Response(proc.stdout).text()) + (await new Response(proc.stderr).text());
+  }
+
+  it("listens on loopback by default", async () => {
+    expect(await serveOutput(27993, {})).toContain("listening on 127.0.0.1:27993");
+  }, 30_000);
+
+  it("listens where NB_HOST says, over http.host", async () => {
+    const env = { NB_HOST: "0.0.0.0" };
+    const config = { http: { host: "127.0.0.1" } };
+    expect(await serveOutput(27994, { env, config })).toContain("listening on 0.0.0.0:27994");
+  }, 30_000);
+
+  it("listens where http.host says", async () => {
+    const config = { http: { host: "0.0.0.0" } };
+    expect(await serveOutput(27995, { config })).toContain("listening on 0.0.0.0:27995");
+  }, 30_000);
+
+  it("brackets an IPv6 listen address", async () => {
+    const env = { NB_HOST: "::" };
+    expect(await serveOutput(27997, { env })).toContain("listening on [::]:27997");
+  }, 30_000);
+
+  it("listens on http.port when neither PORT nor --port is set", async () => {
+    const config = { http: { port: 27996 } };
+    expect(await serveOutput(27996, { config, portFlag: false })).toContain(
+      "listening on 127.0.0.1:27996",
+    );
+  }, 30_000);
 });

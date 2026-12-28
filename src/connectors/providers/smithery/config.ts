@@ -17,13 +17,12 @@
  * name (the install records the namespace on the ref itself). So it is
  * declarable, unlike the API key.
  *
- * **No tenant-id guard here, deliberately.** `smitheryUserId` uses the same
+ * **No tenant-id guard here.** `smitheryUserId` uses the same
  * `${NB_TENANT_ID}:${wsId}` formula as Composio's, and a collision would be
  * worse — two tenants would share one brokered connection and the grant behind
- * it. But the invariant is already enforced upstream: `getBouncerMode()` throws
- * when bouncer (multi-tenant) mode is on without `NB_TENANT_ID`, which is what
- * makes Composio's own duplicate guard unreachable. A second copy would be dead
- * code asserting a condition that cannot occur.
+ * it. The runtime has no signal that tells a deployment shared by several
+ * tenants from one that is not, so setting `NB_TENANT_ID` on each tenant of a
+ * shared deployment is the operator's part, as it is for Composio.
  *
  * The provider is registered only when BOTH the credential and a namespace
  * resolve. A namespace is globally unique and account-owned at Smithery, so

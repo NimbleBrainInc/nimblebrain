@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
 import { DEV_IDENTITY, DevIdentityProvider } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { makeTestWorkDir } from "../helpers/test-workdir.ts";
 
 let runtime: Runtime | undefined;
@@ -39,7 +39,7 @@ async function startRuntime(instance: unknown | null): Promise<Runtime> {
     writeFileSync(join(dir.workDir, "instance.json"), JSON.stringify(instance));
   }
   return Runtime.start({
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: dir.workDir,
   });

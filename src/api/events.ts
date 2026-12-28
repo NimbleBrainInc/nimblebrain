@@ -1,6 +1,6 @@
-import type { EngineEventPayloads } from "../engine/schemas/events.ts";
-import type { EngineEvent, EngineEventType, EventSink } from "../engine/types.ts";
 import { log } from "../observability/log.ts";
+import type { RunEventPayloads } from "../run/events.ts";
+import type { EventSink, RunEvent, RunEventType } from "../run/types.ts";
 import type { WorkspaceStore } from "../workspace/workspace-store.ts";
 import type { HeartbeatEvent, WorkspaceStreamEvents } from "./schemas/events.ts";
 import { CONNECTED_FRAME } from "./sse-heartbeat.ts";
@@ -29,7 +29,7 @@ const encoder = new TextEncoder();
 
 /**
  * Per-event-type rule for what `SseEventManager.emit()` does with an
- * `EngineEvent`:
+ * `RunEvent`:
  *
  *   - `scope: "global"`   — broadcast to every connected client (e.g. shared
  *                            config, skills library, workspace-agnostic events)
@@ -50,35 +50,42 @@ const encoder = new TextEncoder();
  * `tool.progress` / `tool.done` / `run.error` stay internal to the runtime.
  *
  * Adding a new SSE-bound event type is a one-line edit here. The table is
- * keyed by `EngineEventType` and each route's field names by that event's
+ * keyed by `RunEventType` and each route's field names by that event's
  * payload keys, so a typo, a renamed event or a renamed field is a build
  * error rather than an event that silently stops routing.
  */
 /** Every key of a payload, across the members of a union payload. */
-type PayloadKey<K extends EngineEventType> = EngineEventPayloads[K] extends infer P
+type PayloadKey<K extends RunEventType> = RunEventPayloads[K] extends infer P
   ? P extends unknown
     ? keyof P & string
     : never
   : never;
 
-type SseRoute<K extends EngineEventType> =
+type SseRoute<K extends RunEventType> =
   | { scope: "global" }
   | { scope: "workspace"; wsIdField: PayloadKey<K> }
   | { scope: "owner"; wsIdField?: PayloadKey<K>; userIdField: PayloadKey<K> };
 
-/** The engine events `GET /v1/events` may send: those `WorkspaceStreamEvents` declares. */
-type WorkspaceStreamEngineEvent = EngineEventType & keyof WorkspaceStreamEvents;
+/** The run events `GET /v1/events` may send: those `WorkspaceStreamEvents` declares. */
+type WorkspaceStreamRunEvent = RunEventType & keyof WorkspaceStreamEvents;
 
-const SSE_ROUTES: { [K in WorkspaceStreamEngineEvent]?: SseRoute<K> } = {
+const SSE_ROUTES: { [K in WorkspaceStreamRunEvent]?: SseRoute<K> } = {
   // Connector lifecycle — workspace-scoped. `wsId` is on every payload (added
   // in lifecycle.ts when emitting); without it we can't safely scope, so the
   // event drops at the boundary below.
   "connector.installed": { scope: "workspace", wsIdField: "wsId" },
   "connector.uninstalled": { scope: "workspace", wsIdField: "wsId" },
-  // Per-principal connection state — workspace-scoped. Drives the
-  // pending-auth banner; without forwarding here, the banner never auto-clears
-  // after a user completes interactive OAuth.
-  "connection.state_changed": { scope: "workspace", wsIdField: "wsId" },
+  // A personal connector's grant into a workspace. The grant is the person's
+  // own business, so the event is routed by `userId` alone and reaches that
+  // identity's tabs; `wsId` is data, not the audience. Routing it by workspace
+  // would tell every member which personal connectors this person uses there.
+  "connector.grant_changed": { scope: "owner", userIdField: "userId" },
+  // Per-principal connection state. Drives the pending-auth banner; without
+  // forwarding here, the banner never auto-clears after a user completes
+  // interactive OAuth. A workspace connector's goes to the workspace's members;
+  // a person's own plugin's goes to that person alone, since routing it by a
+  // workspace it is on in would tell every member which plugins they use.
+  "connection.state_changed": { scope: "owner", wsIdField: "wsId", userIdField: "userId" },
   // An app server's own notification, relayed to that server's views
   // (`src/tools/server-notifications.ts`). Each is stamped with its one owner.
   // A workspace's source is stamped with the workspace whose registry received
@@ -107,8 +114,8 @@ const SSE_ROUTES: { [K in WorkspaceStreamEngineEvent]?: SseRoute<K> } = {
   "notification.delivery_failed": { scope: "workspace", wsIdField: "workspaceId" },
 };
 
-/** Whether `type` is an engine event the route table may carry. */
-function isWorkspaceStreamEvent(type: EngineEventType): type is WorkspaceStreamEngineEvent {
+/** Whether `type` is a run event the route table may carry. */
+function isWorkspaceStreamEvent(type: RunEventType): type is WorkspaceStreamRunEvent {
   return type in SSE_ROUTES;
 }
 
@@ -116,7 +123,7 @@ function isWorkspaceStreamEvent(type: EngineEventType): type is WorkspaceStreamE
  * A payload field named by a route. The route table checks each name against
  * its event's payload; this read is by that name, so it is untyped.
  */
-function payloadField(event: EngineEvent, field: string): unknown {
+function payloadField(event: RunEvent, field: string): unknown {
   return (event.data as Record<string, unknown>)[field];
 }
 
@@ -258,9 +265,9 @@ export class SseEventManager implements EventSink {
    * are filtered to clients whose cached memberships include the event's
    * workspace id.
    */
-  emit(event: EngineEvent): void {
+  emit(event: RunEvent): void {
     if (!isWorkspaceStreamEvent(event.type)) return;
-    const route: SseRoute<EngineEventType> | undefined = SSE_ROUTES[event.type];
+    const route: SseRoute<RunEventType> | undefined = SSE_ROUTES[event.type];
     if (!route) return;
     if (route.scope === "global") {
       this.broadcast(event.type, event.data);

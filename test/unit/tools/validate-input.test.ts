@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { validateToolInput } from "../../../src/tools/validate-input.ts";
+import { validateToolInput } from "../../../src/util/validate-input.ts";
 
 const schema = {
   type: "object" as const,

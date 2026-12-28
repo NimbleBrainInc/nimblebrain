@@ -23,10 +23,10 @@
  *   extension forbids fetching a skill's files ahead of need — so the `Skill`
  *   carries a `loadBody` the composer resolves through `hydrateSkill`. The
  *   synthesized skill flows through `partitionSkillsByRole`: a `dynamic` skill
- *   routes to the `selectLayer3Skills` capability channel, tool-affined to the
- *   server's tools it declares, or to `<serverName>__*` when it declares none
- *   (`connectorToolAffinity`), and loads when a matching tool is in the active
- *   toolset; an `always` skill routes to the always-on context
+ *   is tool-affined to the server's tools it declares, or to `<serverName>__*`
+ *   when it declares none (`connectorToolAffinity`), and reaches the model
+ *   before the first call to a matching tool (ADR-0053); an `always` skill
+ *   routes to the always-on context
  *   channel (composed every turn, the same path filesystem `always` skills use).
  *
  *   Loading config is READ from the skill's frontmatter, not invented: a server
@@ -40,10 +40,9 @@
  *   hint) than role-based skill composition.
  */
 
-import matter from "gray-matter";
-
 import { log } from "../observability/log.ts";
 import { toolNameMatchesPattern } from "../tools/tool-pattern.ts";
+import { parseFrontmatter } from "./frontmatter.ts";
 import { resolveLoadingMechanism, type SkillLoadingMechanism } from "./loading.ts";
 import type { SkillEntry } from "./skills-extension.ts";
 import type { Skill, SkillBodyLoad, SkillLoadingStrategy, SkillScope } from "./types.ts";
@@ -69,6 +68,39 @@ const DEFAULT_CONNECTOR_LOADING_STRATEGY: SkillLoadingStrategy = "dynamic";
  * colons), so a name carrying this prefix can only have been built here.
  */
 const CONNECTOR_SKILL_NAME_PREFIX = "connector:";
+
+/**
+ * The name, within one connector, of the entry that delivers its MCP server's
+ * `instructions` and record shapes ({@link CONNECTOR_INSTRUCTIONS_SKILL}).
+ * Names that start with {@link RESERVED_SKILL_NAME_PREFIX} are the runtime's:
+ * a server-published skill whose name starts with it is dropped at discovery,
+ * so no server skill can take this one's place.
+ */
+export const CONNECTOR_INSTRUCTIONS_SKILL = "_instructions";
+
+/** The first character of a connector skill name the runtime keeps for itself. */
+export const RESERVED_SKILL_NAME_PREFIX = "_";
+
+/**
+ * Drop the skills a server published under a reserved name, with a warning.
+ * Runs after names are made distinct, so a name built from a skill path is
+ * checked too.
+ */
+export function withoutReservedSkillNames<T extends { name: string; uri: string }>(
+  skills: T[],
+  serverName: string,
+): T[] {
+  return skills.filter((skill) => {
+    if (!skill.name.startsWith(RESERVED_SKILL_NAME_PREFIX)) return true;
+    log.warn("[skill] server skill dropped: its name starts with a reserved character", {
+      event: "skills.name.reserved",
+      server: serverName,
+      skill: skill.name,
+      uri: skill.uri,
+    });
+    return false;
+  });
+}
 
 /** Manifest name (identity) for a skill published by `connector`. */
 export function connectorSkillManifestName(connector: string, skillName: string): string {
@@ -174,11 +206,15 @@ function skillPath(uri: string): string {
  * are dropped.
  *
  * With nothing declared, the skill is bound to the whole server (`<serverName>__*`).
+ * An explicit empty list binds it to no tool: the skill is catalog-only, loaded
+ * when the model asks for it. A list whose every entry is blank is malformed and
+ * reads as nothing declared.
  */
 export function connectorToolAffinity(
   serverName: string,
   declared: readonly string[] | undefined,
 ): string[] {
+  if (declared?.length === 0) return [];
   const patterns = (declared ?? [])
     .map((p) => p.trim())
     .filter((p) => p.length > 0)
@@ -257,13 +293,26 @@ function readDeclaredLoading(data: Record<string, unknown>): {
   const strategy = block["loading-strategy"];
   const priority = block.priority;
   const triggers = nonBlankStrings(block.triggers);
-  const toolAffinity = nonBlankStrings(block["tool-affinity"]);
+  const toolAffinity = declaredToolAffinity(block["tool-affinity"]);
   return {
     ...(strategy === "always" || strategy === "dynamic" ? { loadingStrategy: strategy } : {}),
     ...(typeof priority === "number" && priority >= 0 && priority <= 100 ? { priority } : {}),
     ...(triggers.length > 0 ? { triggers } : {}),
-    ...(toolAffinity.length > 0 ? { toolAffinity } : {}),
+    ...(toolAffinity ? { toolAffinity } : {}),
   };
+}
+
+/**
+ * A declared `tool-affinity`: its non-blank entries, an empty list when the
+ * server declared `[]` (bound to no tool), or `undefined` when it declared
+ * nothing usable (absent, not a list, or only blank entries), so the
+ * whole-server default applies.
+ */
+function declaredToolAffinity(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  if (value.length === 0) return [];
+  const entries = nonBlankStrings(value);
+  return entries.length > 0 ? entries : undefined;
 }
 
 /** The non-blank strings of `value` when it is an array, else none. */
@@ -306,7 +355,7 @@ export function parseSkillMarkdown(
 ): { name: string; description: string; body: string } & ReturnType<typeof readDeclaredLoading> {
   const fallbackName = skillPathSegment(uri);
   try {
-    const { data, content } = matter(raw);
+    const { data, content } = parseFrontmatter(raw);
     const name = typeof data.name === "string" && data.name ? data.name : fallbackName;
     const description = typeof data.description === "string" ? data.description : "";
     return { name, description, body: content, ...readDeclaredLoading(data) };
@@ -360,9 +409,8 @@ export interface ConnectorSkillInput {
  * skill DECLARES:
  *  - `dynamic` (the default when none is declared): tool-affined to the tools
  *    it declares, prefixed `<serverName>__` ({@link connectorToolAffinity}), or
- *    to `<serverName>__*` when it declares none. It loads via
- *    `selectLayer3Skills` when a matching tool is in the active toolset, and is
- *    delivered mid-turn when a matching tool is promoted or called.
+ *    to `<serverName>__*` when it declares none. It is delivered before
+ *    the first call to a matching tool (ADR-0053).
  *  - `always`: composed into the always-on context channel every turn (routed
  *    there by `partitionSkillsByRole`). `toolAffinity` is still stamped but
  *    unused on this path — the context channel is unconditional.
@@ -378,13 +426,9 @@ export interface ConnectorSkillInput {
  * fetch, parse, and cache. Keeping the synthesis pure means it's trivial to
  * unit-test the manifest shape without spinning up a registry.
  *
- * Observability contract: when a `dynamic` skill is selected by
- * `selectLayer3Skills`, `buildSkillsLoadedPayload` emits it on the
- * `skills.loaded` event with `id = <uri>`, `scope = "provided"`,
- * `loadedBy = "tool_affinity"` — byte-identical in payload structure to any
- * filesystem-sourced Layer 3 skill with the same scope / strategy, plus
- * `name` / `connector` split out of the manifest name so a reader gets the
- * skill's own name and who published it.
+ * Observability contract: a delivered `dynamic` skill is recorded by
+ * `connector.skill.injected` under its manifest name, from which a reader
+ * splits the publishing connector and the skill's own name.
  */
 export function synthesizeConnectorSkill(input: ConnectorSkillInput): Skill {
   const { serverName, skillName, description, uri, loadingStrategy, priority, triggers } = input;

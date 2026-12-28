@@ -16,8 +16,8 @@ import { join } from "node:path";
 import type { ServerHandle } from "../../src/api/server.ts";
 import { startServer } from "../../src/api/server.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { postChatTurn } from "../helpers/chat-turn.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { TEST_IDENTITY, testAuthAdapter } from "../helpers/test-auth-adapter.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
@@ -32,7 +32,7 @@ beforeAll(async () => {
   // No metrics config of any kind — this is the bare local/no-k8s setup.
   runtime = await Runtime.start({
     identityProvider: testAuthAdapter(API_KEY),
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
   });
@@ -58,7 +58,6 @@ describe("metrics with no Prometheus configured", () => {
     // Domain counters are registered at module load, so they're exposed even
     // before any increment — no scraper or config required.
     expect(body).toContain("nb_llm_tokens_total");
-    expect(body).toContain("nb_tool_promotions_total");
   });
 
   test("a chat turn drives the metrics sink without error and populates a counter", async () => {

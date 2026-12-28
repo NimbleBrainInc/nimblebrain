@@ -1,5 +1,3 @@
-import { structuredContent, textContent } from "../../engine/content-helpers.ts";
-import type { EventSink, ToolResult } from "../../engine/types.ts";
 import {
   DEFAULT_SOURCE_MAX_LEVEL,
   ROUTES_EXECUTE,
@@ -20,9 +18,20 @@ import type {
 import { collectPollTargets } from "../../notifications/targets.ts";
 import { notificationId, parseNotificationId } from "../../notifications/types.ts";
 import { toNotificationView } from "../../notifications/view.ts";
+import { log } from "../../observability/log.ts";
+import { textContent } from "../../run/content-helpers.ts";
+import type { EventSink } from "../../run/types.ts";
 import { getRequestContext } from "../../runtime/request-context.ts";
 import type { Runtime } from "../../runtime/runtime.ts";
-import { defineInProcessApp, type InProcessTool, typedTool } from "../../tools/in-process-app.ts";
+import {
+  defineInProcessApp,
+  type InProcessTool,
+  READ_ONLY,
+  type ToolErrorResult,
+  type ToolSuccessResult,
+  type TypedToolResult,
+  typedTool,
+} from "../../tools/in-process-app.ts";
 import type { McpSource } from "../../tools/mcp-source.ts";
 import { canWriteWorkspaceScoped } from "../../workspace/authz.ts";
 import {
@@ -30,16 +39,16 @@ import {
   NOTIFICATION_SOURCES_MAX,
   type NotificationSourceView,
   NotificationsListInput,
-  type NotificationsListOutput,
+  NotificationsListOutput,
   NotificationsMarkReadInput,
-  type NotificationsMarkReadOutput,
+  NotificationsMarkReadOutput,
   NotificationsSendTestInput,
+  NotificationsSendTestOutput,
   NotificationsSetRoutesInput,
   NotificationsSetSourceLevelInput,
   NotificationsSettingsInput,
-  type NotificationsSettingsOutput,
+  NotificationsSettingsOutput,
 } from "../schemas/notifications.ts";
-import { isEventSchedule } from "../tasks/types.ts";
 
 /**
  * The "notifications" platform source — the inbox, as an in-process MCP server.
@@ -55,7 +64,7 @@ import { isEventSchedule } from "../tasks/types.ts";
  * This source owns a store.
  *
  * The poller that fills the inbox lives here too, started in this factory and
- * stopped in a `source.stop()` wrapper the way the tasks scheduler is.
+ * stopped in a `source.stop()` wrapper.
  * It reads every connector that declares an outbox and writes what it finds
  * through {@link NotificationStore.append} — the same door a test fixture
  * writes through, which is why the store's dedupe and its `notification.created`
@@ -129,17 +138,41 @@ function listOptionsFrom(args: NotificationsListInput): NotificationListOptions 
 }
 
 /**
+ * A success: the model reads `data` as JSON text, and the SDK checks
+ * `structuredContent` against the tool's output schema.
+ */
+function ok<T>(data: T): ToolSuccessResult<T> {
+  return {
+    content: textContent(JSON.stringify(data, null, 2)),
+    structuredContent: data,
+    isError: false,
+  };
+}
+
+/**
  * The outboxes one poller sweep may read.
  *
- * One catalog per sweep, shared by every installed connector's lookup. A
- * catalog read is synchronous, and the sweep resolves a declaration for each
+ * One read of the listings' connector list per sweep, shared by every
+ * workspace's view of it (each adds that workspace's own plugins' records). A
+ * list read is synchronous, and the sweep resolves a declaration for each
  * `(workspace, connector)` pair, so a read per lookup blocks the event loop
  * for the length of the whole sweep on a tenant with many installs.
  */
 export function pollTargets(runtime: Runtime): Promise<PollTarget[]> {
-  const catalog = runtime.getConnectorCatalog();
+  // The listings' records are read once per sweep; each workspace's view of them
+  // adds that workspace's own plugins' records.
+  const list = runtime.getConnectorCatalog();
+  const catalogs = new Map<string, ReturnType<Runtime["getConnectorCatalog"]>>();
+  const catalogFor = (wsId: string) => {
+    let catalog = catalogs.get(wsId);
+    if (!catalog) {
+      catalog = runtime.getConnectorCatalog({ kind: "workspace", wsId }, { sharing: list });
+      catalogs.set(wsId, catalog);
+    }
+    return catalog;
+  };
   return collectPollTargets(runtime.getLifecycle(), (wsId, serverName) =>
-    runtime.getNotificationsDeclaration(wsId, serverName, catalog),
+    runtime.getNotificationsDeclaration(wsId, serverName, catalogFor(wsId)),
   );
 }
 
@@ -164,19 +197,18 @@ export function createNotificationsSource(runtime: Runtime, eventSink: EventSink
   }
 
   /**
-   * Shared error handler — catches, formats, returns an isError result.
-   *
-   * The payload goes in `content` and nowhere else. Only `content` reaches the
-   * model (the engine sends `extractTextForModel(result.content)`), and these
-   * items exist to be read by the agent, so a second copy in
-   * `structuredContent` would be bytes on the wire that nothing reads. The
-   * shape is pinned by the named `XxxOutput` declaration at each call site,
-   * which is what the output-type convention actually rests on.
+   * Runs a handler as a tool result: a throw becomes an `isError` result
+   * carrying its message, and a success goes out through {@link ok}: the model reads the JSON in
+   * `content` (the engine sends `extractTextForModel(result.content)`), and the
+   * same object is `structuredContent`, which the SDK checks against the
+   * tool's output schema and the web shell reads.
    */
-  function withErrorHandling<I>(fn: (input: I) => object): (input: I) => Promise<ToolResult> {
+  function withErrorHandling<I, T>(
+    fn: (input: I) => T,
+  ): (input: I) => Promise<ToolSuccessResult<T> | ToolErrorResult> {
     return async (input) => {
       try {
-        return { content: textContent(JSON.stringify(fn(input), null, 2)), isError: false };
+        return ok(fn(input));
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         return { content: textContent(JSON.stringify({ error: message })), isError: true };
@@ -192,7 +224,7 @@ export function createNotificationsSource(runtime: Runtime, eventSink: EventSink
    * reads — and in `structuredContent` so a programmatic caller sees the same
    * string without parsing prose.
    */
-  function refuse(message: string): ToolResult {
+  function refuse(message: string): ToolErrorResult {
     return { content: textContent(message), structuredContent: { error: message }, isError: true };
   }
 
@@ -237,18 +269,23 @@ export function createNotificationsSource(runtime: Runtime, eventSink: EventSink
   }
 
   /**
-   * The tasks the caller owns in the bound workspace, keyed by id.
+   * The tasks the caller owns in the bound workspace, by name.
    *
-   * Absent rather than fatal when the tasks source is not registered
-   * (minimal runtimes, tests): the settings page then offers no agent target,
-   * which is the truthful answer, instead of failing the whole read.
+   * Empty rather than fatal when no tasks plugin is bound or it cannot be
+   * read: the settings page then offers no agent target, which is the truthful
+   * answer, instead of failing the whole read.
    */
-  function ownTasks(): Array<{ id: string; name: string; eventScheduled: boolean }> {
+  async function ownTasks(
+    wsId: string,
+  ): Promise<Array<{ id: string; name: string; eventScheduled: boolean }>> {
     try {
-      return [...runtime.getTasksContext().definitions().values()]
-        .map((a) => ({ id: a.id, name: a.name, eventScheduled: isEventSchedule(a.schedule) }))
-        .sort((a, b) => a.name.localeCompare(b.name));
-    } catch {
+      const tasks = await runtime.listOwnTasks(wsId, currentIdentityId());
+      return tasks.sort((a, b) => a.name.localeCompare(b.name));
+    } catch (err) {
+      log.warn("[notifications] could not list the caller's tasks", {
+        workspaceId: wsId,
+        error: err instanceof Error ? err.message : String(err),
+      });
       return [];
     }
   }
@@ -287,8 +324,8 @@ export function createNotificationsSource(runtime: Runtime, eventSink: EventSink
       sources,
       routes: config.routes ?? [],
       deliverableTools,
-      tasks: ownTasks(),
-      placeholders: NOTIFICATION_PLACEHOLDERS,
+      tasks: await ownTasks(wsId),
+      placeholders: [...NOTIFICATION_PLACEHOLDERS],
       routesExecuted: ROUTES_EXECUTE,
     };
   }
@@ -298,27 +335,21 @@ export function createNotificationsSource(runtime: Runtime, eventSink: EventSink
     wsId: string,
     mutate: (current: WorkspaceNotificationsConfig) => WorkspaceNotificationsConfig,
     field: string,
-  ): Promise<ToolResult> {
+  ): Promise<TypedToolResult<typeof NotificationsSettingsOutput>> {
     const written = await updateNotificationsConfig(runtime.getWorkspaceStore(), wsId, mutate);
     if (written === null) return refuse(`Workspace "${wsId}" not found.`);
     eventSink.emit({ type: "config.changed", data: { fields: [field] } });
-    const out = await readSettings(wsId);
-    return {
-      content: textContent(JSON.stringify(out, null, 2)),
-      structuredContent: structuredContent(out),
-      isError: false,
-    };
+    return ok(await readSettings(wsId));
   }
 
   const dispatcher = new RouteDispatcher({
     workspaceStore: runtime.getWorkspaceStore(),
     storeFor: (wsId) => runtime.getNotificationStore(wsId),
     dispatch: (opts) => runtime.dispatchUnattended(opts),
-    // The only path from a delivery to an agent run. Reached through the
-    // runtime rather than imported so neither platform source depends on the
-    // other's construction order, and so a runtime built without tasks
-    // answers the route rather than failing it.
-    wakeTask: (req) => runtime.wakeTaskOnNotification(req),
+    // The only path from a delivery to an agent run: the tasks contract's
+    // `offer_event`, reached through the runtime, which answers the route
+    // `tasks_unavailable` when no tasks plugin is bound.
+    offerToTask: (offer) => runtime.offerTaskEvent(offer),
     workspaceIds: async () => (await runtime.getWorkspaceStore().list()).map((ws) => ws.id),
     eventSink,
   });
@@ -326,16 +357,18 @@ export function createNotificationsSource(runtime: Runtime, eventSink: EventSink
   const tools: InProcessTool[] = [
     typedTool({
       name: "list",
+      annotations: READ_ONLY,
       description: LIST_DESCRIPTION,
       inputSchema: NotificationsListInput,
-      handler: withErrorHandling((args) => {
+      outputSchema: NotificationsListOutput,
+      handler: withErrorHandling((args: NotificationsListInput): NotificationsListOutput => {
         if (args.since !== undefined && Number.isNaN(Date.parse(args.since))) {
           throw new Error(`"since" is not an ISO 8601 instant: ${args.since}`);
         }
         const store = currentStore();
         const { items, unread, hasMore } = store.listWithUnread(listOptionsFrom(args));
         const notifications = items.map(toNotificationView);
-        const out: NotificationsListOutput = {
+        return {
           notifications,
           unread,
           hasMore,
@@ -343,60 +376,61 @@ export function createNotificationsSource(runtime: Runtime, eventSink: EventSink
             ? { cursor: Math.max(...notifications.map((n) => n.seq)) }
             : {}),
         };
-        return out;
       }),
     }),
     typedTool({
       name: "mark_read",
       description: MARK_READ_DESCRIPTION,
       inputSchema: NotificationsMarkReadInput,
-      handler: withErrorHandling((input) => {
-        const { ids } = input;
-        const refs: NotificationRef[] = [];
-        for (const id of ids) {
-          const ref = parseNotificationId(id);
-          if (ref) refs.push(ref);
-        }
-        // Read state is shared across the workspace, so the caller's identity
-        // is recorded rather than used as a partition key: the row says who
-        // cleared it, and a second member marking it again changes nothing.
-        const marked = new Set(
-          currentStore()
-            .markRead(refs, runtime.resolveRequestUserId(runtime.getCurrentIdentity() ?? undefined))
-            .map(notificationId),
-        );
-        const out: NotificationsMarkReadOutput = {
-          // A malformed id never became a ref, so it is already in the
-          // complement — `skipped` is every id the store did not just change,
-          // whatever the reason.
-          marked: [...marked],
-          skipped: ids.filter((id) => !marked.has(id)),
-        };
-        return out;
-      }),
+      outputSchema: NotificationsMarkReadOutput,
+      handler: withErrorHandling(
+        (input: NotificationsMarkReadInput): NotificationsMarkReadOutput => {
+          const { ids } = input;
+          const refs: NotificationRef[] = [];
+          for (const id of ids) {
+            const ref = parseNotificationId(id);
+            if (ref) refs.push(ref);
+          }
+          // Read state is shared across the workspace, so the caller's identity
+          // is recorded rather than used as a partition key: the row says who
+          // cleared it, and a second member marking it again changes nothing.
+          const marked = new Set(
+            currentStore()
+              .markRead(
+                refs,
+                runtime.resolveRequestUserId(runtime.getCurrentIdentity() ?? undefined),
+              )
+              .map(notificationId),
+          );
+          return {
+            // A malformed id never became a ref, so it is already in the
+            // complement — `skipped` is every id the store did not just change,
+            // whatever the reason.
+            marked: [...marked],
+            skipped: ids.filter((id) => !marked.has(id)),
+          };
+        },
+      ),
     }),
-    {
+    typedTool({
       name: "settings",
       description: SETTINGS_DESCRIPTION,
       meta: { ui: { visibility: ["app"] } },
       inputSchema: NotificationsSettingsInput,
-      handler: async (): Promise<ToolResult> => {
+      outputSchema: NotificationsSettingsOutput,
+      handler: async () => {
         const auth = await requireAdmin();
         if (!auth.ok) return refuse(auth.reason);
-        const out = await readSettings(auth.wsId);
-        return {
-          content: textContent(JSON.stringify(out, null, 2)),
-          structuredContent: structuredContent(out),
-          isError: false,
-        };
+        return ok(await readSettings(auth.wsId));
       },
-    },
+    }),
     typedTool({
       name: "set_source_level",
       description: SET_SOURCE_LEVEL_DESCRIPTION,
       meta: { ui: { visibility: ["app"] } },
       inputSchema: NotificationsSetSourceLevelInput,
-      handler: async (input): Promise<ToolResult> => {
+      outputSchema: NotificationsSettingsOutput,
+      handler: async (input) => {
         const auth = await requireAdmin();
         if (!auth.ok) return refuse(auth.reason);
         const { source, maxLevel } = input;
@@ -428,7 +462,8 @@ export function createNotificationsSource(runtime: Runtime, eventSink: EventSink
       description: SET_ROUTES_DESCRIPTION,
       meta: { ui: { visibility: ["app"] } },
       inputSchema: NotificationsSetRoutesInput,
-      handler: async (input): Promise<ToolResult> => {
+      outputSchema: NotificationsSettingsOutput,
+      handler: async (input) => {
         const auth = await requireAdmin();
         if (!auth.ok) return refuse(auth.reason);
         const { routes } = input;
@@ -436,7 +471,7 @@ export function createNotificationsSource(runtime: Runtime, eventSink: EventSink
         const registry = await runtime.ensureWorkspaceRegistry(auth.wsId);
         const validated = validateRoutes(routes, {
           toolNames: new Set((await registry.availableTools()).map((t) => t.name)),
-          taskIds: new Set(ownTasks().map((a) => a.id)),
+          taskIds: new Set((await ownTasks(auth.wsId)).map((a) => a.id)),
           createdBy: currentIdentityId(),
         });
         if (!validated.ok) return refuse(validated.error);
@@ -453,7 +488,8 @@ export function createNotificationsSource(runtime: Runtime, eventSink: EventSink
       description: SEND_TEST_DESCRIPTION,
       meta: { ui: { visibility: ["app"] } },
       inputSchema: NotificationsSendTestInput,
-      handler: async (input): Promise<ToolResult> => {
+      outputSchema: NotificationsSendTestOutput,
+      handler: async (input) => {
         const auth = await requireAdmin();
         if (!auth.ok) return refuse(auth.reason);
         const { routeId } = input;
@@ -470,20 +506,15 @@ export function createNotificationsSource(runtime: Runtime, eventSink: EventSink
           dispatcher,
           declaredSources: (await runtime.listNotificationSources(auth.wsId)).map((e) => e.source),
         });
-        return {
-          content: textContent(JSON.stringify(out, null, 2)),
-          structuredContent: structuredContent(out),
-          isError: false,
-        };
+        return ok(out);
       },
     }),
   ];
 
   const source = defineInProcessApp({ name: "notifications", version: "1.0.0", tools }, eventSink);
 
-  // The poller is owned by this factory, not by the MCP server — the same
-  // arrangement the tasks scheduler has, and for the same reason: a timer
-  // that outlives `Runtime.shutdown()` keeps a test process alive and keeps
+  // The poller is owned by this factory, not by the MCP server: a timer that
+  // outlives `Runtime.shutdown()` keeps a test process alive and keeps
   // reading a tenant's connectors after the runtime holding them is gone.
   //
   // try/finally so the in-process transport always closes, even if `stop()`

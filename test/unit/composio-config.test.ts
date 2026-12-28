@@ -34,7 +34,6 @@ import {
   SMITHERY_API_BASE,
   validateSmitheryConfig,
 } from "../../src/connectors/providers/smithery/config.ts";
-import { _resetBouncerModeForTest } from "../../src/oauth/bouncer-config.ts";
 
 const ENV_KEYS = [
   "COMPOSIO_API_KEY",
@@ -45,8 +44,6 @@ const ENV_KEYS = [
   "SMITHERY_API_BASE_URL",
   "SMITHERY_MONITOR_ENABLED",
   "NB_TENANT_ID",
-  "NB_OAUTH_BOUNCER_CALLBACK_URL",
-  "NB_OAUTH_BOUNCER_TENANT_KEY",
 ] as const;
 
 let saved: Record<string, string | undefined>;
@@ -69,7 +66,6 @@ beforeEach(() => {
   for (const k of ENV_KEYS) delete process.env[k];
   _resetConnectorsConfigForTest();
   _resetComposioConfigForTest();
-  _resetBouncerModeForTest();
 });
 
 afterEach(() => {
@@ -81,7 +77,6 @@ afterEach(() => {
   // sibling suite in the run — this module's state is process-wide.
   _resetConnectorsConfigForTest();
   _resetComposioConfigForTest();
-  _resetBouncerModeForTest();
 });
 
 describe("the broker credential", () => {
@@ -141,14 +136,6 @@ describe("settings — resolved from the declared block", () => {
   it("rejects a malformed baseUrl", () => {
     setConnectorsConfig({ providers: { composio: { baseUrl: "not a url" } } });
     expect(() => validateComposioConfig()).toThrow(/valid URL/);
-  });
-
-  it("requires NB_TENANT_ID in bouncer (multi-tenant) mode", () => {
-    // Minimal bouncer config — both vars must be set or `getBouncerMode` throws
-    // on the partial-config branch. NB_TENANT_ID intentionally unset.
-    process.env.NB_OAUTH_BOUNCER_CALLBACK_URL = "https://b.test/v1/mcp-auth/callback";
-    process.env.NB_OAUTH_BOUNCER_TENANT_KEY = Buffer.alloc(32, 1).toString("base64");
-    expect(() => validateComposioConfig()).toThrow(/NB_TENANT_ID/);
   });
 
   it("caches the resolution across calls (resolved once at startup)", () => {

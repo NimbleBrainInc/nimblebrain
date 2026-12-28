@@ -3,9 +3,10 @@
  * `grant_connector`, `revoke_connector`, `list_personal_connectors`.
  *
  * A grant lets the caller use one of THEIR OWN personal connectors (installed on
- * their identity) inside a workspace they belong to — any workspace, including
- * their own personal one (a personal workspace is just a workspace). It is
- * written to the caller's own grant ledger and is per-granter — no admin gate.
+ * their identity) inside a workspace they belong to. It is written to the
+ * caller's own grant ledger and is per-granter — no admin gate. Only the owner
+ * grants (ADR-0069): an agent's call is refused, and the person's own client's
+ * call grants.
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -14,28 +15,35 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { AccountLookup } from "../../src/connectors/catalog/account-lookup.ts";
+import type { ConnectorCatalog } from "../../src/connectors/catalog/catalog.ts";
 import type { ConnectorCatalogEntry } from "../../src/connectors/catalog/types.ts";
 import {
   readComposioConnection,
   saveComposioConnection,
 } from "../../src/connectors/providers/composio/connection.ts";
 import { createComposioProvider } from "../../src/connectors/providers/composio/provider.ts";
+import type { ManagedConnectorRegistry } from "../../src/connectors/providers/registry.ts";
+import type { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
 import { slugifyServerName } from "../../src/connectors/runtime/paths.ts";
+import type { ConnectorInstance } from "../../src/connectors/runtime/types.ts";
 import { IdentityConnectorStore } from "../../src/identity/connector-store.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
 import { PermissionStore } from "../../src/permissions/permission-store.ts";
+import { isModelVisible, type RunEvent } from "../../src/run/types.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
 import {
   createManageConnectorsTool,
   type ManageConnectorsContext,
 } from "../../src/tools/connector-tools.ts";
 import { McpOAuthRecords } from "../../src/tools/mcp-oauth-records.ts";
+import type { ToolRegistry } from "../../src/tools/registry.ts";
 import type { ToolSource } from "../../src/tools/types.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
 import {
   installTestCredentialStore,
   resetTestCredentialStore,
 } from "../helpers/credential-store.ts";
+import { stub } from "../helpers/stub.ts";
 import { seedWorkspace } from "../helpers/test-workspace.ts";
 
 const ALICE: UserIdentity = {
@@ -52,6 +60,8 @@ interface Harness {
   workDir: string;
   store: PermissionStore;
   tool: ReturnType<typeof createManageConnectorsTool>;
+  /** Every event the tool emitted on the runtime's sink, in order. */
+  events: RunEvent[];
 }
 
 async function buildHarness(opts: {
@@ -116,65 +126,75 @@ async function buildHarness(opts: {
   }
   const composio = createComposioProvider();
 
-  const runtime = {
+  const events: RunEvent[] = [];
+  const runtime = stub<Runtime>({
     getWorkDir: () => workDir,
-    getManagedConnectorRegistry: () => ({
-      get: (id: string) => (id === "composio" ? composio : undefined),
-    }),
+    getEventSink: () => ({ emit: (event: RunEvent) => events.push(event) }),
+    getManagedConnectorRegistry: () =>
+      stub<ManagedConnectorRegistry>({
+        get: (id: string) => (id === "composio" ? composio : undefined),
+      }),
     getPermissionStore: () => store,
     getWorkspaceStore: () => workspaceStore,
     // list_personal_connectors enriches display metadata from the catalog; an
     // empty catalog is fine here (the assertions key on serverName + grants).
-    getConnectorCatalog: () => ({ catalogEntries: async () => opts.catalog ?? [] }),
+    getConnectorCatalog: () =>
+      stub<ConnectorCatalog>({ catalogEntries: async () => opts.catalog ?? [] }),
     // Same-pod connection-state probe — nothing warm in this unit context, so
     // every connector reports the resting state.
-    getLifecycle: () => ({
-      isIdentityConnectorRunning: () => opts.connectorRunning === true,
-      lookUpAccount: async (_owner: unknown, serverName: string, lookup: AccountLookup) =>
-        (await opts.lookUpAccount?.(serverName, lookup)) ?? null,
-      getInstance: (serverName: string, wsId: string) =>
-        opts.workspaceInstalls?.[serverName]?.includes(wsId) ? { serverName } : undefined,
-    }),
+    getLifecycle: () =>
+      stub<ConnectorLifecycleManager>({
+        isIdentityConnectorRunning: () => opts.connectorRunning === true,
+        lookUpAccount: async (_owner, serverName: string, lookup: AccountLookup) =>
+          (await opts.lookUpAccount?.(serverName, lookup)) ?? null,
+        getInstance: (serverName: string, wsId: string) =>
+          opts.workspaceInstalls?.[serverName]?.includes(wsId)
+            ? stub<ConnectorInstance>({ serverName })
+            : undefined,
+      }),
     // A workspace source runs only where `workspaceTools` names one; otherwise
     // tool listings take the installed-but-not-running path.
-    getRegistryForWorkspace: () => ({
-      getSource: (serverName: string) => fakeSource(serverName, opts.workspaceTools?.[serverName]),
-    }),
+    getRegistryForWorkspace: () =>
+      stub<ToolRegistry>({
+        getSource: (serverName: string) =>
+          fakeSource(serverName, opts.workspaceTools?.[serverName]),
+      }),
     getIdentityConnectorSource: async (userId: string, serverName: string) => {
       const tools = opts.identityTools?.[serverName];
       if (tools === "fails") throw new Error("not authenticated");
       if (tools === "unstarted") {
-        return {
+        return stub<ToolSource>({
           name: serverName,
           tools: async () => {
             throw new Error(`McpSource "${serverName}" not started`);
           },
-        } as unknown as ToolSource;
+        });
       }
       return userId === ALICE.id ? fakeSource(serverName, tools) : undefined;
     },
-  } as unknown as Runtime;
+  });
 
   const ctx: ManageConnectorsContext = {
     runtime,
     getIdentity: () => (opts.identity === undefined ? ALICE : opts.identity),
     getWorkspaceId: () => opts.wsId ?? null,
   };
-  return { workDir, store, tool: createManageConnectorsTool(ctx) };
+  return { workDir, store, tool: createManageConnectorsTool(ctx), events };
 }
 
 /** A running source that lists `tools` under the registry's `<server>__` prefix. */
 function fakeSource(serverName: string, tools: string[] | undefined): ToolSource | undefined {
   if (!tools) return undefined;
-  return {
+  return stub<ToolSource>({
     name: serverName,
     tools: async () =>
       tools.map((t) => ({
         name: `${serverName}__${t}`,
         description: t,
         inputSchema: { type: "object" },
+        source: `mcp:${serverName}`,
       })),
-  } as unknown as ToolSource;
+  });
 }
 
 function sc(result: { structuredContent?: unknown }): {
@@ -187,7 +207,7 @@ function sc(result: { structuredContent?: unknown }): {
     identity?: Record<string, unknown>;
   }>;
 } {
-  return (result.structuredContent ?? {}) as never;
+  return result.structuredContent ?? {};
 }
 
 describe("manage_connectors — personal-connector grants", () => {
@@ -209,7 +229,6 @@ describe("manage_connectors — personal-connector grants", () => {
   });
 
   test("grant_connector grants to a workspace only the caller belongs to — just a workspace", async () => {
-    // Grant-gated like any other (no free-at-home).
     h = await buildHarness({ personalConnectors: ["granola"] });
     const res = await h.tool.handler({
       action: "grant_connector",
@@ -259,6 +278,38 @@ describe("manage_connectors — personal-connector grants", () => {
       wsId: SHARED_WS,
     });
     expect(again.isError).toBeFalsy();
+  });
+
+  test("grant and revoke tell the caller's tabs only when the stored grant changed", async () => {
+    h = await buildHarness({ personalConnectors: ["granola"] });
+    const grantChanges = () => h.events.filter((e) => e.type === "connector.grant_changed");
+    const call = (action: string) =>
+      h.tool.handler({ action, serverName: "granola", wsId: SHARED_WS });
+
+    await call("grant_connector");
+    expect(grantChanges().map((e) => e.data)).toEqual([
+      { userId: ALICE.id, serverName: "granola", wsId: SHARED_WS, granted: true },
+    ]);
+
+    // A re-grant changes nothing, so no client can be stale from it.
+    await call("grant_connector");
+    expect(grantChanges()).toHaveLength(1);
+
+    await call("revoke_connector");
+    expect(grantChanges().map((e) => e.data)).toEqual([
+      { userId: ALICE.id, serverName: "granola", wsId: SHARED_WS, granted: true },
+      { userId: ALICE.id, serverName: "granola", wsId: SHARED_WS, granted: false },
+    ]);
+
+    // Revoking a grant that is already gone is a no-op, and says nothing.
+    await call("revoke_connector");
+    expect(grantChanges()).toHaveLength(2);
+  });
+
+  test("a refused grant emits nothing", async () => {
+    h = await buildHarness({ personalConnectors: ["granola"], memberOfShared: false });
+    await h.tool.handler({ action: "grant_connector", serverName: "granola", wsId: SHARED_WS });
+    expect(h.events.filter((e) => e.type === "connector.grant_changed")).toEqual([]);
   });
 
   test("list_personal_connectors returns the caller's connectors with their grant state", async () => {
@@ -731,5 +782,39 @@ describe("manage_connectors — permissions when a personal connector and a work
       scope: "identity",
     });
     expect(res.isError).toBe(true);
+  });
+});
+
+describe("manage_connectors — only the owner grants (ADR-0069)", () => {
+  let h: Harness;
+  afterEach(() => {
+    resetTestCredentialStore();
+    if (h) rmSync(h.workDir, { recursive: true, force: true });
+  });
+
+  /** The tool as the chat door lists it: the `nb` source's wire name, its own schema and meta. */
+  test("the tool is app-only, so no door lists it to an agent", async () => {
+    h = await buildHarness({ personalConnectors: ["granola"] });
+    expect(isModelVisible(h.tool)).toBe(false);
+  });
+
+  test("the person's own client grants, and revokes", async () => {
+    // The web shell's REST tool call reaches the handler directly.
+    h = await buildHarness({ personalConnectors: ["granola"] });
+    const granted = await h.tool.handler({
+      action: "grant_connector",
+      serverName: "granola",
+      wsId: SHARED_WS,
+    });
+    expect(granted.isError).toBeFalsy();
+    expect(await h.store.getConnectorGrants(ALICE.id, "granola")).toEqual([SHARED_WS]);
+
+    const revoked = await h.tool.handler({
+      action: "revoke_connector",
+      serverName: "granola",
+      wsId: SHARED_WS,
+    });
+    expect(revoked.isError).toBeFalsy();
+    expect(await h.store.getConnectorGrants(ALICE.id, "granola")).toEqual([]);
   });
 });

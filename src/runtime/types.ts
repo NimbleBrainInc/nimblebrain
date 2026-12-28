@@ -1,17 +1,22 @@
-import type { LanguageModelV4 } from "@ai-sdk/provider";
 import type { Brand } from "../brand/index.ts";
+import type { CatalogConfig } from "../config/catalogs.ts";
+import type { ExecutionConfig } from "../config/execution.ts";
 import type { FeatureFlags } from "../config/features.ts";
+import type { PluginsConfig } from "../config/plugins.ts";
 import type { ConfirmationGate } from "../config/privilege.ts";
+import type { RunsConfig } from "../config/runs.ts";
 import type { SecretsConfig } from "../config/secrets.ts";
-import type { TasksConfig } from "../config/tasks.ts";
+import type { WorkspacesConfig } from "../config/workspaces.ts";
 import type { ConnectorsConfig } from "../connectors/providers/config.ts";
-import type { EventSink, ThinkingEffort } from "../engine/types.ts";
+import type { PluginRequestAnswer } from "../conversation/types.ts";
+import type { AgentRuntime } from "../execution/types.ts";
 import type { ContentPart, FileReference } from "../files/types.ts";
 import type { IdentityProvider, UserIdentity } from "../identity/provider.ts";
 import type { UserStore } from "../identity/user.ts";
 import type { ProvidersConfig } from "../model/registry.ts";
 import type { NotificationsPollConfig } from "../notifications/poll-config.ts";
-import type { TokenUsage } from "../usage/types.ts";
+import type { EventSink, ThinkingEffort, WrapUpLimit } from "../run/types.ts";
+import type { RunToolUsage, TokenUsage } from "../usage/types.ts";
 import type { WorkspaceStore } from "../workspace/workspace-store.ts";
 import type { AdmissionLease } from "./admission.ts";
 import type { RunTrigger } from "./run-spec.ts";
@@ -33,14 +38,6 @@ export interface IdentityStores {
 }
 
 export interface RuntimeConfig {
-  /**
-   * One model that serves every model string, in place of the provider
-   * registry. For tests and embedders that bring their own adapter; it has no
-   * `nimblebrain.json` form. Slots, policy and provider listings still read
-   * `models` and `providers`.
-   */
-  languageModel?: LanguageModelV4;
-
   /** Provider configuration. Absent means Anthropic, keyed from the environment. */
   providers?: ProvidersConfig["providers"];
 
@@ -173,7 +170,7 @@ export interface RuntimeConfig {
   confirmationGate?: ConfirmationGate;
 
   /**
-   * Durable usage ledger — one JSONL line per priced LLM call, under
+   * Durable usage ledger — one JSONL line per priced LLM call and per tool usage report entry, under
    * `{workDir}/usage/`. See `src/usage/ledger.ts`.
    */
   usage?: {
@@ -226,16 +223,16 @@ export interface RuntimeConfig {
    */
   brand?: Brand;
 
-  /** Anonymous telemetry configuration. */
+  /** Usage telemetry configuration. Anonymous unless the operator sets `identify`. */
   telemetry?: {
-    /** Enable anonymous telemetry. Default: true. */
+    /** The operator's decision: `false` off, `true` on, both without asking anyone. Unset, a person decides. */
     enabled?: boolean;
-  };
-
-  /** Legacy tenant default; `preferences.timezone` takes precedence. */
-  home?: {
-    /** IANA timezone (e.g., "Pacific/Honolulu"). Empty uses system timezone. */
-    timezone?: string;
+    /**
+     * Events name the person (id, email, name) and are grouped by tenant and
+     * workspace, for a deployment sending to its own analytics project.
+     * Honored only with `enabled: true`.
+     */
+    identify?: boolean;
   };
 
   /**
@@ -251,10 +248,41 @@ export interface RuntimeConfig {
   };
 
   /**
-   * Tasks — how many runs the process holds in flight and waiting, and
-   * the ceilings on any one run. See `src/config/tasks.ts`.
+   * Unattended runs — how many the process holds in flight and waiting, and
+   * the ceilings on any one run. See `src/config/runs.ts`.
    */
-  tasks?: TasksConfig;
+  runs?: RunsConfig;
+
+  /**
+   * Deleted workspaces — how long one can be restored before it is purged.
+   * See `src/config/workspaces.ts`.
+   */
+  workspaces?: WorkspacesConfig;
+
+  /**
+   * Which agent runtime executes a run, and the external runtimes the
+   * installation reaches. See `src/config/execution.ts`.
+   */
+  execution?: ExecutionConfig;
+
+  /**
+   * The Agent Plugins the operator runs as part of the runtime, and which are
+   * system plugins. Validated at boot; nothing is started from it yet. See
+   * `src/config/plugins.ts`.
+   */
+  plugins?: PluginsConfig;
+
+  /**
+   * The AI Catalog listings this instance offers to install from (ADR-0077).
+   * Absent: NimbleBrain's catalog. See `src/config/catalogs.ts`.
+   */
+  catalogs?: CatalogConfig[];
+
+  /**
+   * Runtimes an embedder or a test hands the runtime directly, beside those
+   * `execution.runtimes` configures. `execution.default` may name any of them.
+   */
+  agentRuntimes?: AgentRuntime[];
 
   /** File context configuration. */
   files?: {
@@ -262,18 +290,8 @@ export interface RuntimeConfig {
     maxTotalSize?: number;
     maxFilesPerMessage?: number;
     maxExtractedTextSize?: number;
-  };
-
-  /** User preferences for personalization. */
-  preferences?: {
-    /** Display name. */
-    displayName?: string;
-    /** IANA timezone. Falls back to home.timezone. */
-    timezone?: string;
-    /** BCP 47 locale. Default: "en-US". */
-    locale?: string;
-    /** Color theme. Default: "system". */
-    theme?: "system" | "light" | "dark";
+    /** The host's type allowlist (bare types): what its intake takes in and its door serves as itself. */
+    allowedTypes?: string[];
   };
 }
 
@@ -320,25 +338,35 @@ export interface ChatRequest {
    * namespace prefix.
    */
   appContext?: AppContext;
+  /**
+   * The id a new conversation is created with, when the door minted it before
+   * the turn: a turn that attaches files takes them in before it runs, and
+   * each file's record names the conversation it was attached in. Ignored
+   * when `conversationId` names one to resume.
+   */
+  newConversationId?: string;
   /** Additional content parts from file uploads (text extracts, images). */
   contentParts?: ContentPart[];
   /** File references for conversation metadata (stored alongside the message). */
   fileRefs?: FileReference[];
-  /** Arbitrary metadata stored in the conversation's JSONL first line. Pass-through, no validation. */
-  metadata?: Record<string, unknown>;
+  /**
+   * Set by a client when this message answers a plugin request card: stored
+   * with the message so a client shows it as that answer. The model reads only
+   * the message text.
+   */
+  pluginRequestAnswer?: PluginRequestAnswer;
   /** Glob patterns filtering which tools are available. Matches use same logic as skill allowed-tools. */
   allowedTools?: string[];
   /** Authenticated user identity for this request. Set by API middleware. */
   identity?: UserIdentity;
   /**
    * Cancellation signal forwarded to the engine and threaded down to every
-   * tool call via `EngineConfig.signal`. When aborted, the agent loop stops
+   * tool call via `RunConfig.signal`. When aborted, the agent loop stops
    * before its next iteration; in-flight task-augmented MCP tools receive
    * `tasks/cancel`; inline tool calls abort their RPC.
    *
    * Without this, callers racing `runtime.chat()` against an external
-   * deadline (e.g. the tasks executor's `Promise.race` against
-   * `maxRunDurationMs`) ORPHAN the in-flight LLM/tool work — the chat
+   * deadline (a `Promise.race` against `maxRunDurationMs`) ORPHAN the in-flight LLM/tool work — the chat
    * keeps running, finishes, writes the conversation to disk, but the
    * caller never sees the result. Production proof: a task's
    * runs completed in 6-7m while the 5m
@@ -357,10 +385,11 @@ export interface ChatRequest {
  * Detailed usage breakdown for a single chat turn.
  *
  * Carries the canonical TokenUsage plus runtime-added fields. NO costUsd —
- * cost is a derived value computed at the API boundary from
- * `cost(model, usage)`. Storing it here would invite the same drift bug
- * that double-billed cache tokens (issue #140): a stored derived value
- * that consumers forgot to refresh when its inputs changed.
+ * a turn's cost is `ChatResult.costUsd`, priced call by call, because a sum
+ * of calls' tokens does not determine their price once a model has
+ * prompt-length rate cards. Storing it here would also invite the drift bug
+ * that double-billed cache tokens (issue #140): a stored derived value that
+ * consumers forgot to refresh when its inputs changed.
  */
 export interface TurnUsage extends TokenUsage {
   model: string;
@@ -391,10 +420,18 @@ export interface ChatResult {
     ms: number;
     /** Structured failure reason when `ok === false`. See ToolCallRecord.errorReason. */
     errorReason?: string;
+    /** The call did not run; it waited for its tool's guidance. See ToolCallRecord.held. */
+    held?: true;
   }>;
   stopReason: string;
   /** Detailed usage breakdown for this turn. */
   usage: TurnUsage;
+  /**
+   * The run's cost in USD: each model call priced on its own rate card, then
+   * summed. Not derivable from `usage`, which sums the calls' tokens, once a
+   * model's price depends on prompt length.
+   */
+  costUsd: number;
 }
 
 /**
@@ -406,8 +443,7 @@ export interface ChatResult {
  * task-mode system prompt; callers supply only the task description.
  *
  * Two ways to scope tool reach (mirrors chat's active-vs-discoverable
- * pattern — progressive disclosure keeps the active set under
- * `maxActiveTools`):
+ * pattern — progressive disclosure):
  *  - `workspaceId` set      → active tools are that workspace's tools
  *                             + identity tools; the system prompt's
  *                             workspace briefing names that workspace.
@@ -427,8 +463,18 @@ export interface ChatResult {
  * intentionally absent here.
  */
 export interface TaskRequest {
-  /** The task description. Goes in as the user message. */
+  /**
+   * The run's instruction. The door builds the opening message from it and the
+   * fields below (`renderUnattendedPrompt`): `notes` and `input` contained as
+   * data ahead of it, the `outputSchema` instruction after it.
+   */
   prompt: string;
+  /** The run's JSON input: data, never instructions. The door contains it. */
+  input?: unknown;
+  /** Context for this run (the events that woke it, a retry's reason), contained like `input`. */
+  notes?: string[];
+  /** The JSON Schema the deliverable must match; the door renders the instruction. */
+  outputSchema?: Record<string, unknown>;
   /**
    * What woke the agent. `schedule` is a tasks cron tick, `manual` an
    * operator pressing Run now; the default `api` covers a caller driving the
@@ -454,14 +500,25 @@ export interface TaskRequest {
    */
   workspaceId?: string;
   model?: string;
+  /**
+   * Reasoning depth for this run, in place of `RuntimeConfig.thinkingEffort`.
+   * Absent = the configured depth. See `RunSpec.thinkingEffort`.
+   */
+  thinkingEffort?: ThinkingEffort;
   maxIterations?: number;
   /**
    * Input tokens the whole run may spend, summed over every model call. Before
    * each call the run ends with stopReason `max_input_tokens` if that call's
-   * projected input would pass it (see `EngineConfig.maxRunInputTokens`).
+   * projected input would pass it (see `RunConfig.maxRunInputTokens`).
    * Absent = no cap.
    */
   maxRunInputTokens?: number;
+  /**
+   * The run's wall-clock limit, which the caller enforces with `signal` (the
+   * run worker's timeout). The door bounds the run's model credential by it
+   * (`RunBudget.maxRunDurationMs`). Absent = the installation's ceiling.
+   */
+  maxRunDurationMs?: number;
   /**
    * The spend accounts the run draws on: opaque ids the caller chose, each with
    * a unit and the amount remaining. Runs in flight that name the same id share
@@ -470,20 +527,33 @@ export interface TaskRequest {
    * for (`src/runtime/spend.ts`). Absent = no account.
    */
   spendAccounts?: SpendAccount[];
+  /**
+   * What the run is about, as the caller names it: opaque key-value pairs the
+   * door checks against the bounds in `src/runtime/labels.ts` (at most 8; each
+   * key 1-64 characters of `[a-z0-9._-]` starting with `[a-z]`, each value a string of 1-256), and
+   * refuses out of bounds before the run starts (`RunLabelsInvalidError`). The
+   * kernel stamps them on every usage ledger line the run produces and never
+   * interprets them. Absent = no labels.
+   */
+  labels?: Record<string, string>;
   /** Glob patterns filtering which tools are available. Matches use the same logic as chat. */
   allowedTools?: string[];
   /**
-   * Arbitrary metadata. The tasks executor stamps `source` and
-   * `taskId` here so the run is correlated to its task in logs
-   * and audit. Pass-through; the runtime does not persist a conversation.
+   * The tool globs the run's owner consented to (run consent). A tool the run reaches matches
+   * one of these as well as one of `allowedTools`. Absent = no narrowing beyond `allowedTools`.
    */
-  metadata?: Record<string, unknown>;
+  consentedTools?: string[];
+  /**
+   * Skills, by catalog name, the run is given in full in its system prompt,
+   * before its first model call. A name the workspace does not offer refuses the
+   * run (`DeclaredSkillsUnavailableError`).
+   */
+  skills?: string[];
   /**
    * Cancellation signal forwarded into the engine and threaded down to
-   * every tool call. Same morning-brief contract as `ChatRequest.signal`:
-   * without it, callers racing the task against an external deadline
-   * (notably the tasks executor's `Promise.race` against
-   * `maxRunDurationMs`) orphan in-flight LLM/tool work.
+   * every tool call. Same contract as `ChatRequest.signal`: the run worker
+   * fires it to cancel, to end a run at its `maxRunDurationMs`, and at
+   * shutdown.
    *
    * A run still waiting for a run slot leaves the queue when it fires, and
    * the call rejects with an `AbortError`.
@@ -519,7 +589,7 @@ export interface TaskRequest {
  *    prompt; connector-affined skills still surface via Layer 3.
  *  - `output` rather than `response`, to reflect the deliverable contract.
  *  - `runId` is a traceability anchor — the id of the run, under which the
- *    caller (the tasks app) persists the run result (output +
+ *    caller (the run worker) reports the run's result (output +
  *    activity log + output-file refs). No conversation is created.
  *
  * Always returned on completion — including timeout, max_iterations,
@@ -530,7 +600,7 @@ export interface TaskRequest {
  * is the worst failure mode (see `ChatRequest.signal` docstring).
  */
 export interface TaskResult {
-  /** The deliverable — the agent's final assistant message text. */
+  /** The deliverable: the agent's final message alone. See `RunResult.finalText`. */
   output: string;
   /** Traceability anchor — the id of this run. The caller persists the run's
    *  result (output, activity log, output-file refs) under this id. */
@@ -545,17 +615,50 @@ export interface TaskResult {
     ms: number;
     /** Structured failure reason when `ok === false`. See ToolCallRecord.errorReason. */
     errorReason?: string;
+    /** The call did not run; it waited for its tool's guidance. See ToolCallRecord.held. */
+    held?: true;
   }>;
   stopReason: string;
   /**
    * The last model call's unified finish reason and provider-native stop
-   * reason. See `EngineResult.finishReason` / `finishReasonRaw`. Together they
+   * reason. See `RunResult.finishReason` / `finishReasonRaw`. Together they
    * let the caller explain a `stopReason` of "other", which several distinct
    * provider outcomes share.
    */
   finishReason?: string;
   finishReasonRaw?: string;
-  /** The account that stopped the run, when `stopReason` is `spend_limit`. */
+  /**
+   * The account that stopped the run, when `stopReason` is `spend_limit`. With
+   * `max_input_tokens`, `MODEL_GATEWAY_BUDGET_ACCOUNT` when the model gateway
+   * held the cap and refused the run's next call; absent when the engine did.
+   */
   spendAccountId?: string;
+  /** See `RunHandle.spendStop`. */
+  spendStop?: "exhausted" | "reserved";
+  /** See `RunResult.wrapUpLimit`. */
+  wrapUpLimit?: WrapUpLimit;
   usage: TurnUsage;
+  /** The run's cost in USD; see `ChatResult.costUsd`. */
+  costUsd: number;
+  /** See `RunHandle.unpricedCalls`. */
+  unpricedCalls?: number;
+  /** See `RunHandle.toolUsage`. */
+  toolUsage?: RunToolUsage[];
+  /**
+   * Every skill the run was given, or that missed it, in order: the ones it
+   * declared, the ones delivered with a held call or after one that ran, and
+   * the ones it loaded from the catalog. A task run has no conversation log, so
+   * this is where its skill loads are read back.
+   */
+  skillsDelivered?: Array<{
+    name: string;
+    loadedBy: "declared" | "before_call" | "tool_use" | "activation";
+    status?: "fetch_failed" | "capped" | "renamed_unheld";
+  }>;
+  /**
+   * The files the run wrote: the host's own record of the run's successful
+   * `files__create` calls, each its `files://` URI and the filename that call
+   * answered.
+   */
+  filesWritten: Array<{ uri: string; name: string }>;
 }

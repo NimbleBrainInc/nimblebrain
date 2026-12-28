@@ -3,7 +3,9 @@ import { log } from "../observability/log.ts";
 import { enableDefaultMetrics } from "./metrics.ts";
 import { corsMiddleware } from "./middleware/cors.ts";
 import { rejectCrossSiteWrites } from "./middleware/fetch-site.ts";
+import { rejectUnlistedHost } from "./middleware/host.ts";
 import { metricsMiddleware } from "./middleware/metrics.ts";
+import { trustedBrowserOrigins } from "./middleware/origin.ts";
 import { securityHeaders } from "./middleware/security-headers.ts";
 import { tracingMiddleware } from "./middleware/tracing.ts";
 import { authRoutes } from "./routes/auth.ts";
@@ -18,6 +20,7 @@ import { mcpRoutes } from "./routes/mcp.ts";
 import { mcpAuthRoutes } from "./routes/mcp-auth.ts";
 import { metricsRoutes } from "./routes/metrics.ts";
 import { resourceRoutes } from "./routes/resources.ts";
+import { runKeyRoutes } from "./routes/run-keys.ts";
 import { toolRoutes } from "./routes/tools.ts";
 import { wellKnownRoutes } from "./routes/well-known.ts";
 import { type AppContext, apiError } from "./types.ts";
@@ -35,6 +38,15 @@ export function createApp(ctx: AppContext, allowedOrigins: Set<string> | null) {
   // Request metrics first so it times the full handler chain.
   app.use("*", metricsMiddleware());
 
+  // Without sign-in every request is the local admin, so only a request
+  // addressed to a loopback or configured host is answered, on every route. A
+  // page served under another hostname that resolves to this machine is
+  // same-origin to the browser, and its GETs carry no Origin, so neither CORS
+  // nor an Origin check sees it; its Host does (src/api/AGENTS.md).
+  if (ctx.provider.capabilities.checksNoCredential) {
+    app.use("*", rejectUnlistedHost(trustedBrowserOrigins(allowedOrigins)));
+  }
+
   // Global CORS middleware
   app.use("*", corsMiddleware(allowedOrigins));
   app.use("*", securityHeaders());
@@ -51,6 +63,8 @@ export function createApp(ctx: AppContext, allowedOrigins: Set<string> | null) {
   // precedes the handler that answers.
   app.route("/", wellKnownRoutes(ctx));
   app.route("/", healthRoutes());
+  // The run key set a gateway verifies turn credentials against; public, like health.
+  app.route("/", runKeyRoutes(ctx.runtime));
   // The brand the login page paints before anyone signs in; public, like health.
   app.route("/", brandRoutes());
   // Prometheus scrape endpoint. Bare /metrics (never /v1/metrics) so the web
@@ -83,7 +97,7 @@ export function createApp(ctx: AppContext, allowedOrigins: Set<string> | null) {
 
   app.route("/", bootstrapRoutes(ctx));
   app.route("/", chatRoutes(ctx));
-  app.route("/", toolRoutes(ctx));
+  app.route("/", toolRoutes(ctx, allowedOrigins));
   app.route("/", resourceRoutes(ctx));
   app.route("/", eventRoutes(ctx));
 

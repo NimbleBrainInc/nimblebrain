@@ -1,6 +1,3 @@
-import { existsSync, mkdirSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { log } from "../../observability/log.ts";
 import {
   type CreateUserInput,
@@ -29,6 +26,12 @@ export const DEV_IDENTITY: UserIdentity = {
  * The `dev` adapter (`{"auth":{"adapter":"dev"}}` in `instance.json`): every
  * request authenticates as `DEV_IDENTITY`, with no credential checked.
  * Creates the default user profile on first access if missing.
+ *
+ * The id, email, and org role are fixed, so the developer stays the admin
+ * whatever the stored record says. The display name and preferences come from
+ * the stored profile on every request, because `set_preferences` writes them
+ * there and the prompt, the model choice, and the web app read them off the
+ * identity.
  */
 export class DevIdentityProvider implements IdentityProvider {
   readonly capabilities: ProviderCapabilities = {
@@ -37,16 +40,16 @@ export class DevIdentityProvider implements IdentityProvider {
     managedUsers: false,
     // Dev mode has no auth at all, so nothing to discover.
     authorizationServer: false,
+    checksNoCredential: true,
   };
 
-  private initialized = false;
-  private usersDir: string;
+  /** The profile seed, shared by every request that arrives while it runs. */
+  private seeded: Promise<void> | null = null;
 
   constructor(
-    workDir: string,
+    _workDir: string,
     private userStore: UserStore,
   ) {
-    this.usersDir = join(workDir, "users");
     log.warn(
       "instance.json selects the dev identity provider: every request is the local developer, with no login",
     );
@@ -54,7 +57,13 @@ export class DevIdentityProvider implements IdentityProvider {
 
   async verifyRequest(_req: Request): Promise<VerifiedIdentity | null> {
     await this.ensureUserProfile();
-    return { ...DEV_IDENTITY, grant: FIRST_PARTY_GRANT };
+    const profile = await this.readProfile();
+    return {
+      ...DEV_IDENTITY,
+      displayName: profile?.displayName || DEV_IDENTITY.displayName,
+      preferences: profile?.preferences ?? DEV_IDENTITY.preferences,
+      grant: FIRST_PARTY_GRANT,
+    };
   }
 
   async listUsers(): Promise<User[]> {
@@ -77,34 +86,44 @@ export class DevIdentityProvider implements IdentityProvider {
   // ── Private ───────────────────────────────────────────────────
 
   /**
-   * Seed the dev user profile on first call. Profile creation doesn't need
-   * to repeat per request — user identity for dev mode is fixed — so the
-   * `initialized` gate stays here. Workspace provisioning is handled by
-   * verifyRequest directly so it self-heals.
+   * The stored dev profile, or null when it is missing or unreadable. Once the
+   * provider has initialized, a corrupt `profile.json` falls back to the
+   * defaults rather than failing every request; `seedUserProfile` still reads
+   * it unguarded on the first request.
    */
-  private async ensureUserProfile(): Promise<void> {
-    if (this.initialized) return;
-
-    const existingUser = await this.userStore.get(DEV_IDENTITY.id);
-    if (!existingUser) {
-      const now = new Date().toISOString();
-      const user: User = {
-        id: DEV_IDENTITY.id,
-        email: DEV_IDENTITY.email,
-        displayName: DEV_IDENTITY.displayName,
-        orgRole: DEV_IDENTITY.orgRole,
-        preferences: {},
-        createdAt: now,
-        updatedAt: now,
-      };
-
-      const userDir = join(this.usersDir, DEV_IDENTITY.id);
-      if (!existsSync(userDir)) {
-        mkdirSync(userDir, { recursive: true });
-      }
-      await writeFile(join(userDir, "profile.json"), `${JSON.stringify(user, null, 2)}\n`, "utf-8");
+  private async readProfile(): Promise<User | null> {
+    try {
+      return await this.userStore.get(DEV_IDENTITY.id);
+    } catch (err) {
+      log.warn("[dev] could not read the dev user profile; using defaults", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return null;
     }
+  }
 
-    this.initialized = true;
+  /**
+   * Seed the dev user profile once per provider. Concurrent first requests
+   * share one seed, and the seed goes through `UserStore.create`, which writes
+   * by temp file and rename, so a request reading `profile.json` meanwhile
+   * sees no file or the whole record, never a truncated one. A failed seed is
+   * forgotten, so the next request tries again.
+   */
+  private ensureUserProfile(): Promise<void> {
+    this.seeded ??= this.seedUserProfile().catch((err: unknown) => {
+      this.seeded = null;
+      throw err;
+    });
+    return this.seeded;
+  }
+
+  private async seedUserProfile(): Promise<void> {
+    if (await this.userStore.get(DEV_IDENTITY.id)) return;
+    await this.userStore.create({
+      id: DEV_IDENTITY.id,
+      email: DEV_IDENTITY.email,
+      displayName: DEV_IDENTITY.displayName,
+      orgRole: DEV_IDENTITY.orgRole,
+    });
   }
 }

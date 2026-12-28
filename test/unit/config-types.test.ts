@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { getValidator } from "../../src/config/index.ts";
 import type { ConnectionState } from "../../src/connectors/runtime/connection.ts";
 import type { HostManifestMeta } from "../../src/connectors/runtime/types.ts";
-import type { EngineEventType } from "../../src/engine/types.ts";
+import type { RunEventType } from "../../src/run/types.ts";
 
 describe("JSON Schema validation", () => {
   const validate = getValidator();
@@ -55,7 +55,7 @@ describe("JSON Schema validation", () => {
     expect(
       isValid({
         features: {
-          catalogSearch: false,
+          toolDiscovery: false,
         },
       }),
     ).toBe(true);
@@ -71,9 +71,9 @@ describe("ConnectionState type", () => {
   });
 });
 
-describe("EngineEventType", () => {
+describe("RunEventType", () => {
   it("includes all new event types", () => {
-    const newEvents: EngineEventType[] = [
+    const newEvents: RunEventType[] = [
       "connector.installed",
       "connector.uninstalled",
       "server.notification",
@@ -88,7 +88,7 @@ describe("EngineEventType", () => {
   });
 
   it("includes all original event types", () => {
-    const origEvents: EngineEventType[] = [
+    const origEvents: RunEventType[] = [
       "run.start",
       "text.delta",
       "tool.start",
@@ -106,10 +106,10 @@ describe("EngineEventType", () => {
 describe("HostManifestMeta type", () => {
   it("matches manifest _meta structure", () => {
     const meta: HostManifestMeta = {
-      host_version: "1.0",
+      hostVersion: "1.0",
       placements: [{ slot: "sidebar.apps", resourceUri: "ui://tasks/board" }],
     };
-    expect(meta.host_version).toBe("1.0");
+    expect(meta.hostVersion).toBe("1.0");
     expect(meta.placements?.[0]?.resourceUri).toBe("ui://tasks/board");
   });
 });

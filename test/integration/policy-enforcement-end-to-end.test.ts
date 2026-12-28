@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
 import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
-import { textContent } from "../../src/engine/content-helpers.ts";
-import type { ToolResult } from "../../src/engine/types.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
 import { PermissionStore } from "../../src/permissions/permission-store.ts";
+import { textContent } from "../../src/run/content-helpers.ts";
+import type { ToolResult } from "../../src/run/types.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
 import {
   createManageConnectorsTool,
@@ -18,6 +18,7 @@ import { ToolRegistry } from "../../src/tools/registry.ts";
 import type { Tool, ToolSource } from "../../src/tools/types.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
 import { installTestCredentialStore } from "../helpers/credential-store.ts";
+import { stub } from "../helpers/stub.ts";
 import { seedWorkspace } from "../helpers/test-workspace.ts";
 
 /**
@@ -118,14 +119,14 @@ async function buildHarness(): Promise<Harness> {
   );
 
   const ctx: ManageConnectorsContext = {
-    runtime: {
+    runtime: stub<Runtime>({
       getWorkDir: () => workDir,
       getCredentialStore: () => credStore,
       getWorkspaceStore: () => workspaceStore,
       getPermissionStore: () => permissionStore,
       getLifecycle: () => lifecycle,
       getRegistryForWorkspace: () => registry,
-    } as unknown as Runtime,
+    }),
     getIdentity: () => ADMIN,
     getWorkspaceId: () => wsId,
   };

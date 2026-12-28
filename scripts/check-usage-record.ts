@@ -9,17 +9,19 @@
  * still increments a counter, so nothing breaks, no test goes red, and the
  * number is simply wrong until someone reconciles it against an invoice.
  *
- * That is not hypothetical. Usage was previously derived from a storage side
- * effect — a conversation file happening to exist — and four call paths that
- * did not write one (task runs, sub-agent runs, background briefing
- * refresh, archived workspaces) spent real money that no in-product surface
- * showed. `src/usage/record.ts` is the fix; this lint is what keeps it true.
+ * Usage derived from anything else — a storage side effect such as a
+ * conversation file happening to exist — misses every call path that does not
+ * produce that side effect, and that spend shows on no in-product surface.
+ * `src/usage/record.ts` is the seam; this lint keeps it the only one.
  *
- * What this flags, as three rules with per-call owners:
+ * What this flags, as rules with per-call owners:
  *
- *   `recordLlmUsage(...)` — allowed only in `src/usage/record.ts`.
- *   `llmCallsTotal.inc(...)` / `llmTokensTotal.inc(...)` — allowed only in
- *   `src/api/metrics.ts`, which defines them.
+ *   `recordLlmUsage(...)` / `recordToolUsageReport(...)` — allowed only in
+ *   `src/usage/record.ts`, so a model call and a tool usage report each reach
+ *   the counters only beside their ledger line.
+ *   `llmCallsTotal.inc(...)` / `llmTokensTotal.inc(...)` /
+ *   `toolUsageReportsTotal.inc(...)` — allowed only in `src/api/metrics.ts`,
+ *   which defines them.
  *
  * The counter rules are what make the first one mean anything. Both counters are
  * `export const`, so pinning the function alone would leave the seam bypassable
@@ -67,6 +69,8 @@ const RULES: ReadonlyArray<{ call: string; owner: string }> = [
   { call: "recordLlmUsage", owner: "src/usage/record.ts" },
   { call: "llmCallsTotal.inc", owner: "src/api/metrics.ts" },
   { call: "llmTokensTotal.inc", owner: "src/api/metrics.ts" },
+  { call: "recordToolUsageReport", owner: "src/usage/record.ts" },
+  { call: "toolUsageReportsTotal.inc", owner: "src/api/metrics.ts" },
 ];
 
 /** `owner` paths as platform-native, for comparison against `relative()` output. */

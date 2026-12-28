@@ -1,7 +1,7 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { ConsoleEventSink } from "../../src/adapters/console-events.ts";
-import type { LlmDonePayload } from "../../src/engine/schemas/events.ts";
-import { engineEvent, llmDonePayload } from "../helpers/engine-events.ts";
+import type { LlmDonePayload } from "../../src/run/events.ts";
+import { llmDonePayload, runEvent } from "../helpers/run-events.ts";
 
 /** Capture the console channel the sink writes to. */
 function captureLines(): { lines: string[]; restore: () => void } {
@@ -15,30 +15,30 @@ function captureLines(): { lines: string[]; restore: () => void } {
 function emitLlmDone(overrides: Partial<LlmDonePayload>): string {
   const { lines, restore } = captureLines();
   try {
-    new ConsoleEventSink().emit(engineEvent("llm.done", llmDonePayload(overrides)));
+    new ConsoleEventSink().emit(runEvent("llm.done", llmDonePayload(overrides)));
   } finally {
     restore();
   }
-  return lines.find((l) => l.includes("[engine] llm.done")) ?? "";
+  return lines.find((l) => l.includes("[run] llm.done")) ?? "";
 }
 
 // This line is the per-call ground truth an operator reads during triage, and
 // the alert runbook documents its field order. A change here is a change to
 // documented on-call guidance, not just to a log string.
 describe("llm.done console line", () => {
-  it("appends the pre-flight estimate alongside the provider's actual input count", () => {
+  it("prints the model, the provider's token counts, and the call's latency", () => {
     const line = emitLlmDone({
       model: "anthropic:claude-sonnet-5",
       usage: { inputTokens: 800_000, outputTokens: 1_071 },
       llmMs: 13_270,
-      ttftMs: 2_658,
-      estimatedInputTokens: 500_000,
     });
 
-    expect(line).toContain("800000 in");
-    expect(line).toContain("500000 est");
-    // Estimate trails the existing fields so anything parsing the earlier
-    // positions is unaffected.
-    expect(line.indexOf("est")).toBeGreaterThan(line.indexOf("ttft"));
+    expect(line).toContain(
+      "[run] llm.done: anthropic:claude-sonnet-5 (800000 in, 1071 out, 13270ms)",
+    );
+  });
+
+  it("prints nothing for a transcript-only record, which is not a call", () => {
+    expect(emitLlmDone({ transcriptOnly: true })).toBe("");
   });
 });

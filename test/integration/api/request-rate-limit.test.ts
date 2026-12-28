@@ -17,7 +17,7 @@ import { FIRST_PARTY_GRANT } from "../../../src/identity/provider.ts";
 import { DEV_IDENTITY } from "../../../src/identity/providers/dev.ts";
 import type { User } from "../../../src/identity/user.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
+import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { readJson } from "../../helpers/http.ts";
 import { makeIdentity } from "../../helpers/identity.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../../helpers/test-workspace.ts";
@@ -92,7 +92,7 @@ beforeAll(async () => {
   mkdirSync(testDir, { recursive: true });
   runtime = await Runtime.start({
     identityProvider: () => new TokenAuthAdapter(),
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: testDir,
   });
@@ -127,7 +127,7 @@ describe("chat rate limiting", () => {
       const res = await fetch(`${baseUrl}/v1/workspaces/${TEST_WORKSPACE_ID}/chat/start`, {
         method: "POST",
         headers: authHeaders(),
-        body: JSON.stringify({ message: `msg ${i}`, workspaceId: TEST_WORKSPACE_ID }),
+        body: JSON.stringify({ message: `msg ${i}` }),
       });
       expect(res.status).toBe(200);
     }
@@ -136,7 +136,7 @@ describe("chat rate limiting", () => {
     const res = await fetch(`${baseUrl}/v1/workspaces/${TEST_WORKSPACE_ID}/chat/start`, {
       method: "POST",
       headers: authHeaders(),
-      body: JSON.stringify({ message: "over limit", workspaceId: TEST_WORKSPACE_ID }),
+      body: JSON.stringify({ message: "over limit" }),
     });
 
     expect(res.status).toBe(429);

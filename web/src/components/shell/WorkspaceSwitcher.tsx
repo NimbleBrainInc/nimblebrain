@@ -9,8 +9,9 @@
 // stay where a member learned them, and the trigger already names it. Nothing
 // is highlighted until the member types or presses ↓, so the check is the only
 // mark that reads as "selected"; the focused row scrolls into view on open.
-// Its footer holds the two workspace-level actions:
-// the focused workspace's settings, and creating a new one.
+// Its footer holds the workspace-level actions: the focused workspace's
+// settings, and creating a new one. The list is every workspace, so there is no
+// separate page of them; the app opens in the one last used here (ADR-0073).
 //
 // Collapsed, the trigger is the focused workspace's glyph, or the chevrons
 // when no workspace is focused (before the first `/w/` visit, or after the

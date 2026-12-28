@@ -3,18 +3,20 @@ title: Facets
 description: Tell the host how many things are waiting in your server with the ai.nimblebrain/facets MCP extension, so they appear on the workspace overview.
 ---
 
-import { Aside } from '@astrojs/starlight/components';
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
 Your server holds work that needs someone: drafts awaiting review, tasks
 blocked, invoices unpaid. A **facet** is one of those, as a number. The
-workspace overview shows each facet whose count is above zero as one row,
-`<count> <title>`, and clicking it opens your app.
+workspace overview shows each facet whose count is above zero as one card,
+`<count> <title>`, and choosing it opens your app.
 
 Facets are an [MCP extension](https://modelcontextprotocol.io/extensions/overview),
 `ai.nimblebrain/facets`, built on the core Resources primitive. It adds no
 method. You advertise the extension, list each facet as a resource carrying a
-`_meta` marker, and answer `resources/read` with a count. You need no
-NimbleBrain SDK, and nothing goes in your catalog entry or manifest.
+`_meta` marker, and answer `resources/read` with a count. Nothing goes in your
+catalog entry or manifest. Any MCP SDK can do it; in Python the
+[Server SDK](/server-sdk/facets/) does it in three calls, shown under
+[Complete example](#complete-example).
 
 <Aside type="note" title="A count, nothing else">
 A facet carries a label and a non-negative integer. It does not carry the items
@@ -138,20 +140,18 @@ quick: a `count(*)`, not a page of rows you count afterwards.
 
 ## What the host does
 
-![The workspace overview's Needs attention panel: a sign-in-required connector and two task counts as critical, drafts awaiting review as a warning, and replies received as info](../../../assets/guide/workspace-summary.png)
-
 | Situation | Result |
 |---|---|
-| The count is above zero | One row in the overview's "Needs attention" panel: `<count> <title>` with your facet's level, opening your app's first placement route. An app with no placement route shows the row without an action. Rows are ordered by level, then by the shell's app order. |
+| The count is above zero | One card among the overview's next steps: `<count> <title>` with your facet's level, opening your app's first placement route. An app with no placement route shows the card without an action. Alerts lead the overview, ordered by level; within a level, connector status comes first, then automation runs to review, then facets in the order the host read them. |
 | The count is zero | Nothing. |
 | The read fails, returns an invalid count, or takes longer than 5 seconds | The title, marked unavailable. Your other facets, and every other server's, render normally. |
 | Your server did not advertise the extension | Nothing is listed or read. |
 | Your connector is not connected in the workspace | Its facets are not read. Until it is ready (signed in, configured, connected), the overview shows its status in their place, opening the connector's page. Reconnection needed, configuration required and failed show as `critical`; connecting and starting show as `info`. A connector that was never connected, or was disconnected on purpose, is at rest and shows nothing. |
-| No facet anywhere in the workspace has a count, and every connector is ready | No panel at all. |
+| No facet anywhere in the workspace has a count, and every connector is ready | No alert cards. The overview shows only setup steps and the last conversation, if any. |
 
-A member can hide a row until it changes and collapse the panel. Both are
-remembered in their own browser only, never on the server: a hidden row
-returns when its count rises or its connector's status changes.
+A member can hide a card until it changes. That is remembered in their own
+browser only, never on the server: a hidden card returns when its count rises
+or its connector's status changes.
 
 Counts are cached per workspace, server, and facet: a count is reused for 60
 seconds, then served for up to 10 minutes while one fresh read runs in the
@@ -163,6 +163,43 @@ text, never as markup, and the count renders as a number. Neither is passed to
 a model as instruction.
 
 ## Complete example
+
+One facet, counting drafts awaiting review.
+
+<Tabs syncKey="sdk">
+<TabItem label="SDK (Python)">
+
+[`nimblebrain-server-sdk`](/server-sdk/facets/) supplies the identifier, the marker and the read's body for a FastMCP server.
+
+```python title="server.py"
+from fastmcp import FastMCP
+from nimblebrain_server_sdk import (
+    FACETS_EXTENSION_ID,
+    add_platform_extension,
+    facet_count,
+    facet_meta,
+)
+
+mcp = FastMCP("acme-outbound")
+add_platform_extension(mcp, FACETS_EXTENSION_ID)
+
+
+@mcp.resource(
+    "acme://facets/drafts-awaiting-review",
+    name="drafts-awaiting-review",
+    title="Drafts awaiting review",
+    mime_type="application/json",
+    meta=facet_meta("warning"),
+)
+async def drafts_awaiting_review() -> str:
+    # One aggregate query for the workspace this connection serves.
+    return facet_count(await count_drafts())
+```
+
+`facet_meta` refuses a level the extension does not define, and `facet_count` refuses anything but an integer of at least zero. `served_facets` checks the result in a test the way the host reads it; see the [Server SDK facets guide](/server-sdk/facets/).
+
+</TabItem>
+<TabItem label="Wire (any SDK)">
 
 A TypeScript server on the MCP SDK (`@modelcontextprotocol/server`) with one
 facet. Connect it to your transport as you would any other server.
@@ -206,6 +243,9 @@ export function createServer(countDrafts: () => Promise<number>): Server {
 }
 ```
 
+</TabItem>
+</Tabs>
+
 With three drafts waiting, the overview shows **3 Drafts awaiting review**,
 opening your app.
 
@@ -215,6 +255,8 @@ opening your app.
   JSON body and may ignore them. A server that does not implement it lists no
   marked resources and shows nothing. Neither side rejects the other.
 - This is version 1. New optional fields in the read result, the marker object
-  or the settings object keep the identifier; `level` is one. Removing or renaming `count` or `title`, changing
-  their types, or adding a required field would ship under a new identifier
-  (`ai.nimblebrain/facets-v2`).
+  or the settings object keep the identifier; `level` is one. A breaking change
+  (removing or renaming `count` or `title`, changing their types, or adding a
+  required field) keeps the identifier too: the host reads the old form beside
+  the new one until every server has moved
+  ([One spelling](/extensions/overview/#design-rules)).

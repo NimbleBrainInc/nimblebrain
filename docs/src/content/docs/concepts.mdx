@@ -41,7 +41,7 @@ This composition is what distinguishes NimbleBrain from a single-server MCP clie
 
 ## Agent loop
 
-Every chat message triggers an agentic loop in the `AgentEngine`. The loop repeats until the model produces a response with no tool calls, or a limit is reached.
+Every chat message triggers an agentic loop on the agent worker the run executes on (a [nimblebrain-agent](https://github.com/NimbleBrainInc/nimblebrain-agent) worker, see [`execution`](/config/nimblebrain-json/#execution)); the runtime serves it the run's tools and records the turn. The loop repeats until the model produces a response with no tool calls, or a limit is reached.
 
 ```
 User message
@@ -55,7 +55,7 @@ User message
     ┌────┴────┐                       │
     │ Tool    │  Yes                  │
     │ calls?  │──────► Execute tools  │
-    │         │        in parallel ───┘
+    │         │        (see below) ───┘
     └────┬────┘
          │ No
          ▼
@@ -69,27 +69,27 @@ Each pass through the loop is one **iteration**. Defaults:
 | Max iterations | 25 | 50 |
 | Max input tokens | 500,000 | — |
 | Max output tokens | the model's catalog output limit (16,384 for a model the catalog lacks) | — |
-| `models.default` | `anthropic:claude-sonnet-4-6` | — |
+| `models.default` | `anthropic:claude-sonnet-5-5` | — |
 
-The engine stops for one of these reasons:
+A run stops for one of these reasons:
 
 - **`complete`** — the model responded without requesting any tool calls
-- **`max_iterations`** — the iteration limit was reached
-- **`max_input_tokens`** — the run has an input-token cap (a task's **Max Input Tokens**), and the next model call would pass it. Before each call the engine projects that call's input as the larger of its estimate of the prompt and the previous call's reported input, so the run ends within the cap unless the estimate undercounts. The cap counts cache reads, so it bounds tokens, not cost. Whatever the run produced before the stop is kept. `maxInputTokens` in `nimblebrain.json` is different: it bounds the context of one model call, not the run.
-- **`spend_limit`** — the run names spend accounts (a task's **Token budget** is two of them, one per cap), and what is left in one cannot pay for the next model call. Before each call the runtime projects the call's input as for `max_input_tokens`, lowers the call's output ceiling to what every account can pay for, and sets that much aside until the call returns; runs naming the same account share one balance, so they cannot together spend past it. The run stops when an account cannot cover the call's input, or would leave it only a few hundred output tokens. Whatever the run produced before the stop is kept.
+- **`max_iterations`** — the iteration limit was reached. The last allowed iteration carries a final-step reminder (no more tools, answer now), so the model can answer first. A run that answers on it ends `complete`, and a task run with more than one allowed iteration then reads **Needs review**, since it was told to stop and may have left work undone.
+- **`max_input_tokens`** — the run has an input-token cap (a task's **Max Input Tokens**), and the [model gateway](/config/nimblebrain-json/#through-a-model-gateway) refused its next call at the grant the cap set. Its account is then `model-gateway:run`, and since the gateway counts input and output tokens together, the run can stop with less input spent than the cap. The cap counts cache reads, so it bounds tokens, not cost. Whatever the run produced before the stop is kept. A run with a cap needs a gateway that enforces grants, or it is refused before it starts. `maxInputTokens` in `nimblebrain.json` is different: it bounds the context of one model call, not the run.
+- **`spend_limit`** — the run names spend accounts (a task's **Token budget** is two of them, one per cap), and the [model gateway](/config/nimblebrain-json/#through-a-model-gateway) refused its next call at the grant its share of an account set. As the run starts, the runtime reserves its share of each account (the balance divided by how many runs may share it), so runs naming the same account share one balance; the share becomes the grant on the run's model credential, and the usage the run reports is debited as it arrives. The stop names the account whose share set the grant, or `model-gateway:run` when nothing does. A run with spend accounts needs a gateway that enforces grants, or it is refused before it starts. Whatever the run produced before the stop is kept.
 - **`cancelled`** — the run was stopped before it finished: the user pressed Stop, a task run was cancelled or timed out, or the runtime aborted it (for example on shutdown). The conversation keeps what the turn did before the stop.
 
-All tool calls within a single iteration run in parallel via `Promise.all()`.
+The tool calls of one iteration run in the order the model emitted them wherever that order can matter. Consecutive calls to tools annotated `readOnlyHint: true` run together. Any other call runs alone: it starts after every call before it ends, and the calls after it wait for it. The MCP specification reads a tool without the annotation as one that may write, and so does the runtime. So a model that records something and then reads it back in one response reads what it recorded, and a response of reads only runs all at once.
 
 ### Orchestration flow
 
-Before the engine loop starts, the `Runtime` orchestrates the composition described above:
+Before the agent's loop starts, the `Runtime` orchestrates the composition described above:
 
 1. Resolve or create a conversation
 2. Match the user message to a skill (triggers, then keywords)
 3. Compose the system prompt — 4-layer: identity + core skills + installed apps + matched skill
 4. Filter the unified tool namespace based on the matched skill's `allowed-tools` globs
-5. Run the `AgentEngine` loop against the composed tool set
+5. Run the turn on the agent worker, which calls the run's tools through the runtime
 6. Persist the conversation (JSONL or in-memory)
 
 ## Connectors
@@ -146,11 +146,13 @@ runtime-native kinds, `dcr` and `static`, put no third party in the trust path a
 ### Platform apps
 
 NimbleBrain installs no connectors by default, and it still has tools on a fresh install.
-The kernel's own capabilities — conversations, files, tasks, usage, skills,
-instructions, hooks, notifications, compose — are **platform apps**: in-process MCP servers
-the runtime hosts, reached over the same MCP boundary as a remote server. Nothing above the
-source can tell them apart, which is why the platform needs only one extension mechanism.
-Install connectors from the catalog to give the agent domain-specific tools.
+The kernel's own capabilities — usage, skills, hooks, notifications, compose — are
+**platform apps**: in-process MCP servers the runtime hosts, reached over the same MCP
+boundary as a remote server. Conversations, files and scheduled tasks are **system plugins**:
+separate MCP servers the runtime starts and reaches through published contracts (see
+[Architecture](/concepts/architecture/)). Nothing above the source can tell any of them apart
+from a remote server, which is why the platform needs only one extension mechanism. Install
+connectors from the catalog to give the agent domain-specific tools.
 
 ### Connector options
 
@@ -239,23 +241,19 @@ Every NimbleBrain instance gives the agent these `nb__*` tools:
 | `nb__search` | Search installed tools (`scope: "tools"`) or the connector catalog (`scope: "catalog"`) |
 | `nb__status` | Platform status; `scope: "connectors"` for per-connector health, `scope: "skills"` for loaded skills, `scope: "config"` for model and limits |
 | `nb__read_resource` | Read an MCP resource by URI |
-| `nb__open_app` | Open an app on the user's screen, optionally at a view inside it (by its resource URI) |
+| `nb__open_app` | Open an app at its home, or what a resource URI names (a record, a file, a conversation) in whichever app shows it |
 
-Administration tools are app-only: `nb__manage_connectors` (install and disconnect connectors), `nb__manage_workspaces` (create workspaces and manage their members), and `nb__manage_users` are called by the settings pages and never appear in the agent's tool list. The agent can find a connector in the catalog with `nb__search`, but installing it and creating a workspace happen in the UI.
+Administration tools are app-only: `nb__manage_connectors` (install, sign out, and remove connectors), `nb__manage_workspaces` (create workspaces and manage their members), and `nb__manage_users` are called by the settings pages and never appear in the agent's tool list. The agent can find a connector in the catalog with `nb__search`, but installing it and creating a workspace happen in the UI.
 
 App-platform capabilities are exposed through prefixed tool families: `conversations__*`, `files__*`, `tasks__*`, `skills__*`, `usage__report`, and `compose__effective_context`.
 
 ### Tool surfacing strategy
 
-NimbleBrain uses tiered tool surfacing to keep the LLM's tool list manageable:
+Every run gets the same short tool list: a small core set (`nb__search`, `nb__request_plugin`, `nb__status`, `nb__use_skill`, `nb__open_app`) plus `nb__call_tool`. A task also gets the tools its allowed tools name, when the core set and those tools together number 30 or fewer.
 
-| Condition | What the LLM sees |
-|-----------|-------------------|
-| Total tools ≤ 30 | All tools surfaced directly |
-| Total tools > 30, no skill matched | Only `nb__*` system tools. Others available via `nb__search` (`scope: "tools"`). |
-| Skill matched with `allowed-tools` | Tools matching the globs + system tools. Others via `nb__search`. |
+The agent finds every other tool with `nb__search` (`scope: "tools"`) and calls it through `nb__call_tool`. The first call to a tool returns the tool's schema instead of running it, so the model knows what arguments to send. Then the next call runs.
 
-The threshold is configurable via `maxDirectTools` (default: 30).
+The list never changes during a conversation, so the provider's prompt cache reuses it turn after turn. What a message makes likely is named at the end of the prompt instead: the tools of the app in focus, the tools a matched skill names (a message about tasks, such as "every weekday" or "remind me", matches the built-in task skill, which names the `tasks__*` tools), and `files__read` once the conversation has an attachment. A skill a message matched stays loaded until a later message matches another one.
 
 <Aside type="tip">
 When you have many connectors installed, the agent uses `nb__search` to find the right tool before calling it. You don't need to manage this — the bootstrap skill teaches the agent how to use meta-tools automatically.
@@ -267,13 +265,13 @@ Conversations persist across messages so the agent remembers context.
 
 ### Storage
 
-Conversations are workspace-owned. Every turn is written to a per-conversation JSONL file under the workspace it ran in:
+Conversations are kept by the conversations plugin, which every instance runs by default (see [`plugins`](/config/nimblebrain-json/#plugins)). Conversations are workspace-owned: the built-in plugin writes every turn to a per-conversation JSONL file under the workspace it ran in, in its data directory:
 
 ```
-~/.nimblebrain/workspaces/<wsId>/conversations/<ownerId>/<convId>.jsonl
+~/.nimblebrain/plugin-data/conversations/workspaces/<wsId>/conversations/<ownerId>/<convId>.jsonl
 ```
 
-The owner (`ownerId`) is the authorization principal — only they can read or resume the conversation — while the workspace (`wsId`) is where it is stored. Persistence is automatic; there is nothing to configure.
+The owner (`ownerId`) is the authorization principal — only they can read or resume the conversation — while the workspace (`wsId`) is where it is stored. Persistence is automatic; there is nothing to configure. Turning the plugin off turns chat off.
 
 ### JSONL format
 
@@ -282,7 +280,7 @@ Each conversation is a single append-only `.jsonl` event log:
 ```
 {"id":"conv_abc123","ownerId":"user_abc123","createdAt":"2025-03-15T10:30:00Z", ...}
 {"ts":"...","type":"user.message","content":[...]}
-{"ts":"...","type":"run.start","runId":"run_1","model":"anthropic:claude-sonnet-4-6"}
+{"ts":"...","type":"run.start","runId":"run_1","model":"anthropic:claude-sonnet-5-5"}
 {"ts":"...","type":"llm.response","runId":"run_1","content":[...],"usage":{...}}
 {"ts":"...","type":"tool.done","runId":"run_1", ...}
 {"ts":"...","type":"run.done","runId":"run_1","stopReason":"complete"}
@@ -318,6 +316,7 @@ This means NimbleBrain is both an MCP **client** (connecting to installed connec
 import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 
 <CardGrid>
+  <LinkCard title="Architecture" description="The kernel, the system plugins and their contracts, and how scheduled tasks fire" href="/concepts/architecture" />
   <LinkCard title="MCP Apps" description="Interactive UIs inside the host via the ext-apps spec" href="/concepts/mcp-apps" />
   <LinkCard title="Chat" description="Send messages and work with the agent" href="/using/chat" />
   <LinkCard title="Connectors" description="Browse and connect remote MCP servers" href="/using/connectors" />

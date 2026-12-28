@@ -19,7 +19,7 @@ import { type Ref, useEffect, useRef, useState } from "react";
 import { Streamdown } from "streamdown";
 import { ApiClientError, readResource } from "../api/client";
 import { useArtifactPanel } from "../context/ArtifactPanelContext";
-import { isMarkdownMime, normalizeMime } from "../lib/artifact-kind";
+import { downloadFilename, isMarkdownMime } from "../lib/artifact-kind";
 import { useIsMobile } from "../lib/hooks/use-is-mobile";
 import { linkSafety, rehypePlugins } from "../lib/streamdown-config";
 import type { ResourceContents } from "../types";
@@ -34,21 +34,6 @@ function decodeBlobText(b64: string): string {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return new TextDecoder().decode(bytes);
-}
-
-function downloadFilename(
-  uri: string,
-  name: string | undefined,
-  mimeType: string | undefined,
-): string {
-  const base = name ?? uri.split("/").pop() ?? "document";
-  // Only keep a recognized document extension — an arbitrary trailing dot-token
-  // (e.g. a title like "report.final") is NOT an extension and still gets one.
-  if (/\.(md|markdown|txt)$/i.test(base)) return base;
-  // Extension-less names get one inferred from the MIME: plain text → .txt,
-  // markdown (and the catch-all) → .md.
-  const ext = normalizeMime(mimeType) === "text/plain" ? "txt" : "md";
-  return `${base}.${ext}`;
 }
 
 /** Readable text of a resource content item: inline text, or a base64 blob decoded to text; null if neither. */

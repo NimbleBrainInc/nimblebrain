@@ -1,8 +1,7 @@
-import { isModelVisible, type ToolSchema } from "../engine/types.ts";
+import { CALL_TOOL, SEARCH_DESCRIPTION } from "../execution/call-tool.ts";
 import { DEFAULT_MAX_DIRECT_TOOLS } from "../limits.ts";
+import { isModelVisible, type ToolSchema } from "../run/types.ts";
 import type { Skill } from "../skills/types.ts";
-import { isIdentitySource } from "./identity-sources.ts";
-import { bareToolName } from "./namespace.ts";
 import { toolNameMatchesPattern } from "./tool-pattern.ts";
 
 /**
@@ -16,21 +15,21 @@ import { toolNameMatchesPattern } from "./tool-pattern.ts";
  *     the axis that decides where a tool lands below.
  *
  * By how the agent relates to a tool, it belongs in exactly one of:
- *   1. KERNEL-DIRECT — hot; the agent reaches for it unprompted (`nb__search`,
- *      `nb__manage_tools`, `nb__status`, `nb__use_skill`, the
- *      files/conversations basics). Full schema in the always-cached prefix. `isKernelTool` below.
- *   2. PROXIED — the agent needs it only occasionally. Discovered via
- *      `nb__search` and promoted on demand, so it stays OUT of the default
- *      prefix (Tier 2/3 here). Costs one prefix-bust per promote — worth it for
- *      cold tools, not for hot ones.
+ *   1. KERNEL-DIRECT — hot; turns call it often enough that sending it on every
+ *      call costs less than finding it when needed. Full schema in the
+ *      always-cached prefix. The set is named, not derived: {@link DIRECT_KERNEL_TOOLS}.
+ *   2. CALLED THROUGH `nb__call_tool` — the agent needs it only occasionally.
+ *      Discovered via `nb__search`, or named at the end of the prompt when a
+ *      message makes it likely ({@link suggestedTools}), and called by name
+ *      through the call tool, so it stays OUT of the prefix (ADR-0080).
  *   3. APP-ONLY — the agent NEVER legitimately calls it; it's a UI-driven
  *      affordance the web shell or a view invokes by name (settings/admin ops:
  *      `manage_*`, `set_model_config`, `briefing`, `skills__set_status`).
  *      Declare the MCP Apps `_meta.ui.visibility: ["app"]` — stripped from EVERY listing that reaches a
- *      model: the chat tool list (`visibleTools` at the top of `surfaceTools`
- *      below), `nb__search`, the `/mcp` `tools/list`, and the invalid-name
- *      recovery hint (`ToolRegistry.searchTools`); the engine also refuses to
- *      promote it. Only the CALL paths stay open — `/v1/workspaces/:wsId/tools/call`,
+ *      model: the chat tool list ({@link callToolSurface}), `nb__search`, the `/mcp`
+ *      `tools/list`, and the invalid-name recovery hint (`ToolRegistry.searchTools`);
+ *      the tool projection also refuses a call to it. Only the CALL paths stay open —
+ *      `/v1/workspaces/:wsId/tools/call`,
  *      `/v1/tools/call` (a tool that works with no workspace) and `/mcp` `tools/call`
  *      still dispatch by name, which is how the web shell and views
  *      reach it. A connector's tool that declares the same visibility is held to
@@ -39,47 +38,114 @@ import { toolNameMatchesPattern } from "./tool-pattern.ts";
  *      substitutes for this one.
  *
  * Two rules keep this honest:
- *   - A new `nb__*`/identity tool DEFAULTS to kernel-direct (it's a kernel tool
- *     by construction). Pick its slot deliberately — that default is how a
- *     surface accretes cost.
+ *   - A new `nb__*`/identity tool DEFAULTS to called through the call tool. Add it to
+ *     {@link DIRECT_KERNEL_TOOLS} only when turns call it often: every direct
+ *     schema rides every model call, which is how a surface accretes cost.
  *   - ONE TOOL, ONE AUDIENCE. App-only visibility is honest only when the WHOLE tool is
  *     UI-driven. A tool that straddles agent + UI use is mis-sized: split it,
  *     don't flag the aggregate.
  */
 const SYSTEM_TOOL_PREFIX = "nb__";
 
-/**
- * A tool is a system tool if its BARE name starts with `nb__`.
- *
- * Wire names are bare, so for anything the platform emits today the strip is a
- * no-op. It stays because this also reads names replayed from history, which can
- * still carry the retired `ws_<id>-` prefix — and a raw
- * `name.startsWith("nb__")` on one of those classifies zero system tools, which
- * empties the Tier-2 direct list and hands the model no tools at all.
- */
+/** A tool is a system tool if its name starts with `nb__`. */
 function isSystemTool(t: ToolSchema): boolean {
-  return bareToolName(t.name).startsWith(SYSTEM_TOOL_PREFIX);
-}
-
-/** The source segment of a tool's bare name (`files__read` → `files`). */
-function toolSource(t: ToolSchema): string {
-  const bare = bareToolName(t.name);
-  const sep = bare.indexOf("__");
-  return sep === -1 ? bare : bare.slice(0, sep);
+  return t.name.startsWith(SYSTEM_TOOL_PREFIX);
 }
 
 /**
- * A tool is a KERNEL tool if it's the `nb__` system core or belongs to a
- * kernel identity source (`files`/`conversations`/`tasks`, per
- * {@link isIdentitySource}). Kernel tools are always surfaced DIRECT:
- * they are the substrate the model reaches for unprompted, so they belong in
- * the stable, cached tool prefix rather than being proxied and promoted on
- * demand. Promotion mutates the tools block — which precedes the messages in
- * the request — so proxying a hot kernel tool busts the conversation's cached
- * prefix on every promote. Keeping kernel tools direct keeps that prefix stable.
+ * The kernel tools sent in full on every call (ADR-0066). A tool is here because
+ * turns call it often, never because of who owns its data: an identity source's
+ * tool (`files`/`conversations`/`tasks`) is held to the same test as an `nb__`
+ * one. The task tools reach a turn through the task-authoring skill's
+ * `allowed-tools` when its triggers match, and `files__read` reaches a
+ * conversation once it holds an attachment ({@link FILES_READ}). Every other
+ * kernel tool is called through the call tool.
+ *
+ * `nb__request_plugin` is the one held here for when it is called rather than
+ * how often: the model asks in the message that reads an `nb__search` result
+ * naming the plugin, and through the call tool its first call would be held
+ * for its schema, a round trip before the person sees the question.
  */
+const DIRECT_KERNEL_TOOLS: ReadonlySet<string> = new Set([
+  "nb__use_skill",
+  "nb__status",
+  "nb__search",
+  "nb__request_plugin",
+  // Showing something is the host's core verb, and a model that has not been
+  // sent this tool answers "I can't open that" instead of searching for it.
+  "nb__open_app",
+]);
+
+/**
+ * The tool an attachment's text names for reading the rest of a file. A
+ * conversation that holds an attachment keeps it within reach from then on,
+ * named in the per-turn head.
+ */
+export const FILES_READ = "files__read";
+
+/** A tool is a KERNEL tool, surfaced DIRECT, when it is in {@link DIRECT_KERNEL_TOOLS}. */
 function isKernelTool(t: ToolSchema): boolean {
-  return isSystemTool(t) || isIdentitySource(toolSource(t));
+  return DIRECT_KERNEL_TOOLS.has(t.name);
+}
+
+/**
+ * The list of a run, which reaches its other tools through the call tool: the
+ * direct kernel tools and the call tool, sorted by name. It depends on nothing a message changes (the app in focus, a matched
+ * skill, the tools already called), so the front of the prompt stays the same
+ * for the life of a conversation (ADR-0080).
+ *
+ * A run that declares its own `allowedTools` (a task) also gets the tools that
+ * list names, when they fit the direct-tool budget
+ * ({@link DEFAULT_MAX_DIRECT_TOOLS}). The declaration is fixed for the whole run, so the list still is.
+ */
+export function callToolSurface(
+  allTools: ToolSchema[],
+  config: { requestAllowedTools?: string[]; maxDirectTools?: number } = {},
+): ToolSchema[] {
+  const patterns = config.requestAllowedTools;
+  const allowed = (t: ToolSchema) =>
+    !patterns || isSystemTool(t) || patterns.some((p) => matchToolPattern(t.name, p));
+  const listable = (t: ToolSchema) => isModelVisible(t) && allowed(t);
+  const kernel = allTools.filter((t) => isKernelTool(t) && listable(t));
+  const named = patterns
+    ? allTools.filter(
+        (t) =>
+          !isKernelTool(t) &&
+          !isSystemTool(t) &&
+          listable(t) &&
+          patterns.some((p) => matchToolPattern(t.name, p)),
+      )
+    : [];
+  const budget = config.maxDirectTools ?? DEFAULT_MAX_DIRECT_TOOLS;
+  const direct = kernel.length + named.length <= budget ? [...kernel, ...named] : kernel;
+  return [...direct, CALL_TOOL]
+    .map((t) => (t.name === "nb__search" ? { ...t, description: SEARCH_DESCRIPTION } : t))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/**
+ * The tools a message makes likely and the run's list does not hold: those of
+ * the app in focus, then those a matched skill allows, then `carried`, the ones
+ * the conversation keeps within reach (`files__read` once it holds an
+ * attachment). Their names go at the end of the prompt, where they change
+ * nothing before them.
+ */
+export function suggestedTools(
+  allTools: ToolSchema[],
+  matchedSkill: Skill | null,
+  focusedServerName: string | undefined,
+  served: readonly ToolSchema[],
+  carried: readonly string[] = [],
+): string[] {
+  const listed = new Set(served.map((t) => t.name));
+  const candidates = allTools.filter((t) => isModelVisible(t) && !listed.has(t.name));
+  const focused = focusedServerName
+    ? candidates.filter((t) => t.name.startsWith(`${focusedServerName}__`))
+    : [];
+  const globs = matchedSkill?.manifest.allowedTools ?? [];
+  const matched = candidates.filter((t) => globs.some((glob) => matchToolPattern(t.name, glob)));
+  const kept = candidates.filter((t) => carried.includes(t.name));
+  return [...new Set([...focused, ...matched, ...kept].map((t) => t.name))];
 }
 
 /**
@@ -89,84 +155,6 @@ function isKernelTool(t: ToolSchema): boolean {
 export function filterTools(tools: ToolSchema[], patterns: string[]): ToolSchema[] {
   if (patterns.length === 0) return tools;
   return tools.filter((tool) => patterns.some((pattern) => matchToolPattern(tool.name, pattern)));
-}
-
-/**
- * Tiered tool surfacing strategy (§7.2).
- *
- * - Tier 1 (≤maxDirectTools total): all tools direct, nothing proxied.
- * - Tier 2 (>maxDirectTools, no skill or skill has no allowedTools): only KERNEL tools
- *   direct (nb__* system core + identity sources — files/conversations/tasks),
- *   rest proxied.
- * - Tier 3 (skill matched with allowedTools): tools matching skill globs + kernel tools direct, rest proxied.
- *
- * Kernel tools stay direct because they're the substrate the model reaches for unprompted;
- * proxying them would force a promote (nb__manage_tools) on first use, and each promote mutates
- * the tools block ahead of the messages — busting the conversation's cached prefix.
- *
- * When `requestAllowedTools` is provided, it acts as a pre-filter: only tools matching those
- * patterns (plus nb__* system tools) survive before tiered surfacing runs. Identity tools are
- * NOT force-kept by that pre-filter — an explicit request-level allow-list can still exclude them.
- */
-export function surfaceTools(
-  allTools: ToolSchema[],
-  matchedSkill: Skill | null,
-  config: {
-    maxDirectTools?: number;
-    focusedServerName?: string;
-    requestAllowedTools?: string[];
-  } = {},
-): { direct: ToolSchema[]; proxied: ToolSchema[] } {
-  // Drop tools without "model" in their visibility — they stay callable via bridge/API but never appear in the LLM's tool list
-  let visibleTools = allTools.filter(isModelVisible);
-
-  // Pre-filter by request-level allowedTools (if provided)
-  if (config.requestAllowedTools) {
-    const patterns = config.requestAllowedTools;
-    visibleTools = visibleTools.filter(
-      (t) => isSystemTool(t) || patterns.some((p) => matchToolPattern(t.name, p)),
-    );
-  }
-
-  const maxDirect = config.maxDirectTools ?? DEFAULT_MAX_DIRECT_TOOLS;
-  const kernelTools = visibleTools.filter(isKernelTool);
-  const allowedTools = matchedSkill?.manifest.allowedTools;
-
-  let result: { direct: ToolSchema[]; proxied: ToolSchema[] };
-
-  // Tier 3: skill matched with allowedTools globs
-  if (allowedTools && allowedTools.length > 0) {
-    const matched = visibleTools.filter(
-      (t) => !isKernelTool(t) && allowedTools.some((glob) => matchToolPattern(t.name, glob)),
-    );
-    const directSet = new Set([...kernelTools, ...matched]);
-    result = {
-      direct: [...directSet],
-      proxied: visibleTools.filter((t) => !directSet.has(t)),
-    };
-  } else if (visibleTools.length <= maxDirect) {
-    // Tier 1: total tools within budget — all direct
-    result = { direct: visibleTools, proxied: [] };
-  } else {
-    // Tier 2: too many tools, no skill filter — only kernel tools direct
-    const kernelSet = new Set(kernelTools);
-    result = {
-      direct: kernelTools,
-      proxied: visibleTools.filter((t) => !kernelSet.has(t)),
-    };
-  }
-
-  // Post-process: promote focused app's tools to direct
-  if (config.focusedServerName) {
-    const prefix = `${config.focusedServerName}__`;
-    const promoted = result.proxied.filter((t) => t.name.startsWith(prefix));
-    if (promoted.length > 0) {
-      result.direct = [...result.direct, ...promoted];
-      result.proxied = result.proxied.filter((t) => !t.name.startsWith(prefix));
-    }
-  }
-
-  return result;
 }
 
 function matchToolPattern(toolName: string, pattern: string): boolean {

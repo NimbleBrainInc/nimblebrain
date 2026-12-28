@@ -48,16 +48,19 @@ export function catalogTitleByServerName(
 
 /**
  * The UI an installed connector shows, named for the system prompt: its
- * catalog title, else its server name, or null when it has no placement that
- * survives the check registration applies (so the shell renders nothing).
+ * catalog title, else `ownTitle` (what a connector no catalog entry names says
+ * of itself, `ConnectorRef.display`), else its server name, or null when it has
+ * no placement that survives the check registration applies (so the shell
+ * renders nothing).
  */
 export function namedUi(
   serverName: string,
   ui: ConnectorUiMeta | null | undefined,
   titles: ReadonlyMap<string, string>,
+  ownTitle?: string,
 ): { name: string } | null {
   if (sanitizePlacements(ui?.placements).length === 0) return null;
-  return { name: titles.get(serverName) ?? serverName };
+  return { name: titles.get(serverName) ?? (ownTitle || serverName) };
 }
 
 /**
@@ -77,12 +80,17 @@ export function withCatalogUi<
   },
 >(
   entries: readonly T[],
-  catalog: readonly ConnectorCatalogEntry[] | null,
+  /** The catalog, or the catalog each workspace's connectors read; `null` keeps the stored `ui`. */
+  catalog:
+    | readonly ConnectorCatalogEntry[]
+    | null
+    | ((wsId: string) => readonly ConnectorCatalogEntry[] | null),
   onMismatch: (wsId: string, serverName: string, entry: ConnectorCatalogEntry) => void = () => {},
 ): T[] {
-  if (catalog === null) return [...entries];
   return entries.map((entry) => {
-    const binding = bindCatalogEntry(entry.connector, catalog);
+    const entries = typeof catalog === "function" ? catalog(entry.wsId) : catalog;
+    if (entries === null) return entry;
+    const binding = bindCatalogEntry(entry.connector, entries);
     if (binding.kind === "uncatalogued") return entry;
     if (binding.kind === "mismatch") onMismatch(entry.wsId, entry.serverName, binding.entry);
     const ui = binding.kind === "bound" ? (binding.entry.ui ?? null) : null;

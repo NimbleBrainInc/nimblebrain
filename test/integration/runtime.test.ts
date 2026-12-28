@@ -2,14 +2,14 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { workspaceConversationsDir } from "../../src/conversation/paths.ts";
-import type { EngineEvent, EventSink, ToolSchema } from "../../src/engine/types.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
+import type { EventSink, RunEvent, ToolSchema } from "../../src/run/types.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { filterTools } from "../../src/tools/surfacing.ts";
 import { ensureUserWorkspace } from "../../src/workspace/provisioning.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
+import { ownerConversationsDir } from "../helpers/conversation-store.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
@@ -63,7 +63,7 @@ describe("Runtime", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: testDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
     });
     await provisionTestWorkspace(runtime);
 
@@ -89,7 +89,7 @@ describe("Runtime", () => {
     await expect(
       Runtime.start({
         identityProvider: devProvider,
-        languageModel: createEchoModel(),
+        ...onScriptedAgent(),
       }),
     ).rejects.toThrow(/workDir/);
   });
@@ -99,7 +99,7 @@ describe("Runtime", () => {
     mkdirSync(workDir, { recursive: true });
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
     await provisionTestWorkspace(runtime);
@@ -125,7 +125,7 @@ describe("Runtime", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: testDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
     });
     await provisionTestWorkspace(runtime);
 
@@ -151,7 +151,7 @@ describe("Runtime", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
 
@@ -171,7 +171,7 @@ describe("Runtime", () => {
 
     // The conversation lives under the workspace's owner partition:
     // {workDir}/workspaces/<wsId>/conversations/user_alice/{convId}.jsonl
-    const ownerDir = workspaceConversationsDir(workDir, wsId, "user_alice");
+    const ownerDir = ownerConversationsDir(workDir, wsId, "user_alice");
     expect(existsSync(ownerDir)).toBe(true);
     expect(existsSync(join(ownerDir, `${conv.id}.jsonl`))).toBe(true);
     // Not at the old flat top-level path.
@@ -190,7 +190,7 @@ describe("Runtime", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
 
@@ -204,7 +204,7 @@ describe("Runtime", () => {
       workspaceId: TEST_WORKSPACE_ID,
     });
 
-    const ownerDir = workspaceConversationsDir(workDir, TEST_WORKSPACE_ID, "usr_default");
+    const ownerDir = ownerConversationsDir(workDir, TEST_WORKSPACE_ID, "usr_default");
     const workspaceFiles = [...new Bun.Glob("*.jsonl").scanSync(ownerDir)];
     expect(workspaceFiles.length).toBeGreaterThan(0);
     // Nothing was written at the old flat top-level path.
@@ -235,7 +235,7 @@ You are a friendly greeter. Always respond with enthusiasm!
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: testDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       skillDirs: [skillDir],
     });
     await provisionTestWorkspace(runtime);
@@ -288,7 +288,7 @@ I am Nira, your AI assistant. You work at Acme Corp.
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: testDir,
-      languageModel: model,
+      ...onScriptedAgent(model),
       skillDirs: [skillDir],
     });
     await provisionTestWorkspace(runtime);
@@ -317,7 +317,7 @@ I am Nira, your AI assistant. You work at Acme Corp.
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: isolatedWorkDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       skillDirs: [skillDir],
     });
     await provisionTestWorkspace(runtime);
@@ -360,7 +360,7 @@ Greet with enthusiasm!
   it("forwards events to configured sinks", async () => {
     const events: string[] = [];
     const sink: EventSink = {
-      emit(event: EngineEvent) {
+      emit(event: RunEvent) {
         events.push(event.type);
       },
     };
@@ -368,7 +368,7 @@ Greet with enthusiasm!
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: testDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       events: [sink],
     });
     await provisionTestWorkspace(runtime);
@@ -389,7 +389,7 @@ Greet with enthusiasm!
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: testDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
     });
 
     const tools = await runtime.availableTools();

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { PluginRequestAnswer } from "../_generated/platform-schemas/plugins";
 import { captureEvent } from "../telemetry";
 import type { AppContext } from "../types";
 import type {
   ChatMessage,
   ComposerDraft,
   LoadedConversationMeta,
-  PreparingTool,
   StreamingState,
 } from "./chat-store";
 import { chatStore, freshDraftKey, isDraftKey } from "./chat-store";
@@ -14,8 +14,6 @@ export interface UseChatReturn {
   messages: ChatMessage[];
   isStreaming: boolean;
   streamingState: StreamingState;
-  /** Set while streamingState === "preparing"; null otherwise. */
-  preparingTool: PreparingTool | null;
   conversationId: string | null;
   /** The store key of the conversation on screen, which the composer files its
    *  draft under. An unsent chat's key until the first send, then the same slice
@@ -33,8 +31,10 @@ export interface UseChatReturn {
     appContext?: AppContext,
     model?: string,
     files?: File[],
+    pluginRequestAnswer?: PluginRequestAnswer,
   ) => Promise<void>;
-  newConversation: () => void;
+  /** Show the unsent chat. `text` replaces what its composer holds; nothing is sent. */
+  newConversation: (text?: string) => void;
   loadConversation: (id: string) => Promise<void>;
   /** Stop the in-flight turn (the only thing that aborts generation). */
   stop: () => void;
@@ -89,7 +89,13 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
   }, [activeKey]);
 
   const sendMessage = useCallback(
-    async (text: string, appContext?: AppContext, model?: string, files?: File[]) => {
+    async (
+      text: string,
+      appContext?: AppContext,
+      model?: string,
+      files?: File[],
+      pluginRequestAnswer?: PluginRequestAnswer,
+    ) => {
       // Enrich appContext with the latest app state from the bridge
       // (Synapse Feature 2). Kept here — the store stays bridge-agnostic.
       let enrichedContext = appContext;
@@ -101,7 +107,7 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
       const hadConversation = !!chatStore.getSnapshot(activeKey).conversationId;
       await chatStore.sendTurn(
         activeKey,
-        { text, appContext: enrichedContext, model, files, currentUserId },
+        { text, appContext: enrichedContext, model, files, currentUserId, pluginRequestAnswer },
         { onConversationId: (id) => setActiveKey(id) },
       );
       captureEvent("web.chat_sent", {
@@ -112,7 +118,7 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
     [activeKey, currentUserId],
   );
 
-  const newConversation = useCallback(() => {
+  const newConversation = useCallback((text?: string) => {
     const unsent = unsentChatKeyRef.current;
     const snap = unsent ? chatStore.getSnapshot(unsent) : undefined;
     // Reusable until a send is attempted in it. A send assigns the conversation
@@ -123,6 +129,7 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
         ? unsent
         : freshDraftKey();
     chatStore.ensureSlice(key);
+    if (text !== undefined) chatStore.setDraft(key, { text });
     unsentChatKeyRef.current = key;
     setActiveKey(key);
   }, []);
@@ -154,7 +161,6 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
       messages: snap.messages,
       isStreaming: snap.isStreaming,
       streamingState: snap.streamingState,
-      preparingTool: snap.preparingTool,
       // Drafts carry a null conversationId on the slice, so this is null until
       // the server assigns a real id on chat.start.
       conversationId: snap.conversationId,

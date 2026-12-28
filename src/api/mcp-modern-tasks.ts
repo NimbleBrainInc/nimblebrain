@@ -29,6 +29,8 @@ import {
   TaskNotFoundError,
   type TaskOwnerContext,
 } from "../tools/types.ts";
+import { readUsageReport, withoutUsageReport } from "../usage/tool-report.ts";
+import type { ToolUsageItem } from "../usage/types.ts";
 import type { McpTaskAnswer, McpTaskAnswerBody } from "./schemas/responses.ts";
 import { json } from "./types.ts";
 
@@ -51,6 +53,23 @@ export interface TaskAwareSource {
     _meta?: Record<string, unknown>;
   }>;
   cancelTask(taskId: string, opts: { ownerContext: TaskOwnerContext }): Promise<Task>;
+  /** The tool a task was started for, under the same owner check. */
+  taskToolName?(taskId: string, opts: { ownerContext: TaskOwnerContext }): string;
+}
+
+/** A finished task's usage report, as `tasks/get` read it from the outcome. */
+export interface TaskUsage {
+  /** The source that ran the task. */
+  source: string;
+  /** The connector's own task id. */
+  taskId: string;
+  /** The tool the task was started for, when the source names it. */
+  toolName: string | undefined;
+  items: ToolUsageItem[];
+  /** The poll's request `_meta`, which carries the client's envelope. */
+  meta: Record<string, unknown> | undefined;
+  /** Whether the poll named its source, as the app bridge does. */
+  scoped: boolean;
 }
 
 /**
@@ -136,6 +155,11 @@ export interface ModernTaskContext {
   identityId: string;
   /** The task-aware source by that name in the request's workspace, or null. */
   findSource(name: string): TaskAwareSource | null;
+  /**
+   * Record a finished task's usage report. Called on every `tasks/get` that
+   * reads a report; the implementation records each task once.
+   */
+  recordTaskUsage?(usage: TaskUsage): void;
 }
 
 /** JSON-RPC error codes this file answers with. */
@@ -215,7 +239,16 @@ export async function answerModernTaskRequest(
     }
     const task = await source.getTaskStatus(named.taskId, { ownerContext });
     const detail = isTerminal(task.status)
-      ? await terminalDetail(source, named.taskId, ownerContext, task)
+      ? await terminalDetail(source, named.taskId, ownerContext, task, (items) =>
+          ctx.recordTaskUsage?.({
+            source: named.source,
+            taskId: named.taskId,
+            toolName: source.taskToolName?.(named.taskId, { ownerContext }),
+            items,
+            meta: params._meta,
+            scoped: scope !== undefined,
+          }),
+        )
       : { status: task.status };
     return jsonRpcResponse(200, {
       id,
@@ -231,12 +264,17 @@ export async function answerModernTaskRequest(
  * A terminal task's inlined outcome. `failed` in SEP-2663 is a JSON-RPC error,
  * so a tool that answered — `isError` included — completed with that result;
  * only a task that produced no result at all failed.
+ *
+ * Every terminal answer is built here, so this is where the outcome's usage
+ * report (ADR-0084) is read, handed to `onUsage`, and taken off the result:
+ * no `tasks/get` answer carries it, however many times the task is polled.
  */
 async function terminalDetail(
   source: TaskAwareSource,
   taskId: string,
   ownerContext: { workspaceId: string; identityId: string; originApp: string },
   task: Task,
+  onUsage: (items: ToolUsageItem[]) => void,
 ): Promise<{
   status: Task["status"];
   result?: CallToolResult;
@@ -244,8 +282,16 @@ async function terminalDetail(
 }> {
   if (task.status === "cancelled") return { status: "cancelled" };
   try {
-    const result = (await source.awaitToolTaskResult(taskId, { ownerContext })) as CallToolResult;
-    return { status: "completed", result };
+    const outcome = (await source.awaitToolTaskResult(taskId, { ownerContext })) as CallToolResult;
+    const usage = readUsageReport(outcome._meta);
+    if (usage) {
+      try {
+        onUsage(usage);
+      } catch {
+        // Recording what a task used never changes its answer.
+      }
+    }
+    return { status: "completed", result: withoutUsage(outcome) };
   } catch (err) {
     // Swept between the status read and this one: gone, not failed.
     if (err instanceof TaskNotFoundError) throw err;
@@ -254,6 +300,14 @@ async function terminalDetail(
       error: { code: INTERNAL_ERROR, message: err instanceof Error ? err.message : String(err) },
     };
   }
+}
+
+/** A task's outcome without its usage report: the same object when it carries none. */
+function withoutUsage(result: CallToolResult): CallToolResult {
+  const meta = withoutUsageReport(result._meta);
+  if (meta === result._meta) return result;
+  const { _meta: _dropped, ...rest } = result;
+  return meta ? { ...rest, _meta: meta } : rest;
 }
 
 function isTerminal(status: Task["status"]): boolean {

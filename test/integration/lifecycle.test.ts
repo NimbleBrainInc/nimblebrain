@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Server, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
+import { NO_CATALOG } from "../../src/connectors/catalog/binding.ts";
 import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
 import { defaultWorkDir } from "../../src/connectors/runtime/paths.ts";
 import { startConnectorSource } from "../../src/connectors/runtime/startup.ts";
 import type { ConnectorRef } from "../../src/connectors/runtime/types.ts";
-import type { EngineEvent, EventSink } from "../../src/engine/types.ts";
+import type { EventSink, RunEvent } from "../../src/run/types.ts";
 import { ToolRegistry } from "../../src/tools/registry.ts";
 import { WorkspaceContext } from "../../src/workspace/context.ts";
 import {
@@ -37,17 +38,17 @@ afterAll(() => {
   if (existsSync(testDir)) rmSync(testDir, { recursive: true });
 });
 
-function makeEventCollector(): EventSink & { events: EngineEvent[] } {
-  const events: EngineEvent[] = [];
+function makeEventCollector(): EventSink & { events: RunEvent[] } {
+  const events: RunEvent[] = [];
   return {
     events,
-    emit(event: EngineEvent) {
+    emit(event: RunEvent) {
       events.push(event);
     },
   };
 }
 
-function eventTypes(collector: { events: EngineEvent[] }): string[] {
+function eventTypes(collector: { events: RunEvent[] }): string[] {
   return collector.events.map((e) => e.type);
 }
 
@@ -131,6 +132,7 @@ async function connectAndSeed(
     transport: { type: "streamable-http", auth: { type: "bearer", token: "t" } },
   };
   const { meta } = await startConnectorSource(ref, registry, new NoopEventSink(), {
+    readCatalog: NO_CATALOG,
     allowInsecureRemotes: true,
     workspaceContext: new WorkspaceContext({ wsId: WS, workDir: defaultWorkDir() }),
   });

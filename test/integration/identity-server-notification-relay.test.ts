@@ -20,10 +20,10 @@ import { serverNotificationsRelayedTotal } from "../../src/api/metrics.ts";
 import type { ServerHandle } from "../../src/api/server.ts";
 import { startServer } from "../../src/api/server.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
-import type { FilesCreateOutput } from "../../src/platform/schemas/files.ts";
+
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { newMcpClient } from "../helpers/mcp-client.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
@@ -109,7 +109,7 @@ beforeAll(async () => {
   mkdirSync(testDir, { recursive: true });
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: testDir,
   });
@@ -168,8 +168,7 @@ describe("a person's own apps announce their writes to that person", () => {
           encoding: "text",
         },
       });
-      const [block] = created.content as Array<{ type: string; text: string }>;
-      const { id } = JSON.parse(block?.text ?? "{}") as FilesCreateOutput;
+      const { id } = (created.structuredContent as { file: { id: string } }).file;
       // Let the create's coalescing window close, so what arrives next is the delete's.
       await new Promise((resolve) => setTimeout(resolve, 400));
 
@@ -201,7 +200,8 @@ describe("a person's own apps announce their writes to that person", () => {
         arguments: {
           manifest: {
             name: "weekly-digest",
-            schedule: { type: "interval", intervalMs: 7 * 24 * 60 * 60 * 1000 },
+            schedule: { intervalMs: 7 * 24 * 60 * 60 * 1000 },
+            allowedTools: ["*"],
           },
           body: "Summarize the week.",
         },

@@ -11,13 +11,13 @@
 //      operator section.
 //
 //   2. State→affordance mapping on ConnectorHeader mirrors the
-//      ConnectionState union exactly (running → Disconnect, in its menu;
+//      ConnectionState union exactly (running → Sign out, in its menu;
 //      reauth_required / crashed / dead → Reconnect; not_authenticated →
 //      Connect; pending_auth / starting → no button). A regression here
 //      would strand the user with no way to recover a broken connection.
 //
 //   3. `canManage=false` hides the affordances the server admin-gates —
-//      Edit, Disconnect, Clear, Cancel — while member-actionable ones
+//      Edit, Sign out, Clear, Cancel — while member-actionable ones
 //      (authorising your *own* account via a native OAuth flow) stay.
 //      "Member-actionable" here means the server permits it, not that the
 //      flow is per-caller — native OAuth binds the workspace's shared
@@ -31,7 +31,7 @@
 // contracts under test.
 // ---------------------------------------------------------------------------
 
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { defineHappyDomErrorClasses } from "../../test/happy-dom";
 import { realClient } from "../../test/setup";
 import type * as ApiClient from "../api/client";
@@ -54,7 +54,7 @@ const disconnectConnector = mock(async () => ({
 const initiateMcpOAuth = mock<typeof ApiClient.initiateMcpOAuth>(async () => ({
   authorizationUrl: "https://example.test/auth",
 }));
-const setupConnectorOperator = mock(async () => ({
+const setConnectorOAuthClient = mock(async () => ({
   ok: true,
   catalogId: "io.asana/mcp",
   clientId: "cid-rotated",
@@ -73,7 +73,7 @@ mock.module("../api/client", () => ({
   ...realClient,
   disconnectConnector,
   initiateMcpOAuth,
-  setupConnectorOperator,
+  setConnectorOAuthClient,
   connectComposioApiKey,
 }));
 
@@ -81,15 +81,21 @@ mock.module("../api/client", () => ({
 // navigation, so stub it — lets a test assert that an "already connected" reconnect
 // (null URL) does NOT navigate.
 const locationAssign = mock((_url: string) => {});
+const realLocation = window.location;
 Object.defineProperty(window, "location", {
   configurable: true,
-  value: { ...window.location, assign: locationAssign },
+  value: { ...realLocation, assign: locationAssign },
+});
+// `window` is shared by every suite in the process, and the stub has no `origin`
+// or `href`, which a later suite's router needs.
+afterAll(() => {
+  Object.defineProperty(window, "location", { configurable: true, value: realLocation });
 });
 
 const ReactDOMClient = await import("react-dom/client");
 const { act } = await import("react");
 
-const { OperatorOAuthSection } = await import("../components/connectors/OperatorOAuthSection");
+const { OAuthClientSection } = await import("../components/connectors/OAuthClientSection");
 const { ComposioApiKeyModal } = await import("../components/connectors/ComposioApiKeyModal");
 
 import type { ComposioField, InstalledConnector } from "../api/client";
@@ -162,7 +168,7 @@ async function click(el: Element | null): Promise<void> {
 beforeEach(() => {
   disconnectConnector.mockClear();
   initiateMcpOAuth.mockClear();
-  setupConnectorOperator.mockClear();
+  setConnectorOAuthClient.mockClear();
   connectComposioApiKey.mockClear();
 });
 
@@ -188,6 +194,7 @@ function uncataloguedConnector(over: Partial<InstalledConnector> = {}): Installe
     scope: "workspace",
     interactive: false,
     toolCount: 5,
+    allowedTools: [],
     ...over,
   };
 }
@@ -204,6 +211,7 @@ function dcrConnector(over: Partial<InstalledConnector> = {}): InstalledConnecto
     scope: "workspace",
     interactive: false,
     toolCount: 3,
+    allowedTools: [],
     url: "https://api.granola.test/mcp",
     catalogId: "ai.granola/mcp",
     catalog: {
@@ -251,6 +259,7 @@ function staticAuthConnector(over: Partial<InstalledConnector> = {}): InstalledC
     scope: "workspace",
     interactive: false,
     toolCount: 8,
+    allowedTools: [],
     url: "https://app.asana.com/api/mcp",
     catalogId: "io.asana/mcp",
     catalog: {
@@ -260,13 +269,13 @@ function staticAuthConnector(over: Partial<InstalledConnector> = {}): InstalledC
       iconUrl: "",
       url: "https://app.asana.com/api/mcp",
       auth: "static",
-      operatorSetup: {
+      oauthClientSetup: {
         portalUrl: "https://app.asana.com/0/developer-console",
-        hint: "Create OAuth app",
+        hint: "Create OAuth client",
         clientSecretKey: "asana.client_secret",
       },
     },
-    operatorOAuth: {
+    workspaceOAuthClient: {
       clientId: "1234567890abcdef",
       configuredAt: new Date(Date.now() - 60_000).toISOString(),
       configuredBy: "usr_admin",
@@ -278,8 +287,8 @@ function staticAuthConnector(over: Partial<InstalledConnector> = {}): InstalledC
 
 // ── ConnectorHeader: status badge and menu ──────────────────────────
 //
-// The connection is stated by the badge beside the name, and Disconnect,
-// Uninstall and the technical details sit behind the ⋯ menu. The menu's popup
+// The connection is stated by the badge beside the name, and Sign out,
+// Remove and the technical details sit behind the ⋯ menu. The menu's popup
 // renders in a portal, so its contents are read from `document.body`.
 
 describe("ConnectorHeader — badge and menu", () => {
@@ -306,16 +315,23 @@ describe("ConnectorHeader — badge and menu", () => {
       />,
     );
     expect(mounted.container.textContent).toContain("Connected as you@example.com");
-    // No Disconnect on the page itself; it is in the menu.
-    expect(findButton(mounted.container, "Disconnect")).toBeNull();
+    // No Sign out on the page itself; it is in the menu.
+    expect(findButton(mounted.container, "Sign out")).toBeNull();
   });
 
-  test("offers an admin Disconnect, Uninstall and the details, in that order", () => {
+  test("offers an admin Sign out, Remove and the details, in that order", () => {
     const kinds = connectorMenuItems(
       dcrConnector({ state: "running", handshakeVersion: "4.0.10" }),
       true,
     ).map((i) => i.kind);
     expect(kinds).toEqual(["disconnect", "uninstall", "details"]);
+  });
+
+  test("offers an admin no Remove for a required plugin's connector", () => {
+    const kinds = connectorMenuItems(dcrConnector({ state: "running" }), true, {
+      removable: false,
+    }).map((i) => i.kind);
+    expect(kinds).toEqual(["disconnect", "details"]);
   });
 
   test("offers a member only the documentation and the details", () => {
@@ -327,7 +343,7 @@ describe("ConnectorHeader — badge and menu", () => {
     ]);
   });
 
-  test("offers Disconnect only for an established connection a person signed in to", () => {
+  test("offers Sign out only for an established connection a person signed in to", () => {
     const kinds = (c: InstalledConnector) => connectorMenuItems(c, true).map((i) => i.kind);
     expect(kinds(uncataloguedConnector())).not.toContain("disconnect");
     expect(kinds(dcrConnector({ state: "reauth_required" }))).not.toContain("disconnect");
@@ -352,7 +368,7 @@ describe("connectorDetails", () => {
 });
 
 describe("DisconnectDialog", () => {
-  test("Disconnect asks first, saying what stays and that Uninstall removes it", async () => {
+  test("Sign out asks first, saying what stays and that Remove removes it", async () => {
     mounted = await mount(
       <DisconnectDialog
         installed={dcrConnector({ state: "running" })}
@@ -362,13 +378,17 @@ describe("DisconnectDialog", () => {
       />,
     );
     const text = dialog()?.textContent ?? "";
+    expect(text).toContain("Sign out of Granola?");
     expect(text).toContain("for everyone in this workspace");
+    expect(text).toContain(
+      "stop working in chats and scheduled tasks until someone signs in again",
+    );
     expect(text).toContain("stays installed, with its tool permissions");
-    expect(text).toContain("Uninstall");
+    expect(text).toContain("use Remove");
     expect(disconnectConnector).not.toHaveBeenCalled();
   });
 
-  test("confirming Disconnect disconnects and refreshes", async () => {
+  test("confirming Sign out signs out and refreshes", async () => {
     const onChanged = mock(() => {});
     mounted = await mount(
       <DisconnectDialog
@@ -378,12 +398,12 @@ describe("DisconnectDialog", () => {
         onDisconnected={onChanged}
       />,
     );
-    await click(dialogButton("Disconnect"));
+    await click(dialogButton("Sign out"));
     expect(disconnectConnector).toHaveBeenCalledTimes(1);
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
-  test("cancelling Disconnect leaves the connection alone", async () => {
+  test("cancelling Sign out leaves the connection alone", async () => {
     const onOpenChange = mock((_open: boolean) => {});
     mounted = await mount(
       <DisconnectDialog
@@ -398,7 +418,7 @@ describe("DisconnectDialog", () => {
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
   });
 
-  test("a failed Disconnect stays in the dialog with the error", async () => {
+  test("a failed Sign out stays in the dialog with the error", async () => {
     disconnectConnector.mockImplementationOnce(async () => {
       throw new Error("Workspace admin role required");
     });
@@ -410,17 +430,17 @@ describe("DisconnectDialog", () => {
         onDisconnected={() => {}}
       />,
     );
-    await click(dialogButton("Disconnect"));
+    await click(dialogButton("Sign out"));
     expect(dialog()?.textContent).toContain("Workspace admin role required");
   });
 });
 
-// ── OperatorOAuthSection ────────────────────────────────────────────
+// ── OAuthClientSection ────────────────────────────────────────────
 
-describe("OperatorOAuthSection", () => {
+describe("OAuthClientSection", () => {
   test("renders nothing for a connector with no catalog match", async () => {
     mounted = await mount(
-      <OperatorOAuthSection
+      <OAuthClientSection
         installed={uncataloguedConnector()}
         canManage={true}
         onChanged={() => {}}
@@ -431,18 +451,18 @@ describe("OperatorOAuthSection", () => {
 
   test("renders nothing for DCR connectors (auth: 'dcr', not 'static')", async () => {
     mounted = await mount(
-      <OperatorOAuthSection installed={dcrConnector()} canManage={true} onChanged={() => {}} />,
+      <OAuthClientSection installed={dcrConnector()} canManage={true} onChanged={() => {}} />,
     );
     expect(mounted.container.textContent).toBe("");
   });
 
-  test("renders nothing for static-auth connector with no operatorOAuth populated", async () => {
+  test("renders nothing for static-auth connector with no workspaceOAuthClient populated", async () => {
     // Static-auth catalog match but workspace hasn't configured the
-    // OAuth app yet. Browse handles first-time setup; Configure stays
+    // OAuth client yet. Browse handles first-time setup; Configure stays
     // empty until the install path runs.
     mounted = await mount(
-      <OperatorOAuthSection
-        installed={staticAuthConnector({ operatorOAuth: undefined })}
+      <OAuthClientSection
+        installed={staticAuthConnector({ workspaceOAuthClient: undefined })}
         canManage={true}
         onChanged={() => {}}
       />,
@@ -452,7 +472,7 @@ describe("OperatorOAuthSection", () => {
 
   test("renders audit info + truncated clientId for configured static-auth", async () => {
     mounted = await mount(
-      <OperatorOAuthSection
+      <OAuthClientSection
         installed={staticAuthConnector()}
         canManage={true}
         onChanged={() => {}}
@@ -468,7 +488,7 @@ describe("OperatorOAuthSection", () => {
 
   test("canManage=false hides Edit affordance but keeps audit visible", async () => {
     mounted = await mount(
-      <OperatorOAuthSection
+      <OAuthClientSection
         installed={staticAuthConnector()}
         canManage={false}
         onChanged={() => {}}
@@ -481,7 +501,7 @@ describe("OperatorOAuthSection", () => {
 
 // ConnectorConfigSection was deleted in the header-action redesign.
 // Connector credentials are now triggered from a top-right Configure
-// affordances on ConnectorDetailPage
+// affordances on the plugin page
 // directly. The modal owns its own Clear-configuration affordance,
 // so the inline section had no remaining job.
 
@@ -515,15 +535,15 @@ describe("ConnectorHeader — banner and primary action", () => {
     expect(findButton(mounted.container, "Connect")).toBeNull();
   });
 
-  test("status=needs_setup + missingOperatorSetup → 'Set up OAuth' (admin)", async () => {
+  test("status=needs_setup + missingOAuthClient → 'Set up OAuth' (admin)", async () => {
     mounted = await mount(
       <ConnectorHeader
         onUninstall={() => {}}
         installed={staticAuthConnector({
           status: "needs_setup",
-          missingOperatorSetup: true,
-          operatorOAuth: undefined,
-          statusReason: "OAuth app not configured for this workspace.",
+          missingOAuthClient: true,
+          workspaceOAuthClient: undefined,
+          statusReason: "OAuth client not configured for this workspace.",
         })}
         canManage={true}
         onChanged={() => {}}
@@ -533,8 +553,8 @@ describe("ConnectorHeader — banner and primary action", () => {
     expect(findButton(mounted.container, "Set up OAuth")).not.toBeNull();
   });
 
-  test("status=not_connected → neutral 'Not connected' + 'Connect', no Reconnect", async () => {
-    // Disconnect leaves the connector here on purpose. It must read as a
+  test("status=not_connected → neutral 'Not signed in' + 'Connect', no Reconnect", async () => {
+    // Sign out leaves the connector here on purpose. It must read as a
     // connector at rest, not as a broken connection to fix.
     mounted = await mount(
       <ConnectorHeader
@@ -544,7 +564,7 @@ describe("ConnectorHeader — banner and primary action", () => {
         onChanged={() => {}}
       />,
     );
-    expect(mounted.container.textContent).toContain("Not connected");
+    expect(mounted.container.textContent).toContain("Not signed in");
     expect(mounted.container.querySelector(".bg-amber-500")).toBeNull();
     expect(findButton(mounted.container, "Connect")).not.toBeNull();
     expect(findButton(mounted.container, "Reconnect")).toBeNull();
@@ -678,9 +698,9 @@ describe("ConnectorHeader — banner and primary action", () => {
         onUninstall={() => {}}
         installed={staticAuthConnector({
           status: "needs_setup",
-          missingOperatorSetup: true,
-          operatorOAuth: undefined,
-          statusReason: "OAuth app not configured for this workspace.",
+          missingOAuthClient: true,
+          workspaceOAuthClient: undefined,
+          statusReason: "OAuth client not configured for this workspace.",
         })}
         canManage={false}
         onChanged={() => {}}
@@ -733,9 +753,9 @@ describe("ConnectorHeader — banner and primary action", () => {
     expect(findButton(mounted.container, "Cancel")).not.toBeNull();
   });
 
-  test("a member blocked on operator setup is told that, not just that they lack the role", async () => {
-    // The hero half of a must-match pair: ConnectorBrowsePage says "Operator
-    // setup required" for this same user in this same state, and that string
+  test("a member blocked on OAuth client setup is told that, not just that they lack the role", async () => {
+    // The hero half of a must-match pair: the connector directory says "Needs an
+    // OAuth client" for this same user in this same state, and that string
     // is pinned in connector-browse-card-action.test.tsx. Pinning one side
     // doesn't pin the pair — this is the other side.
     mounted = await mount(
@@ -743,16 +763,16 @@ describe("ConnectorHeader — banner and primary action", () => {
         onUninstall={() => {}}
         installed={staticAuthConnector({
           status: "needs_setup",
-          missingOperatorSetup: true,
-          operatorOAuth: undefined,
-          statusReason: "OAuth app not configured for this workspace.",
+          missingOAuthClient: true,
+          workspaceOAuthClient: undefined,
+          statusReason: "OAuth client not configured for this workspace.",
         })}
         canManage={false}
         onChanged={() => {}}
       />,
     );
     expect(findButton(mounted.container, "Set up OAuth")).toBeNull();
-    expect(mounted.container.textContent).toContain("Operator setup required");
+    expect(mounted.container.textContent).toContain("Needs an OAuth client");
     // ...and not the generic wording, which is what the ternary exists to avoid.
     expect(mounted.container.textContent).not.toContain("Workspace admin required");
   });

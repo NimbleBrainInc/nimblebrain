@@ -5,14 +5,13 @@
  * `loadConnectorSkills` must not skip the entered SOURCE on the premise that its
  * guidance is recovered via `<app-guide>` — `<app-guide>` carries only the
  * primary skill (the first `resources/list` entry). With six skills, skipping
- * would be a five-sixths loss, silently, on every turn sent from the app panel. Dedup is per-SKILL (`excludeSkill`), keyed
- * by publisher AND path, so only the body actually composed elsewhere is
- * withheld — and only on the server that published it.
+ * would be a five-sixths loss, silently, on every turn sent from the app panel. An
+ * `always` skill stays in the system prompt, and the app's section points to it
+ * rather than carrying it twice.
  *
- * The paired signature is asserted too: entering an app promotes that server's
- * tools to direct (`surfaceTools`'s `focusedServerName`). That is intended, and
- * it is what made the skill loss look like a tool-promotion bug in production —
- * both symptoms ride one request flag.
+ * The paired signature is asserted too: entering an app names that server's
+ * tools for the message (`suggestedTools`' `focusedServerName`), and both ride
+ * one request flag.
  *
  * Both chats are otherwise identical: same workspace, same message, same
  * server. `appContext` is the only variable.
@@ -28,6 +27,7 @@ import { NoopEventSink } from "../../src/adapters/noop-events.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { type RemoteMcpFixture, startRemoteMcpServer } from "../helpers/remote-mcp-fixture.ts";
@@ -46,7 +46,7 @@ const SKILLS = [
   { slug: "research-discipline", phrase: "RESEARCH-MARKER-FOXTROT" },
 ];
 
-/** Tool count mirrors a real fleet connector, so the promotion delta is visible. */
+/** Tool count mirrors a real fleet connector, so the named tools are visible. */
 const TOOL_NAMES = ["draft_email", "reject_draft", "create_campaign", "list_campaigns"];
 
 function skillBody(slug: string, phrase: string): string {
@@ -147,7 +147,6 @@ ${NEIGHBOUR_PHRASE} — this rule must be in context on every turn.`;
 let multiServer: RemoteMcpFixture;
 let neighbourServer: RemoteMcpFixture;
 let lastPrompt: LanguageModelV4CallOptions["prompt"] | undefined;
-let lastToolCount = 0;
 
 function createCapturingModel(): LanguageModelV4 {
   const echo = createEchoModel();
@@ -158,10 +157,7 @@ function createCapturingModel(): LanguageModelV4 {
       const isTitle = options.prompt.some(
         (m) => typeof m.content === "string" && m.content.includes("Generate a 3-6 word title"),
       );
-      if (!isTitle) {
-        lastPrompt = options.prompt;
-        lastToolCount = options.tools?.length ?? 0;
-      }
+      if (!isTitle) lastPrompt = options.prompt;
       return echo.doStream(options);
     },
   };
@@ -187,7 +183,7 @@ beforeAll(async () => {
   mkdirSync(testDir, { recursive: true });
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createCapturingModel(),
+    ...onScriptedAgent(createCapturingModel()),
     logging: { disabled: true },
     workDir: testDir,
     telemetry: { enabled: false },
@@ -253,7 +249,7 @@ describe("multi-skill server + appContext", () => {
     }
   });
 
-  it("carries the primary exactly once — <app-guide>, not also the context channel", async () => {
+  it("carries the primary exactly once — in the system prompt, which the app's section points to", async () => {
     await runtime.chat({
       identity: DEV_IDENTITY,
       workspaceId: TEST_WORKSPACE_ID,
@@ -263,16 +259,20 @@ describe("multi-skill server + appContext", () => {
     const prompt = lastPromptText();
     const primary = SKILLS[0]?.phrase ?? "";
     expect(prompt.split(primary).length - 1).toBe(1);
-    expect(prompt).toContain("<app-guide>");
+    expect(prompt).toContain("This app's guide is in the instructions above.");
   });
 
-  it("promotes the entered server's tools to direct in the same turn", async () => {
+  it("names the entered server's tools for the message in the same turn", async () => {
+    const named = (prompt: string) => {
+      const section = prompt.split("## Tools For This Message")[1] ?? "";
+      return TOOL_NAMES.filter((n) => section.includes(`${SERVER_NAME}__${n}`));
+    };
     await runtime.chat({
       identity: DEV_IDENTITY,
       workspaceId: TEST_WORKSPACE_ID,
       message: "Draft an email to a prospect.",
     });
-    const withoutApp = lastToolCount;
+    const withoutApp = named(lastPromptText());
 
     await runtime.chat({
       identity: DEV_IDENTITY,
@@ -280,9 +280,10 @@ describe("multi-skill server + appContext", () => {
       message: "Draft an email to a prospect.",
       appContext: { appName: "Multi Skill", serverName: SERVER_NAME },
     });
-    const withApp = lastToolCount;
+    const withApp = named(lastPromptText());
 
-    expect(withApp - withoutApp).toBe(TOOL_NAMES.length);
+    expect(withoutApp).toEqual([]);
+    expect(withApp).toEqual(TOOL_NAMES);
   });
 });
 

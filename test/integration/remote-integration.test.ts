@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { Server, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
 import { getConnectorRefValidator } from "../../src/config/index.ts";
+import { NO_CATALOG } from "../../src/connectors/catalog/binding.ts";
 import { defaultWorkDir } from "../../src/connectors/runtime/paths.ts";
 import { startConnectorSource } from "../../src/connectors/runtime/startup.ts";
 import type { ConnectorRef } from "../../src/connectors/runtime/types.ts";
@@ -12,12 +13,12 @@ import { Runtime } from "../../src/runtime/runtime.ts";
 import type { McpSource } from "../../src/tools/mcp-source.ts";
 import { ToolRegistry } from "../../src/tools/registry.ts";
 import { WorkspaceContext } from "../../src/workspace/context.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import {
   installTestCredentialStore,
   resetTestCredentialStore,
 } from "../helpers/credential-store.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
 // ---------------------------------------------------------------------------
@@ -134,6 +135,7 @@ describe("Remote integration: config → validate → load → tools", () => {
     const registry = new ToolRegistry();
     const ref: ConnectorRef = entry as ConnectorRef;
     const meta = await startConnectorSource(ref, registry, new NoopEventSink(), {
+      readCatalog: NO_CATALOG,
       allowInsecureRemotes: true,
       workspaceContext: new WorkspaceContext({
         wsId: "ws_0076759dbbe19fcc",
@@ -173,6 +175,7 @@ describe("Remote integration: config → validate → load → tools", () => {
     const registry = new ToolRegistry();
     const ref: ConnectorRef = entry as ConnectorRef;
     const meta = await startConnectorSource(ref, registry, new NoopEventSink(), {
+      readCatalog: NO_CATALOG,
       allowInsecureRemotes: true,
       workspaceContext: new WorkspaceContext({
         wsId: "ws_0076759dbbe19fcc",
@@ -186,7 +189,9 @@ describe("Remote integration: config → validate → load → tools", () => {
     await registry.removeSource("authed-remote");
   }, 15_000);
 
-  it("config with url entry that fails connection does not leave orphan in registry", async () => {
+  it("a personal connector whose start fails leaves nothing registered", async () => {
+    // Its retry is the lazy start on the next dispatch, which runs only while the
+    // user registry has no source under the name; a kept source would wedge it.
     const entry = {
       url: "http://127.0.0.1:1/mcp",
       serverName: "dead-remote",
@@ -200,34 +205,32 @@ describe("Remote integration: config → validate → load → tools", () => {
 
     const results = await Promise.allSettled([
       startConnectorSource(ref, registry, new NoopEventSink(), {
+        readCatalog: NO_CATALOG,
         allowInsecureRemotes: true,
-        workspaceContext: new WorkspaceContext({
-          wsId: "ws_0076759dbbe19fcc",
-          workDir: defaultWorkDir(),
-        }),
+        identityOwner: { userId: "usr_test", workDir: defaultWorkDir() },
       }),
     ]);
     expect(results[0]!.status).toBe("rejected");
     expect(registry.hasSource("dead-remote")).toBe(false);
   }, 20_000);
 
-  it("keepRegisteredOnStartFailure leaves an unreachable url connector registered and retryable", async () => {
-    // The boot-loop contract. An installed connector whose endpoint is unreachable
-    // during startup must stay in the registry: an absent source is invisible to
-    // the agent's tool list, `nb__status`, HealthMonitor, and the unhealthy
-    // gauge — and the only path that revives it needs a tool call the model
-    // cannot make against a tool it was never shown.
+  it("a workspace connector whose start fails stays registered and retryable", async () => {
+    // Every workspace start: boot, install, recovery. An installed connector
+    // whose endpoint is unreachable right now must stay in the registry: an
+    // absent source is invisible to the agent's tool list, `nb__status`,
+    // HealthMonitor, and the unhealthy gauge, and the only path that revives it
+    // needs a tool call the model cannot make against a tool it was never shown.
     const registry = new ToolRegistry();
     const ref: ConnectorRef = { url: "http://127.0.0.1:1/mcp", serverName: "boot-down-remote" };
 
     const results = await Promise.allSettled([
       startConnectorSource(ref, registry, new NoopEventSink(), {
+        readCatalog: NO_CATALOG,
         allowInsecureRemotes: true,
         workspaceContext: new WorkspaceContext({
           wsId: "ws_0076759dbbe19fcc",
           workDir: defaultWorkDir(),
         }),
-        keepRegisteredOnStartFailure: true,
       }),
     ]);
 
@@ -268,7 +271,7 @@ describe("Remote integration: registering remote connectors in workspace registr
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: testDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       allowInsecureRemotes: true,
     });
@@ -278,6 +281,7 @@ describe("Remote integration: registering remote connectors in workspace registr
     const registry = runtime.getRegistryForWorkspace(TEST_WORKSPACE_ID);
     const ref: ConnectorRef = { url: mockServer.url, serverName: "runtime-remote" };
     await startConnectorSource(ref, registry, new NoopEventSink(), {
+      readCatalog: NO_CATALOG,
       allowInsecureRemotes: true,
       workspaceContext: new WorkspaceContext({
         wsId: "ws_0076759dbbe19fcc",
@@ -300,7 +304,7 @@ describe("Remote integration: registering remote connectors in workspace registr
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: testDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       allowInsecureRemotes: true,
     });
@@ -312,6 +316,7 @@ describe("Remote integration: registering remote connectors in workspace registr
     const badRef: ConnectorRef = { url: "http://127.0.0.1:1/mcp", serverName: "bad-remote" };
     const badResult = await Promise.allSettled([
       startConnectorSource(badRef, registry, new NoopEventSink(), {
+        readCatalog: NO_CATALOG,
         allowInsecureRemotes: true,
         workspaceContext: new WorkspaceContext({
           wsId: "ws_0076759dbbe19fcc",
@@ -320,11 +325,14 @@ describe("Remote integration: registering remote connectors in workspace registr
       }),
     ]);
     expect(badResult[0]!.status).toBe("rejected");
-    expect(registry.hasSource("bad-remote")).toBe(false);
+    // Kept, down, for HealthMonitor to reconnect.
+    expect(registry.hasSource("bad-remote")).toBe(true);
+    expect((registry.getSource("bad-remote") as McpSource).isAlive()).toBe(false);
 
     // Register a good remote (should succeed)
     const goodRef: ConnectorRef = { url: mockServer.url, serverName: "good-remote" };
     await startConnectorSource(goodRef, registry, new NoopEventSink(), {
+      readCatalog: NO_CATALOG,
       allowInsecureRemotes: true,
       workspaceContext: new WorkspaceContext({
         wsId: "ws_0076759dbbe19fcc",
@@ -334,6 +342,7 @@ describe("Remote integration: registering remote connectors in workspace registr
     expect(registry.hasSource("good-remote")).toBe(true);
 
     await registry.removeSource("good-remote");
+    await registry.removeSource("bad-remote");
     await runtime.shutdown();
   }, 25_000);
 });

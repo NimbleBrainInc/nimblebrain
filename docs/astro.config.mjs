@@ -3,11 +3,23 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import starlightSidebarTopics from 'starlight-sidebar-topics';
 import starlightLinksValidator from 'starlight-links-validator';
+import { fileURLToPath } from 'node:url';
 import { starlightThemeCss } from './src/theme/starlight.ts';
 
 // https://astro.build/config
 export default defineConfig({
   site: 'https://docs.nimblebrain.ai',
+  vite: {
+    resolve: {
+      alias: {
+        // The Server SDK pages show the package's tested examples by importing the files
+        // themselves (`?raw`), so a page cannot show code the SDK's suite did not run.
+        '@sdk-examples': fileURLToPath(
+          new URL('../packages/server-sdk-py/examples', import.meta.url),
+        ),
+      },
+    },
+  },
   // Redirects for pages removed/merged in the architecture realignment, so
   // bookmarked and indexed URLs land on their replacements instead of 404ing.
   redirects: {
@@ -41,11 +53,33 @@ export default defineConfig({
     // Extension pages moved into their own section.
     '/apps/facets': '/extensions/facets/',
     '/apps/lifecycle': '/extensions/lifecycle/',
-    '/apps/notifications': '/extensions/notifications/',
-    '/apps/placements': '/extensions/placements/',
-    '/apps/custom-instructions': '/extensions/custom-instructions/',
+    '/apps/notifications': '/host/notifications/',
+    '/apps/placements': '/host/placements/',
+    '/apps/custom-instructions': '/using/skills/#guidance-for-one-connector',
     '/mcp/host-resources': '/extensions/host-resources/',
     '/mcp/reserved-keys': '/extensions/reserved-keys/',
+    // Host-integration pages split from the protocol extensions.
+    '/extensions/placements': '/host/placements/',
+    '/extensions/settings-sections': '/host/settings-sections/',
+    '/extensions/admin-tools': '/host/admin-tools/',
+    '/extensions/webhooks': '/host/webhooks/',
+    '/extensions/notifications': '/host/notifications/',
+    '/extensions/custom-instructions': '/using/skills/#guidance-for-one-connector',
+    '/apps/manifest': '/host/manifest/',
+    // A section root with no page of its own sends readers to the section's first page in
+    // the sidebar, so a trimmed URL or a link to a section lands somewhere instead of 404ing.
+    '/guide': '/guide/welcome/',
+    '/using': '/using/chat/',
+    '/mcp': '/mcp/overview/',
+    '/connect': '/connect/external-clients/',
+    '/extensions': '/extensions/overview/',
+    '/host': '/host/overview/',
+    '/apps': '/apps/overview/',
+    '/cli': '/cli/overview/',
+    '/config': '/config/nimblebrain-json/',
+    '/gateways': '/gateways/composio/',
+    '/deploy': '/deploy/docker/',
+    '/api': '/connect/mcp-endpoint/',
   },
   integrations: [
     starlight({
@@ -86,6 +120,7 @@ export default defineConfig({
               { label: 'Quickstart', slug: 'quickstart' },
               { label: 'Installation', slug: 'installation' },
               { label: 'Core Concepts', slug: 'concepts' },
+              { label: 'Architecture', slug: 'concepts/architecture' },
               { label: 'MCP Apps', slug: 'concepts/mcp-apps' },
             ],
           },
@@ -111,8 +146,9 @@ export default defineConfig({
                   { label: 'Workspaces', slug: 'using/workspaces' },
                   { label: 'Files', slug: 'using/files' },
                   { label: 'File Context', slug: 'using/file-context' },
+                  { label: 'Spreadsheets and CSV files', slug: 'using/spreadsheets' },
                   { label: 'Skills', slug: 'using/skills' },
-                  { label: 'Tasks', slug: 'using/tasks' },
+                  { label: 'Scheduled tasks', slug: 'using/tasks' },
                   {
                     label: 'Notifications',
                     items: [
@@ -150,53 +186,92 @@ export default defineConfig({
             items: [
               { label: 'NimbleBrain and MCP', slug: 'mcp/overview' },
               { label: 'Protocol Support', slug: 'mcp/protocol-support' },
+              {
+                label: 'Connecting clients',
+                items: [
+                  { label: 'Connecting External Clients', slug: 'connect/external-clients' },
+                  { label: 'MCP Endpoint Reference', slug: 'connect/mcp-endpoint' },
+                ],
+              },
+              {
+                label: 'Extensions',
+                items: [
+                  { label: 'Overview', slug: 'extensions/overview' },
+                  { label: 'Lifecycle', slug: 'extensions/lifecycle' },
+                  { label: 'Facets', slug: 'extensions/facets' },
+                  { label: 'Host Resources', slug: 'extensions/host-resources' },
+                  { label: 'Resource Arguments', slug: 'extensions/resource-arguments' },
+                  { label: 'Reserved Keys', slug: 'extensions/reserved-keys' },
+                ],
+              },
             ],
           },
           {
-            label: 'Connect via MCP',
-            link: '/connect/external-clients',
-            icon: 'external',
-            items: [
-              { label: 'Connecting External Clients', slug: 'connect/external-clients' },
-              { label: 'MCP Endpoint Reference', slug: 'connect/mcp-endpoint' },
-            ],
-          },
-          {
-            label: 'Building Apps',
-            link: '/apps/overview',
+            label: 'Building for NimbleBrain',
+            link: '/build/',
             icon: 'puzzle',
             items: [
-              { label: 'App Overview', slug: 'apps/overview' },
-              { label: 'Manifest Reference', slug: 'apps/manifest' },
-              { label: 'Synapse SDK', slug: 'apps/synapse' },
-              { label: 'Tool Results & Content Routing', slug: 'apps/tool-results' },
-              { label: 'MCP App Bridge', slug: 'apps/bridge' },
-              { label: 'UI Resources', slug: 'apps/ui-resources' },
-              { label: 'Theming', slug: 'apps/theming' },
-              { label: 'Local Development', slug: 'apps/local-dev' },
-              { label: 'Example: Hello World App', slug: 'apps/hello-world' },
-            ],
-          },
-          {
-            label: 'Extensions',
-            link: '/extensions/overview',
-            icon: 'server',
-            items: [
-              { label: 'Overview', slug: 'extensions/overview' },
-              { label: 'Lifecycle', slug: 'extensions/lifecycle' },
-              { label: 'Facets', slug: 'extensions/facets' },
-              { label: 'Notifications', slug: 'extensions/notifications' },
-              { label: 'Inbound Webhooks', slug: 'extensions/webhooks' },
-              { label: 'Settings Sections', slug: 'extensions/settings-sections' },
-              { label: 'Admin-only Tools', slug: 'extensions/admin-tools' },
-              { label: 'Placements & Navigation', slug: 'extensions/placements' },
-              { label: 'Host Resources', slug: 'extensions/host-resources' },
-              { label: 'Custom Instructions', slug: 'extensions/custom-instructions' },
+              { label: 'Build for NimbleBrain', slug: 'build' },
+              { label: 'Which package do I need?', slug: 'build/packages' },
               {
-                label: 'App Bridge Extensions',
-                link: '/apps/bridge/#nimblebrain-extensions-ainimblebrain',
+                label: 'Server SDK (Python)',
+                items: [
+                  { label: 'Overview', slug: 'server-sdk' },
+                  { label: 'Quickstart', slug: 'server-sdk/quickstart' },
+                  {
+                    label: 'Guides',
+                    items: [
+                      { label: 'Tools and annotations', slug: 'server-sdk/tools' },
+                      { label: 'Host context', slug: 'server-sdk/host-context' },
+                      { label: 'Reporting usage', slug: 'server-sdk/usage' },
+                      { label: 'Announcing changes', slug: 'server-sdk/announcing-changes' },
+                      { label: 'Skills', slug: 'server-sdk/skills' },
+                      { label: 'Facets', slug: 'server-sdk/facets' },
+                      { label: 'Lifecycle', slug: 'server-sdk/lifecycle' },
+                      { label: 'Host resources', slug: 'server-sdk/host-resources' },
+                      { label: 'Server Card', slug: 'server-sdk/server-card' },
+                      { label: 'Notifications', slug: 'server-sdk/notifications' },
+                      { label: 'Data', slug: 'server-sdk/data' },
+                    ],
+                  },
+                  { label: 'Observability', slug: 'server-sdk/observability' },
+                  { label: 'Errors', slug: 'server-sdk/errors' },
+                  { label: 'Testing', slug: 'server-sdk/testing' },
+                  { label: 'Compatibility and stability', slug: 'server-sdk/compatibility' },
+                  {
+                    label: 'API reference',
+                    // Written from the package's docstrings by `bun run reference`.
+                    items: [{ autogenerate: { directory: 'server-sdk/reference' } }],
+                  },
+                ],
               },
-              { label: 'Reserved Keys', slug: 'extensions/reserved-keys' },
+              {
+                label: 'Host Integration',
+                items: [
+                  { label: 'Overview', slug: 'host/overview' },
+                  { label: 'Manifest Reference', slug: 'host/manifest' },
+                  { label: 'Placements & Navigation', slug: 'host/placements' },
+                  { label: 'Settings Sections', slug: 'host/settings-sections' },
+                  { label: 'Admin-only Tools', slug: 'host/admin-tools' },
+                  { label: 'Inbound Webhooks', slug: 'host/webhooks' },
+                  { label: 'Notifications', slug: 'host/notifications' },
+                  { label: 'Deliveries', slug: 'host/deliveries' },
+                ],
+              },
+              {
+                label: 'App Views',
+                items: [
+                  { label: 'App Overview', slug: 'apps/overview' },
+                  { label: 'Synapse SDK', slug: 'apps/synapse' },
+                  { label: 'Tool Results & Content Routing', slug: 'apps/tool-results' },
+                  { label: 'MCP App Bridge', slug: 'apps/bridge' },
+                  { label: 'UI Resources', slug: 'apps/ui-resources' },
+                  { label: 'Layout Views', slug: 'apps/layout-views' },
+                  { label: 'Theming', slug: 'apps/theming' },
+                  { label: 'Local Development', slug: 'apps/local-dev' },
+                  { label: 'Example: Hello World App', slug: 'apps/hello-world' },
+                ],
+              },
             ],
           },
           {
@@ -205,6 +280,7 @@ export default defineConfig({
             icon: 'seti:shell',
             items: [
               { label: 'Overview', slug: 'cli/overview' },
+              { label: 'npx nimblebrain', slug: 'cli/nimblebrain' },
               { label: 'Running the server', slug: 'cli/serve' },
               { label: 'Managing secrets', slug: 'cli/secrets' },
               { label: 'Dev mode', slug: 'cli/dev' },
@@ -216,6 +292,8 @@ export default defineConfig({
             icon: 'setting',
             items: [
               { label: 'nimblebrain.json', slug: 'config/nimblebrain-json' },
+              { label: 'Local Models', slug: 'config/local-models' },
+              { label: 'Run on Your Subscription', slug: 'config/subscriptions' },
               { label: 'instance.json', slug: 'config/instance-json' },
               { label: 'workspace.json', slug: 'config/workspace-json' },
               { label: 'Connector Configuration', slug: 'config/connectors' },
@@ -237,6 +315,7 @@ export default defineConfig({
               { label: 'Composio', slug: 'gateways/composio' },
               { label: 'Smithery', slug: 'gateways/smithery' },
               { label: 'MCP360', slug: 'gateways/mcp360' },
+              { label: 'Obot', slug: 'gateways/obot' },
             ],
           },
           {

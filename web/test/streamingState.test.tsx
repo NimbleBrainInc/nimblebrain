@@ -1,10 +1,10 @@
-import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, mock } from "bun:test";
-import { realClient } from "./setup";
+import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { ChatProvider, useChatContext } from "../src/context/ChatContext.tsx";
 import type { StreamingState } from "../src/hooks/chat-store.ts";
+import { realClient } from "./setup";
 
 // ---------------------------------------------------------------------------
 // Drive the streaming state machine through the server-authoritative path:
@@ -33,6 +33,9 @@ mock.module("../src/api/client", () => ({
   startChatTurnMultipart: () => Promise.resolve({ conversationId: "c1" }),
   cancelChatTurn: () => Promise.resolve(),
 }));
+
+// The panel starts conversations in the active workspace.
+realClient.setActiveWorkspaceId("ws_00079598e311c160");
 
 function wrapper({ children }: { children: ReactNode }) {
   return (

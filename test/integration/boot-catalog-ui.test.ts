@@ -12,13 +12,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CATALOG_DIR_ENV } from "../../src/connectors/catalog/catalog.ts";
 import { slugifyServerName } from "../../src/connectors/runtime/paths.ts";
 import type { ConnectorRef } from "../../src/connectors/runtime/types.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
+import { connectorListCatalogs } from "../helpers/connector-list-catalog.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 
 const ID = "ai.example.outbound/mcp";
 // Closed port: the start fails fast and the connector is still seeded.
@@ -36,7 +36,7 @@ const CATALOG = `servers:
       ai.nimblebrain/connector:
         auth: dcr
       ai.nimblebrain/host:
-        host_version: "1.4"
+        hostVersion: "1.4"
         name: Outbound
         icon: crosshair
         placements:
@@ -48,7 +48,6 @@ const CATALOG = `servers:
 `;
 
 let workDir: string;
-let priorCatalogDir: string | undefined;
 
 beforeEach(() => {
   workDir = join(
@@ -58,39 +57,34 @@ beforeEach(() => {
   const catalogDir = join(workDir, "catalog");
   mkdirSync(catalogDir, { recursive: true });
   writeFileSync(join(catalogDir, "platform.yaml"), CATALOG);
-  priorCatalogDir = process.env[CATALOG_DIR_ENV];
-  process.env[CATALOG_DIR_ENV] = catalogDir;
 });
 
 afterEach(() => {
-  if (priorCatalogDir === undefined) delete process.env[CATALOG_DIR_ENV];
-  else process.env[CATALOG_DIR_ENV] = priorCatalogDir;
   rmSync(workDir, { recursive: true, force: true });
 });
 
 describe("boot takes an installed connector's host UI from the catalog", () => {
   test("registers a settings placement the catalog gained after install", async () => {
     // The record as the install left it: the sidebar placement only.
-    const installed = {
+    const installed: ConnectorRef = {
       url: UNREACHABLE,
       serverName: slugifyServerName(ID),
       transport: { type: "streamable-http", auth: { type: "bearer", token: "test-token" } },
       oauthScope: "workspace",
       ui: {
-        name: "Outbound",
-        icon: "crosshair",
         placements: [
           { slot: "sidebar.apps", resourceUri: "ui://outbound/main", route: "outbound" },
         ],
       },
-    } as unknown as ConnectorRef;
+    };
     const store = new WorkspaceStore(workDir);
     const ws = await store.create("Fleet");
     await store.update(ws.id, { connectors: [installed] });
 
     const runtime = await Runtime.start({
+      catalogs: connectorListCatalogs(join(workDir, "catalog")),
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       allowInsecureRemotes: true,
       workDir,

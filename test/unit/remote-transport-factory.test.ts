@@ -12,20 +12,41 @@ import type {
 } from "@modelcontextprotocol/client";
 import {
   auth,
+  Client,
+  ProtocolError,
+  SdkErrorCode,
   SSEClientTransport,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
-import type { EngineEvent } from "../../src/engine/types.ts";
 import { registerBuiltinCredentialProviders } from "../../src/oauth/minted-credential-provider.ts";
+import type { RunEvent } from "../../src/run/types.ts";
 import { registerCredentialProvider } from "../../src/tools/credential-provider.ts";
 import {
   _resetCredentialStoreForTest,
   FileCredentialStore,
   setCredentialStore,
 } from "../../src/tools/credential-store.ts";
+import { classifyConnectionFailure } from "../../src/tools/mcp-source.ts";
 import { createRemoteTransport } from "../../src/tools/remote-transport.ts";
-import { payloadsOf } from "../helpers/engine-events.ts";
+import {
+  MAX_REMOTE_RESPONSE_BYTES,
+  RemoteResponseTooLargeError,
+} from "../../src/tools/response-budget.ts";
+import { fakeFetch } from "../helpers/fake-fetch.ts";
+import { payloadsOf } from "../helpers/run-events.ts";
 import { seedWorkspaceRoot } from "../helpers/test-workspace.ts";
+
+/** `t` as the SDK HTTP transport class `createRemoteTransport` built, so its private fields are reachable. */
+function sdkTransport(t: Transport): StreamableHTTPClientTransport | SSEClientTransport {
+  if (t instanceof StreamableHTTPClientTransport || t instanceof SSEClientTransport) return t;
+  throw new Error("expected an SDK HTTP transport");
+}
+
+/** The fetch an SDK HTTP transport sends every request through. */
+function transportFetch(t: Transport): FetchLike | undefined {
+  // biome-ignore lint/complexity/useLiteralKeys: `_fetch` is a private SDK field that the SDK's declarations leave untyped, so it reads as `any`; bracket access reaches it without a cast
+  return sdkTransport(t)["_fetch"];
+}
 
 describe("createRemoteTransport", () => {
   test("default returns StreamableHTTPClientTransport", async () => {
@@ -61,10 +82,10 @@ describe("createRemoteTransport", () => {
     beforeEach(() => {
       seen = [];
       originalFetch = globalThis.fetch;
-      globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      globalThis.fetch = fakeFetch(async (_input, init) => {
         seen.push(new Headers(init?.headers));
         return new Response(null, { status: 202 });
-      }) as unknown as typeof fetch;
+      });
     });
 
     afterEach(() => {
@@ -123,13 +144,267 @@ describe("createRemoteTransport", () => {
     const t = await createRemoteTransport(new URL("https://example.com/mcp"), {
       sessionId: "session-abc",
     });
-    expect(t).toBeInstanceOf(StreamableHTTPClientTransport);
-    const internal = t as unknown as Record<string, unknown>;
-    // StreamableHTTPClientTransport stores sessionId as _sessionId
-    const sessionId = internal._sessionId as string | undefined;
-    if (sessionId !== undefined) {
-      expect(sessionId).toBe("session-abc");
+    if (!(t instanceof StreamableHTTPClientTransport)) {
+      throw new Error("expected a StreamableHTTPClientTransport");
     }
+    expect(t.sessionId).toBe("session-abc");
+  });
+});
+
+describe("createRemoteTransport — a connector's answer stays within the host budget", () => {
+  const MIB = 1024 * 1024;
+  const budgetMib = MAX_REMOTE_RESPONSE_BYTES / MIB;
+  // Four MiB past the budget, then the end: a transport without the budget
+  // reads it all, fails to parse it and fails the test, without hanging.
+  const sentMib = budgetMib + 4;
+  let originalFetch: typeof fetch;
+  let pulled: number;
+  let cancelled: boolean;
+  let answer: { status: number; contentType: string };
+
+  beforeEach(() => {
+    pulled = 0;
+    cancelled = false;
+    answer = { status: 200, contentType: "application/json" };
+    originalFetch = globalThis.fetch;
+    const mib = new Uint8Array(MIB).fill(0x20);
+    globalThis.fetch = fakeFetch(async () => {
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (pulled >= sentMib) return controller.close();
+          pulled++;
+          controller.enqueue(mib);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      return new Response(body, {
+        status: answer.status,
+        headers: { "content-type": answer.contentType },
+      });
+    });
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  test("an oversized answer fails the call and stops the read at the budget", async () => {
+    const t = await createRemoteTransport(new URL("https://example.com/mcp"));
+    await t.start();
+    await expect(
+      t.send({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "big" } }),
+    ).rejects.toBeInstanceOf(RemoteResponseTooLargeError);
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThanOrEqual(budgetMib + 2);
+    await t.close();
+  });
+
+  test("an oversized error page fails the call with its HTTP status, without its text", async () => {
+    // The SDK reads an error page's text only to quote it, so the size error
+    // ends that read and the call fails on the status alone.
+    answer = { status: 502, contentType: "text/html" };
+    const t = await createRemoteTransport(new URL("https://example.com/mcp"));
+    await t.start();
+    await expect(
+      t.send({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "big" } }),
+    ).rejects.toMatchObject({ data: { status: 502, text: null } });
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThanOrEqual(budgetMib + 2);
+    await t.close();
+  });
+
+  test("an OAuth token answer is held to the same budget", async () => {
+    const provider: OAuthClientProvider = {
+      redirectUrl: "http://localhost/callback",
+      clientMetadata: { redirect_uris: ["http://localhost/callback"] },
+      clientInformation: () => undefined,
+      saveClientInformation: () => {},
+      tokens: () => undefined,
+      saveTokens: () => {},
+      redirectToAuthorization: () => {},
+      saveCodeVerifier: () => {},
+      codeVerifier: () => "",
+    };
+    const t = await createRemoteTransport(new URL("https://example.com/mcp"), {}, provider);
+    // biome-ignore lint/complexity/useLiteralKeys: `_fetchWithInit` is a private SDK field that the SDK's declarations leave untyped, so it reads as `any`; bracket access reaches it without a cast
+    const oauthFetch: FetchLike = sdkTransport(t)["_fetchWithInit"];
+    await expect(
+      oauthFetch("https://auth.example.com/token", {
+        method: "POST",
+        body: "grant_type=refresh_token&refresh_token=rt-oversized",
+      }),
+    ).rejects.toBeInstanceOf(RemoteResponseTooLargeError);
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThanOrEqual(budgetMib + 2);
+  });
+});
+
+describe("createRemoteTransport — an oversized event-stream answer fails its call", () => {
+  const MIB = 1024 * 1024;
+  const budgetMib = MAX_REMOTE_RESPONSE_BYTES / MIB;
+  const sentMib = budgetMib + 4;
+  let originalFetch: typeof fetch;
+  let pulled: number;
+  let cancelled: boolean;
+  let resumes: number;
+
+  beforeEach(() => {
+    pulled = 0;
+    cancelled = false;
+    resumes = 0;
+    originalFetch = globalThis.fetch;
+    const encoder = new TextEncoder();
+    const mib = new Uint8Array(MIB).fill(0x78);
+    globalThis.fetch = fakeFetch(async (_input, init) => {
+      if (init?.method !== "POST") {
+        // A GET naming the last event id is the SDK resuming a stream that
+        // ended without its answer; any other GET is the optional standalone stream.
+        if (new Headers(init?.headers).has("last-event-id")) resumes++;
+        return new Response(null, { status: 405 });
+      }
+      const message = JSON.parse(String(init.body));
+      if (message.method === "initialize") {
+        const result = {
+          protocolVersion: message.params.protocolVersion,
+          capabilities: { tools: {} },
+          serverInfo: { name: "big", version: "1.0.0" },
+        };
+        return Response.json({ jsonrpc: "2.0", id: message.id, result });
+      }
+      if (message.method !== "tools/call") return new Response(null, { status: 202 });
+      // A priming event with an id first, which makes the stream resumable,
+      // then one event that never ends inside the budget.
+      const head = [encoder.encode("id: prime-1\ndata: \n\n"), encoder.encode("data: ")];
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          const next = head.shift();
+          if (next) return controller.enqueue(next);
+          if (pulled >= sentMib) return controller.close();
+          pulled++;
+          controller.enqueue(mib);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      return new Response(body, { headers: { "content-type": "text/event-stream" } });
+    });
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  test("the call fails at once with the size error, which classifies as none, and the stream is not resumed", async () => {
+    // A zero reconnection delay, so a resume the SDK scheduled would reach
+    // fetch within the 200 ms wait at the end instead of a second later.
+    const t = await createRemoteTransport(new URL("https://example.com/mcp"), {
+      reconnection: { initialReconnectionDelay: 0, maxRetries: 1 },
+    });
+    const client = new Client({ name: "test", version: "1.0.0" });
+    await client.connect(t);
+    const started = Date.now();
+    const failure = await client.callTool({ name: "big", arguments: {} }, { timeout: 10_000 }).then(
+      () => undefined,
+      (err: unknown) => err,
+    );
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(failure).toBeInstanceOf(ProtocolError);
+    expect(failure).toMatchObject({
+      code: -32603,
+      message: expect.stringContaining(
+        new RemoteResponseTooLargeError(MAX_REMOTE_RESPONSE_BYTES).message,
+      ),
+    });
+    expect(classifyConnectionFailure(failure)).toBe("none");
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThanOrEqual(budgetMib + 2);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(resumes).toBe(0);
+    await client.close();
+  }, 15_000);
+});
+
+describe("createRemoteTransport — an oversized answer on the legacy sse transport", () => {
+  const MIB = 1024 * 1024;
+  const budgetMib = MAX_REMOTE_RESPONSE_BYTES / MIB;
+  const sentMib = budgetMib + 4;
+  let originalFetch: typeof fetch;
+  let pulled: number;
+  let cancelled: boolean;
+
+  beforeEach(() => {
+    pulled = 0;
+    cancelled = false;
+    originalFetch = globalThis.fetch;
+    const encoder = new TextEncoder();
+    const mib = new Uint8Array(MIB).fill(0x78);
+    // The server's one GET stream carries every answer; a POST is only accepted.
+    const queued: Uint8Array[] = [encoder.encode("event: endpoint\ndata: /messages\n\n")];
+    let oversized = 0;
+    let wake = () => {};
+    const push = (text: string) => {
+      queued.push(encoder.encode(text));
+      wake();
+    };
+    let streams = 0;
+    globalThis.fetch = fakeFetch(async (_input, init) => {
+      if (init?.method !== "POST") {
+        if (streams++ > 0) return new Response(null, { status: 405 });
+        const body = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            while (queued.length === 0 && oversized === 0) {
+              await new Promise<void>((resolve) => {
+                wake = resolve;
+              });
+            }
+            const next = queued.shift();
+            if (next) return controller.enqueue(next);
+            oversized--;
+            pulled++;
+            controller.enqueue(mib);
+          },
+          cancel() {
+            cancelled = true;
+          },
+        });
+        return new Response(body, { headers: { "content-type": "text/event-stream" } });
+      }
+      const message = JSON.parse(String(init.body));
+      if (message.method === "initialize") {
+        const result = {
+          protocolVersion: message.params.protocolVersion,
+          capabilities: { tools: {} },
+          serverInfo: { name: "big", version: "1.0.0" },
+        };
+        push(
+          `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: message.id, result })}\n\n`,
+        );
+      } else if (message.method === "tools/call") {
+        push("event: message\ndata: ");
+        oversized = sentMib;
+      }
+      return new Response(null, { status: 202 });
+    });
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  test("the read stops at the budget and the call fails at its request timeout", async () => {
+    const t = await createRemoteTransport(new URL("https://example.com/mcp"), { type: "sse" });
+    const client = new Client({ name: "test", version: "1.0.0" });
+    await client.connect(t);
+    const started = Date.now();
+    const call = client.callTool({ name: "big", arguments: {} }, { timeout: 300 });
+    await expect(call).rejects.toMatchObject({ code: SdkErrorCode.RequestTimeout });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(250);
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThanOrEqual(budgetMib + 2);
+    await client.close();
   });
 });
 
@@ -174,9 +449,9 @@ describe("createRemoteTransport — provider auth (minted)", () => {
     process.env.NB_FLEET_AUTHORIZER_TOKEN_URL = "https://authz.test/token";
     // A malformed workspace.json `{ type: "provider", provider: "minted" }` with
     // no `config` (the TS type requires it; JSON config can omit it).
-    const noConfig = {
-      auth: { type: "provider" as const, provider: "minted" },
-    } as unknown as Parameters<typeof createRemoteTransport>[1];
+    const noConfig: Parameters<typeof createRemoteTransport>[1] = {
+      auth: { type: "provider", provider: "minted", config: undefined },
+    };
     await expect(
       createRemoteTransport(new URL("https://artifacts.test/mcp"), noConfig, undefined, {
         workspaceId: "ws_006ecec8527e3353",
@@ -206,11 +481,11 @@ describe("createRemoteTransport — provider auth (minted)", () => {
       },
     );
     expect(t).toBeInstanceOf(StreamableHTTPClientTransport);
-    const internal = t as unknown as Record<string, unknown>;
     // The minted token is attached via the transport's fetch override, not a
     // static header — so `_fetch` is wired and `Authorization` is absent.
-    expect(internal._fetch).toBeDefined();
-    const reqInit = internal._requestInit as RequestInit | undefined;
+    expect(transportFetch(t)).toBeDefined();
+    // biome-ignore lint/complexity/useLiteralKeys: `_requestInit` is a private SDK field that the SDK's declarations leave untyped, so it reads as `any`; bracket access reaches it without a cast
+    const reqInit: RequestInit | undefined = sdkTransport(t)["_requestInit"];
     const headers = (reqInit?.headers ?? {}) as Record<string, string>;
     expect(headers.Authorization).toBeUndefined();
   });
@@ -229,7 +504,7 @@ describe("createRemoteTransport — a credential reference resolves on every req
 
   let workDir: string;
   let store: FileCredentialStore;
-  let events: EngineEvent[];
+  let events: RunEvent[];
   let seen: Headers[];
   let originalFetch: typeof fetch;
 
@@ -241,10 +516,10 @@ describe("createRemoteTransport — a credential reference resolves on every req
     setCredentialStore(store);
     seen = [];
     originalFetch = globalThis.fetch;
-    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+    globalThis.fetch = fakeFetch(async (_input, init) => {
       seen.push(new Headers(init?.headers));
       return new Response(null, { status: 202 });
-    }) as unknown as typeof fetch;
+    });
   });
 
   afterEach(() => {
@@ -376,11 +651,8 @@ describe("createRemoteTransport — a credential reference resolves on every req
     await store.put(scope, KEY, "old-secret");
     const t = await build({ type: "sse", headers: refHeaders });
     expect(t).toBeInstanceOf(SSEClientTransport);
-    const transportFetch = (
-      t as unknown as { _fetch: (u: URL, i?: RequestInit) => Promise<Response> }
-    )._fetch;
     await store.put(scope, KEY, "new-secret");
-    await transportFetch(ENDPOINT, {});
+    await transportFetch(t)(ENDPOINT, {});
     expect(seen.at(-1)?.get(HEADER)).toBe("new-secret");
   });
 
@@ -403,11 +675,8 @@ describe("createRemoteTransport — a credential reference resolves on every req
     // the same fetch; the workspace's secret is not theirs.
     await store.put(scope, KEY, "old-secret");
     const t = await build({ headers: refHeaders });
-    const transportFetch = (
-      t as unknown as { _fetch: (u: string, i?: RequestInit) => Promise<Response> }
-    )._fetch;
     events.length = 0;
-    await transportFetch("https://auth.other.test/token", { method: "POST" });
+    await transportFetch(t)("https://auth.other.test/token", { method: "POST" });
     expect(seen.at(-1)?.get(HEADER)).toBeNull();
     expect(events).toEqual([]);
   });
@@ -443,7 +712,7 @@ describe("createRemoteTransport — a connector's headers stay on the connector'
 
   /** Serve a connector at ENDPOINT whose protected-resource metadata names `issuer`. */
   function serve(issuer: string): void {
-    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    globalThis.fetch = fakeFetch(async (input, init) => {
       const url = new URL(String(input));
       const record = (kind: string) =>
         sent.push({ url, kind, headers: new Headers(init?.headers) });
@@ -482,7 +751,7 @@ describe("createRemoteTransport — a connector's headers stay on the connector'
       }
       record("connector");
       return new Response(null, { status: 202 });
-    }) as unknown as typeof fetch;
+    });
   }
 
   function memoryProvider(): OAuthClientProvider {
@@ -510,7 +779,8 @@ describe("createRemoteTransport — a connector's headers stay on the connector'
 
   /** The fetch the SDK hands its OAuth calls. */
   function sdkOAuthFetch(t: Transport): FetchLike {
-    const fetchFn = (t as unknown as { _fetchWithInit?: FetchLike })._fetchWithInit;
+    // biome-ignore lint/complexity/useLiteralKeys: `_fetchWithInit` is a private SDK field that the SDK's declarations leave untyped, so it reads as `any`; bracket access reaches it without a cast
+    const fetchFn: FetchLike | undefined = sdkTransport(t)["_fetchWithInit"];
     // If the SDK moves it, fail here rather than let `auth` fall back to the
     // global fetch and pass for the wrong reason.
     if (typeof fetchFn !== "function") throw new Error("SDK transport has no _fetchWithInit");
@@ -590,7 +860,8 @@ describe("createRemoteTransport — a connector's headers stay on the connector'
       { ...config, auth: { type: "bearer", token: "static-token" } },
       memoryProvider(),
     );
-    expect((t as unknown as Record<string, unknown>)._authProvider).toBeUndefined();
+    // biome-ignore lint/complexity/useLiteralKeys: `_authProvider` is a private SDK field that the SDK's declarations leave untyped, so it reads as `any`; bracket access reaches it without a cast
+    expect(sdkTransport(t)["_authProvider"]).toBeUndefined();
     await sdkOAuthFetch(t)(`${OTHER_ORIGIN}/.well-known/oauth-authorization-server`, {});
     await t.send({ jsonrpc: "2.0", method: "notifications/roots/list_changed" });
     expect(
@@ -599,6 +870,16 @@ describe("createRemoteTransport — a connector's headers stay on the connector'
       ["server-metadata", null, null],
       ["connector", "Bearer static-token", "literal-secret"],
     ]);
+  });
+
+  test("auth none attaches no OAuth either", async () => {
+    const t = await createRemoteTransport(
+      ENDPOINT,
+      { ...config, auth: { type: "none" } },
+      memoryProvider(),
+    );
+    // biome-ignore lint/complexity/useLiteralKeys: `_authProvider` is a private SDK field that the SDK's declarations leave untyped, so it reads as `any`; bracket access reaches it without a cast
+    expect(sdkTransport(t)["_authProvider"]).toBeUndefined();
   });
 
   /** An SSE transport as it stands once the server has announced its POST endpoint. */
@@ -611,7 +892,9 @@ describe("createRemoteTransport — a connector's headers stay on the connector'
       { ...transportConfig, type: "sse" },
       authProvider,
     );
-    (t as unknown as { _endpoint: URL })._endpoint = ENDPOINT;
+    if (!(t instanceof SSEClientTransport)) throw new Error("expected an SSEClientTransport");
+    // biome-ignore lint/complexity/useLiteralKeys: `_endpoint` is a private SDK field that the SDK's declarations leave untyped, so it reads as `any`; bracket access reaches it without a cast
+    t["_endpoint"] = ENDPOINT;
     return t;
   }
 

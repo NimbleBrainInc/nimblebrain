@@ -7,7 +7,7 @@
  *
  *   - The latest-run digest carries the per-source token breakdown
  *     (system_prompt / tool_descriptions / skills / history) and the
- *     layer-3 skills that loaded, with provenance.
+ *     skills that loaded, with provenance.
  *   - An explicit run_id selects that run.
  *   - A conversation the caller doesn't own (or that doesn't exist) errors
  *     rather than leaking events.
@@ -18,12 +18,12 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
-import { EventSourcedConversationStore } from "../../src/conversation/event-sourced-store.ts";
-import { extractText } from "../../src/engine/content-helpers.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import type { ComposeAssembledContextOutput } from "../../src/platform/schemas/compose.ts";
+import { extractText } from "../../src/run/content-helpers.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
@@ -49,8 +49,12 @@ async function getLatestRunId(runtime: Runtime, convId: string): Promise<string 
       workspaceId: TEST_WORKSPACE_ID,
     },
     async () => {
-      const store = await runtime.resolveConversationStore(convId);
-      if (!(store instanceof EventSourcedConversationStore)) return null;
+      const store = await runtime.resolveConversationStore(
+        TEST_WORKSPACE_ID,
+        convId,
+        DEV_IDENTITY.id,
+      );
+      if (!store) return null;
       const events = await store.readEvents(convId);
       for (let i = events.length - 1; i >= 0; i--) {
         const ev = events[i];
@@ -88,7 +92,7 @@ async function callAssembled(
   };
 }
 
-/** Start a runtime with one dynamic tool-affinity skill and run a chat that records telemetry. */
+/** Start a runtime with one always-on skill and run a chat that records telemetry. */
 async function runtimeWithRecordedRun(
   subdir: string,
   skillBody: string,
@@ -96,7 +100,7 @@ async function runtimeWithRecordedRun(
   const workDir = join(testDir, subdir);
   const runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: makeModel(),
+    ...onScriptedAgent(makeModel()),
     workDir,
     logging: { disabled: true },
     telemetry: { enabled: false },
@@ -105,11 +109,10 @@ async function runtimeWithRecordedRun(
 
   mkdirSync(join(workDir, "skills"), { recursive: true });
   const skillPath = join(workDir, "skills", "draft-rules.md");
-  // dynamic + tool-affinity on `nb__*` so it deterministically loads into
-  // Layer 3 (and thus into skills.loaded) on any turn.
+  // `always`, so every turn records it in skills.loaded.
   writeFileSync(
     skillPath,
-    `---\nname: draft-rules\ndescription: Drafting\nmetadata:\n  nimblebrain:\n    loading-strategy: dynamic\n    priority: 30\n    tool-affinity: ['nb__*']\n---\n\n${skillBody}\n`,
+    `---\nname: draft-rules\ndescription: Drafting\nmetadata:\n  nimblebrain:\n    loading-strategy: always\n    priority: 30\n---\n\n${skillBody}\n`,
   );
   await runtime.reloadSkills();
 
@@ -125,7 +128,7 @@ async function runtimeWithRecordedRun(
 }
 
 describe("compose__assembled_context — latest run", () => {
-  it("returns the per-source token breakdown and the loaded layer-3 skills", async () => {
+  it("returns the per-source token breakdown and the loaded skills", async () => {
     const skillBody = "Always answer in plain English.";
     const { runtime, convId, runId, skillPath } = await runtimeWithRecordedRun("latest", skillBody);
 
@@ -165,7 +168,7 @@ describe("compose__assembled_context — latest run", () => {
     expect(skill!.name).toBe("draft-rules");
     expect(skill!.connector).toBeUndefined();
     expect(skill!.scope).toBe("org");
-    expect(skill!.loadedBy).toBe("tool_affinity");
+    expect(skill!.loadedBy).toBe("always");
     expect(skill!.reason.length).toBeGreaterThan(0);
     expect(skill!.tokens).toBeGreaterThan(0);
 
@@ -192,7 +195,7 @@ describe("compose__assembled_context — access + resolution", () => {
     const workDir = join(testDir, "not-found");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -210,7 +213,7 @@ describe("compose__assembled_context — access + resolution", () => {
     const workDir = join(testDir, "no-conv");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },

@@ -2,12 +2,12 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { EngineEvent, EventSink } from "../../../src/engine/types.ts";
 import { DEV_IDENTITY } from "../../../src/identity/providers/dev.ts";
 import { ModelNotQualifiedError } from "../../../src/model/model-id.ts";
+import type { EventSink, RunEvent } from "../../../src/run/types.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../../helpers/test-workspace.ts";
 
 const testDir = join(tmpdir(), `nimblebrain-model-qualification-${Date.now()}`);
@@ -24,14 +24,14 @@ async function startRuntime(
   mkdirSync(workDir, { recursive: true });
   return Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     workDir,
     ...extra,
   });
 }
 
 async function runStartModel(runtime: Runtime, model: string | undefined): Promise<unknown> {
-  const events: EngineEvent[] = [];
+  const events: RunEvent[] = [];
   const sink: EventSink = { emit: (e) => events.push(e) };
   await runtime.chat(
     { identity: DEV_IDENTITY, message: "hello", workspaceId: TEST_WORKSPACE_ID, model },
@@ -48,8 +48,8 @@ describe("model ids are provider:model at every runtime boundary", () => {
     const runtime = await startRuntime("builtin-default");
     try {
       expect(runtime.getModelSlots()).toEqual({
-        default: "anthropic:claude-sonnet-4-6",
-        fast: "anthropic:claude-sonnet-4-6",
+        default: "anthropic:claude-sonnet-5-5",
+        fast: "anthropic:claude-sonnet-5-5",
       });
     } finally {
       await runtime.shutdown();

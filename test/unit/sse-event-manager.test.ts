@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { SseEventManager } from "../../src/api/events.ts";
-import { engineEvent } from "../helpers/engine-events.ts";
+import { runEvent } from "../helpers/run-events.ts";
 
 /**
  * Drain an SSE ReadableStream into the list of `event: <type>` lines it has
@@ -13,7 +13,7 @@ import { engineEvent } from "../helpers/engine-events.ts";
  */
 /** A complete `connector.installed` for one workspace. */
 function installed(wsId: string, serverName: string, connectorName: string) {
-  return engineEvent("connector.installed", {
+  return runEvent("connector.installed", {
     wsId,
     serverName,
     connectorName,
@@ -111,6 +111,29 @@ describe("SseEventManager — routing table", () => {
     expect(wsB.events).not.toContain("connection.state_changed");
   });
 
+  test("a person's own connection.state_changed reaches that person alone", async () => {
+    // Shared workspace: routing by a workspace the plugin is on in would tell
+    // every member which plugins this person uses.
+    const owner = collect(mgr.addIdentityClient("usr_a", new Set(["ws_00079598e311c160"])));
+    const member = collect(mgr.addIdentityClient("usr_b", new Set(["ws_00079598e311c160"])));
+    released.push(owner.release, member.release);
+
+    mgr.emit({
+      type: "connection.state_changed",
+      data: {
+        userId: "usr_a",
+        serverName: "granola",
+        connectorName: "granola",
+        principalId: "usr_a",
+        state: "not_authenticated",
+      },
+    });
+    await flush();
+
+    expect(owner.events).toContain("connection.state_changed");
+    expect(member.events).not.toContain("connection.state_changed");
+  });
+
   test("connector.* events are workspace-scoped", async () => {
     const wsA = collect(mgr.addIdentityClient("usr_a", new Set(["ws_00079598e311c160"])));
     const wsB = collect(mgr.addIdentityClient("usr_b", new Set(["ws_001c32f121060ff3"])));
@@ -191,7 +214,7 @@ describe("SseEventManager — routing table", () => {
     // words, so an unscoped one would put one workspace's business in front of
     // its neighbours. The router refuses rather than guessing.
     mgr.emit(
-      engineEvent("notification.created", {
+      runEvent("notification.created", {
         workspaceId: "",
         id: "acme:evt_01",
         seq: 1,
@@ -204,7 +227,7 @@ describe("SseEventManager — routing table", () => {
       }),
     );
     mgr.emit(
-      engineEvent("notification.delivery_failed", {
+      runEvent("notification.delivery_failed", {
         workspaceId: "",
         id: "acme:evt_01",
         seq: 1,
@@ -226,7 +249,7 @@ describe("SseEventManager — routing table", () => {
     const noWs = collect(mgr.addIdentityClient("usr_c", new Set()));
     released.push(wsA.release, wsB.release, noWs.release);
 
-    mgr.emit(engineEvent("config.changed", { fields: ["models.default"] }));
+    mgr.emit(runEvent("config.changed", { fields: ["models.default"] }));
     await flush();
 
     expect(wsA.events).toEqual(["config.changed"]);
@@ -238,9 +261,9 @@ describe("SseEventManager — routing table", () => {
     const ws = collect(mgr.addIdentityClient("usr_a", new Set(["ws_00079598e311c160"])));
     released.push(ws.release);
 
-    mgr.emit(engineEvent("tool.progress", { runId: "r1", id: "c1", message: "working" }));
+    mgr.emit(runEvent("tool.progress", { runId: "r1", id: "c1", message: "working" }));
     mgr.emit(
-      engineEvent("tool.task_status", {
+      runEvent("tool.task_status", {
         source: "x",
         tool: "y",
         taskId: "t1",
@@ -248,9 +271,7 @@ describe("SseEventManager — routing table", () => {
         message: undefined,
       }),
     );
-    mgr.emit(
-      engineEvent("connector.health", { source: "x", event: "source.crashed", error: "boom" }),
-    );
+    mgr.emit(runEvent("connector.health", { source: "x", event: "source.crashed", error: "boom" }));
     await flush();
 
     expect(ws.events).toEqual([]);
@@ -260,9 +281,9 @@ describe("SseEventManager — routing table", () => {
     const ws = collect(mgr.addIdentityClient("usr_a", new Set(["ws_00079598e311c160"])));
     released.push(ws.release);
 
-    mgr.emit(engineEvent("skill.created", { id: "/skills/x", name: "x", scope: "user" }));
+    mgr.emit(runEvent("skill.created", { id: "/skills/x", name: "x", scope: "user" }));
     mgr.emit(
-      engineEvent("bridge.tool.call", {
+      runEvent("bridge.tool.call", {
         name: "x__y",
         id: "api_1",
         server: "x",
@@ -329,7 +350,7 @@ describe("SseEventManager — server.notification follows its one owner", () => 
     released.push(alice.release);
 
     mgr.emit(
-      engineEvent("server.notification", {
+      runEvent("server.notification", {
         server: "notes",
         workspaceId: "",
         method: LIST_CHANGED,
@@ -473,7 +494,7 @@ describe("SseEventManager — identity-scoped clients", () => {
     const empty = collect(mgr.addIdentityClient("usr_x", new Set()));
     released.push(empty.release);
 
-    mgr.emit(engineEvent("config.changed", { fields: ["models.default"] }));
+    mgr.emit(runEvent("config.changed", { fields: ["models.default"] }));
     await flush();
 
     expect(empty.events).toEqual(["config.changed"]);
@@ -537,5 +558,36 @@ describe("SseEventManager — identity-scoped clients", () => {
     await flush();
 
     expect(alice.events).toEqual(["connector.installed"]);
+  });
+});
+
+describe("SseEventManager — connector.grant_changed reaches the granter alone", () => {
+  let mgr: SseEventManager;
+  const released: Array<() => void> = [];
+
+  beforeEach(() => {
+    mgr = new SseEventManager(1_000_000);
+    mgr.start();
+  });
+
+  afterEach(() => {
+    for (const r of released.splice(0)) r();
+    mgr.stop();
+  });
+
+  test("a member of the same workspace does not learn of another's personal grant", async () => {
+    const ws = "ws_0071a5bbf40116e6";
+    const alice = collect(mgr.addIdentityClient("usr_alice", new Set([ws])));
+    const bob = collect(mgr.addIdentityClient("usr_bob", new Set([ws])));
+    released.push(alice.release, bob.release);
+
+    mgr.emit({
+      type: "connector.grant_changed",
+      data: { userId: "usr_alice", serverName: "granola", wsId: ws, granted: false },
+    });
+    await flush();
+
+    expect(alice.events).toEqual(["connector.grant_changed"]);
+    expect(bob.events).toEqual([]);
   });
 });

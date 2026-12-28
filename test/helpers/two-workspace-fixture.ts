@@ -21,15 +21,16 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { textContent } from "../../src/engine/content-helpers.ts";
-import type { EventSink } from "../../src/engine/types.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
+import { textContent } from "../../src/run/content-helpers.ts";
+import type { EventSink } from "../../src/run/types.ts";
 import { getRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import type { ChatRequest } from "../../src/runtime/types.ts";
 import { defineInProcessApp, type InProcessTool } from "../../src/tools/in-process-app.ts";
 import type { McpSource } from "../../src/tools/mcp-source.ts";
 import type { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
+import { onScriptedAgent } from "./acp/scripted-model-agent.ts";
 import { devProvider } from "./dev-provider.ts";
 import { createEchoModel, type EchoModelOptions } from "./echo-model.ts";
 import { namespacedToolName } from "./namespaced-tool-name.ts";
@@ -129,7 +130,7 @@ export interface WorkspaceHandle {
  * `type === "tool.done"` and assert per-call attribution.
  *
  * The fixture deliberately stores events as `{type, data}` envelopes
- * (matching `EngineEvent`) rather than narrowing here — the
+ * (matching `RunEvent`) rather than narrowing here — the
  * orchestrator stamps a `workspaceId` field on `tool.done.data`, and
  * the test that asserts that exact contract lives in the test file, not
  * this helper.
@@ -152,7 +153,7 @@ export interface TwoWorkspaceFixture {
   /** Handle for the workspace the identity alone belongs to (its default). */
   personal: WorkspaceHandle;
   /**
-   * EventSink that captured every engine event emitted during the
+   * EventSink that captured every run event emitted during the
    * fixture's lifetime. Tests pass `events` as the second arg to
    * `runtime.chat(request, events)` — or read `events.captured` for
    * assertions even without a per-request sink (the runtime's default
@@ -334,7 +335,7 @@ export async function createTwoWorkspaceFixture(
 
   const runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: model,
+    ...onScriptedAgent(model),
     logging: { disabled: true },
     workDir,
     events: [sink],

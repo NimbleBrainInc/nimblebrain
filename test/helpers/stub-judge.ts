@@ -9,8 +9,8 @@
  */
 
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import { structuredContent, textContent } from "../../src/engine/content-helpers.ts";
-import type { ToolResult } from "../../src/engine/types.ts";
+import { structuredContent, textContent } from "../../src/run/content-helpers.ts";
+import type { ToolResult } from "../../src/run/types.ts";
 import { defineInProcessApp } from "../../src/tools/in-process-app.ts";
 import type { McpSource } from "../../src/tools/mcp-source.ts";
 

@@ -49,3 +49,14 @@ export function notificationInboxUrl(wsId: string, notificationId: string): stri
   const base = workspaceUrl(wsId, "/notifications");
   return `${base}?item=${encodeURIComponent(notificationId)}`;
 }
+
+/**
+ * Where one run of a scheduled task can be read, for a person reading a delivered result.
+ *
+ * The shell has no page for a single run (nimblebrain#2419), so this is the Scheduled page,
+ * the `tasks` identity source's view; the run is named so that callers stay as they are when
+ * that page exists.
+ */
+export function taskRunUrl(wsId: string, _runId: string): string {
+  return workspaceUrl(wsId, "/tasks");
+}

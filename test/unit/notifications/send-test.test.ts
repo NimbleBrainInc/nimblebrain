@@ -17,7 +17,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NoopEventSink } from "../../../src/adapters/noop-events.ts";
-import type { EngineEvent, EventSink, ToolResult } from "../../../src/engine/types.ts";
 import { IdentityContext } from "../../../src/identity/context.ts";
 import type { NotificationRoute } from "../../../src/notifications/config.ts";
 import { RouteDispatcher } from "../../../src/notifications/routes.ts";
@@ -28,9 +27,12 @@ import {
   dispatchUnattended,
   type UnattendedDispatchRuntime,
 } from "../../../src/orchestrator/unattended-dispatch.ts";
+import type { EventSink, RunEvent, ToolResult } from "../../../src/run/types.ts";
+import type { ToolRegistry } from "../../../src/tools/registry.ts";
 import type { Tool, ToolSource } from "../../../src/tools/types.ts";
 import { WorkspaceContext } from "../../../src/workspace/context.ts";
 import { WorkspaceStore } from "../../../src/workspace/workspace-store.ts";
+import { stub } from "../../helpers/stub.ts";
 
 const AUTHOR = "usr_admin";
 const SOURCE = "acme-mcp";
@@ -41,7 +43,7 @@ let wsId: string;
 let calls: Array<{ toolName: string; input: Record<string, unknown> }>;
 let members: string[];
 let toolFails: boolean;
-const events: EngineEvent[] = [];
+const events: RunEvent[] = [];
 
 beforeEach(async () => {
   workDir = mkdtempSync(join(tmpdir(), "nb-notify-send-test-"));
@@ -76,15 +78,17 @@ function slackSource(): ToolSource {
 function dispatchRuntime(): UnattendedDispatchRuntime {
   const slack = slackSource();
   const sink: EventSink = { emit: (event) => events.push(event) };
-  return {
+  return stub<UnattendedDispatchRuntime>({
     async isPrincipalWorkspaceMember(_wsId: string, principalId: string): Promise<boolean> {
       return members.includes(principalId);
     },
     getEventSink: () => sink,
+    isUnattendedRefused: () => false,
     getWorkspaceContext: (id: string) => new WorkspaceContext({ wsId: id, workDir }),
-    getRegistryForWorkspace: () => ({
-      getSource: (name: string) => (name === "slack" ? slack : undefined),
-    }),
+    getRegistryForWorkspace: () =>
+      stub<ToolRegistry>({
+        getSource: (name: string) => (name === "slack" ? slack : undefined),
+      }),
     getIdentitySource: () => undefined,
     async getIdentityConnectorSource() {
       return undefined;
@@ -94,7 +98,7 @@ function dispatchRuntime(): UnattendedDispatchRuntime {
     async listToolsForWorkspace() {
       return [];
     },
-  } as unknown as UnattendedDispatchRuntime;
+  });
 }
 
 function storeFor(id: string): NotificationStore {
@@ -110,6 +114,12 @@ function dispatcher(): RouteDispatcher {
     storeFor,
     workspaceIds: async () => (await workspaceStore.list()).map((ws) => ws.id),
     dispatch: (opts) => dispatchUnattended(runtime, opts),
+    offerToTask: async () => ({
+      accepted: false,
+      outcome: "denied",
+      classification: "tasks_unavailable",
+      reason: "no tasks plugin",
+    }),
     eventSink: { emit: (event) => events.push(event) },
   });
 }

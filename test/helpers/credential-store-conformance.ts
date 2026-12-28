@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import type { EngineEvent } from "../../src/engine/types.ts";
+import type { RunEvent } from "../../src/run/types.ts";
 import type { CredentialScope, CredentialStore } from "../../src/tools/credential-store.ts";
-import { isRedacted } from "../../src/tools/redacted.ts";
-import { payloadsOf } from "./engine-events.ts";
+import { Redacted } from "../../src/tools/redacted.ts";
+import { payloadsOf } from "./run-events.ts";
 
 /**
  * The properties every `CredentialStore` has, whatever holds the bytes.
@@ -23,7 +23,7 @@ import { payloadsOf } from "./engine-events.ts";
 export interface CredentialStoreHarness {
   store: CredentialStore;
   /** Everything the store's event sink emitted, in order. */
-  events: EngineEvent[];
+  events: RunEvent[];
   cleanup: () => void;
 }
 
@@ -57,7 +57,7 @@ export function describeCredentialStoreConformance(
         await store.put(WS, "acme.db_url", "supersecret");
         const got = await store.get(WS, "acme.db_url", READ);
         expect(got).not.toBeNull();
-        expect(isRedacted(got)).toBe(true);
+        expect(got).toBeInstanceOf(Redacted);
         expect(got?.reveal()).toBe("supersecret");
         // Logger paths shouldn't leak the value.
         expect(`${got}`).toBe("[redacted]");

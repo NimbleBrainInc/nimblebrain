@@ -7,14 +7,25 @@
  * request reaches the client as it is, and progress arrives under the client's
  * own token. Each relayed elicitation names the connector it came from: its
  * catalog title, else its server name. A `prompts/get` carries the same side of
- * the protocol, under a round sealed to the prompt.
+ * the protocol, under a round sealed to the prompt. A tool that declares an
+ * output schema asks the same way: its `input_required` answer carries no
+ * structured content, and still reaches the client.
  */
 import { afterAll, beforeAll, describe, expect, it, setSystemTime } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import {
+  type CallToolRequest,
+  type Client,
+  type ElicitResult,
+  type GetPromptRequest,
+  type InputRequiredResult,
+  type InputResponses,
+  isInputRequiredResult,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
 import {
   CLIENT_CAPABILITIES_META_KEY,
   createMcpHandler,
@@ -23,13 +34,13 @@ import {
 } from "@modelcontextprotocol/server";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
-import { CATALOG_DIR_ENV } from "../../src/connectors/catalog/catalog.ts";
 import { slugifyServerName } from "../../src/connectors/runtime/paths.ts";
 import { FIRST_PARTY_GRANT, type VerifiedIdentity } from "../../src/identity/provider.ts";
 import { DevIdentityProvider } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
+import { connectorListCatalogs } from "../helpers/connector-list-catalog.ts";
 import { makeIdentity } from "../helpers/identity.ts";
 import { newMcpClient } from "../helpers/mcp-client.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
@@ -53,7 +64,7 @@ const CATALOGED_TITLE = "Example Mail";
 
 /** The connector's own state, which the client must never hold as it is. */
 const CONNECTOR_STATE = "connector-state-1";
-const ANSWER = { action: "accept", content: { yes: true } };
+const ANSWER: ElicitResult = { action: "accept", content: { yes: true } };
 
 /**
  * The connector under test: one tool that asks in form mode, one that asks in
@@ -81,7 +92,7 @@ function buildConnector(): Server {
           },
         },
         requestState: CONNECTOR_STATE,
-      } as never;
+      };
     }
     const state = ctx.mcpReq.requestState<string>();
     return {
@@ -100,6 +111,15 @@ function buildConnector(): Server {
   server.setRequestHandler("tools/list", async () => ({
     tools: [
       { name: "confirm", inputSchema: schema },
+      {
+        name: "confirm_typed",
+        inputSchema: schema,
+        outputSchema: {
+          type: "object" as const,
+          properties: { answered: { type: "boolean" } },
+          required: ["answered"],
+        },
+      },
       { name: "confirm_url", inputSchema: schema },
       { name: "needs_sampling", inputSchema: schema },
       { name: "count", inputSchema: schema },
@@ -128,13 +148,34 @@ function buildConnector(): Server {
               },
             },
             requestState: CONNECTOR_STATE,
-          } as never;
+          };
         }
         const state = ctx.mcpReq.requestState<string>();
         return {
           content: [
             { type: "text" as const, text: `answered:${JSON.stringify(answer)} state:${state}` },
           ],
+        };
+      }
+      case "confirm_typed": {
+        if (!ctx.mcpReq.inputResponses?.ok) {
+          return {
+            resultType: "input_required",
+            inputRequests: {
+              ok: {
+                method: "elicitation/create",
+                params: {
+                  message: "Read it?",
+                  requestedSchema: { type: "object", properties: { yes: { type: "boolean" } } },
+                },
+              },
+            },
+            requestState: CONNECTOR_STATE,
+          };
+        }
+        return {
+          content: [{ type: "text" as const, text: '{"answered":true}' }],
+          structuredContent: { answered: true },
         };
       }
       case "confirm_url":
@@ -151,7 +192,7 @@ function buildConnector(): Server {
               },
             },
           },
-        } as never;
+        };
       case "needs_sampling":
         if (!capabilities?.sampling) {
           throw new MissingRequiredClientCapabilityError(
@@ -181,7 +222,6 @@ let connector: ReturnType<typeof Bun.serve>;
 let runtime: Runtime;
 let handle: ServerHandle;
 let workDir: string;
-let priorCatalogDir: string | undefined;
 
 /** An MCP source for the fixture connector, registered under `name`. */
 async function fixtureSource(name: string): Promise<McpSource> {
@@ -220,11 +260,10 @@ beforeAll(async () => {
         auth: none
 `,
   );
-  priorCatalogDir = process.env[CATALOG_DIR_ENV];
-  process.env[CATALOG_DIR_ENV] = catalogDir;
   runtime = await Runtime.start({
+    catalogs: connectorListCatalogs(catalogDir),
     identityProvider: ({ workDir: dir, userStore }) => new TwoIdentityProvider(dir, userStore),
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
   });
@@ -241,8 +280,6 @@ afterAll(async () => {
   handle.stop(true);
   await runtime.shutdown();
   connector.stop(true);
-  if (priorCatalogDir === undefined) delete process.env[CATALOG_DIR_ENV];
-  else process.env[CATALOG_DIR_ENV] = priorCatalogDir;
   rmSync(workDir, { recursive: true, force: true });
 });
 
@@ -260,7 +297,7 @@ async function client(
   if (opts.elicitation) {
     c.setRequestHandler("elicitation/create", async (request) => {
       asked.push(request.params.message);
-      return ANSWER as never;
+      return ANSWER;
     });
   }
   await c.connect(
@@ -276,16 +313,48 @@ function text(result: { content?: unknown }): string {
   return (result.content as Array<{ text?: string }>)[0]?.text ?? "";
 }
 
+/** A request's `input_required` answer, or a failure naming what came back instead. */
+function inputRequired(result: unknown): InputRequiredResult {
+  if (!isInputRequiredResult(result)) {
+    throw new Error(`expected an input_required result, got ${JSON.stringify(result)}`);
+  }
+  return result;
+}
+
+/** The elicitation a first round asks for under `ok`. */
+function elicitation(round: InputRequiredResult) {
+  const request = round.inputRequests?.ok;
+  if (request?.method !== "elicitation/create") {
+    throw new Error(`expected an elicitation under "ok", got ${JSON.stringify(request)}`);
+  }
+  return request.params;
+}
+
 /** A connector's first-round `input_required` answer, as the client receives it. */
 async function firstRound(
   c: Client,
   name = "fixture__confirm",
   args: Record<string, unknown> = {},
-): Promise<{
+): Promise<InputRequiredResult> {
+  return inputRequired(await c.callTool({ name, arguments: args }, { allowInputRequired: true }));
+}
+
+/**
+ * The fields a manual retry adds to a request's params. The SDK's requester
+ * param types leave them out, so a retry goes through `retryTool` or
+ * `retryPrompt`, whose params are the SDK's own type plus these two fields.
+ */
+interface RetryFields {
+  inputResponses?: InputResponses;
   requestState?: string;
-  inputRequests?: Record<string, { params: { message: string; url?: string } }>;
-}> {
-  return (await c.callTool({ name, arguments: args }, { allowInputRequired: true })) as never;
+}
+
+function retryTool(c: Client, params: CallToolRequest["params"] & RetryFields) {
+  return c.callTool(params);
+}
+
+function retryPrompt(c: Client, params: GetPromptRequest["params"] & RetryFields) {
+  return c.getPrompt(params);
 }
 
 describe("/mcp/<wsId> carries the caller's side of a connector call", () => {
@@ -294,6 +363,44 @@ describe("/mcp/<wsId> carries the caller's side of a connector call", () => {
     try {
       const result = await c.callTool({ name: "fixture__confirm", arguments: {} });
       expect(text(result)).toBe(`answered:${JSON.stringify(ANSWER)} state:${CONNECTOR_STATE}`);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("counts a connector call only after the client answers its input request", async () => {
+    const c = await client({ elicitation: true });
+    const calls: string[] = [];
+    const sink = runtime.getEventSink();
+    const original = sink.emit;
+    sink.emit = (event) => {
+      if (event.type === "bridge.tool.done") calls.push((event.data as { name: string }).name);
+      return original.call(sink, event);
+    };
+    try {
+      const { requestState } = await firstRound(c);
+      expect(calls).toEqual([]);
+      const result = await retryTool(c, {
+        name: "fixture__confirm",
+        arguments: {},
+        inputResponses: { ok: ANSWER },
+        requestState,
+      });
+      expect(text(result)).toBe(`answered:${JSON.stringify(ANSWER)} state:${CONNECTOR_STATE}`);
+      expect(calls).toEqual(["fixture__confirm"]);
+    } finally {
+      sink.emit = original;
+      await c.close();
+    }
+  });
+
+  it("relays the input request of a tool that declares an output schema, then its typed result", async () => {
+    const c = await client({ elicitation: true });
+    try {
+      const round = await firstRound(c, "fixture__confirm_typed");
+      expect(round.inputRequests?.ok?.method).toBe("elicitation/create");
+      const result = await c.callTool({ name: "fixture__confirm_typed", arguments: {} });
+      expect(result.structuredContent).toEqual({ answered: true });
     } finally {
       await c.close();
     }
@@ -314,8 +421,8 @@ describe("/mcp/<wsId> carries the caller's side of a connector call", () => {
     const c = await client({ elicitation: true });
     try {
       const url = "https://confirm.example.com/send/1";
-      const { inputRequests } = await firstRound(c, "fixture__confirm_url", { url });
-      expect(inputRequests?.ok?.params).toMatchObject({
+      const round = await firstRound(c, "fixture__confirm_url", { url });
+      expect(elicitation(round)).toMatchObject({
         message: "fixture: Open the page to confirm",
         url,
       });
@@ -327,12 +434,10 @@ describe("/mcp/<wsId> carries the caller's side of a connector call", () => {
   it("names a cataloged connector by its catalog title", async () => {
     const c = await client({ elicitation: true });
     try {
-      const { inputRequests } = await firstRound(c, `${CATALOGED}__confirm_url`, {
+      const round = await firstRound(c, `${CATALOGED}__confirm_url`, {
         url: "https://confirm.example.com/send/1",
       });
-      expect(inputRequests?.ok?.params.message).toBe(
-        `${CATALOGED_TITLE}: Open the page to confirm`,
-      );
+      expect(elicitation(round).message).toBe(`${CATALOGED_TITLE}: Open the page to confirm`);
     } finally {
       await c.close();
     }
@@ -366,12 +471,12 @@ describe("/mcp/<wsId> carries the caller's side of a connector call", () => {
     try {
       const { requestState } = await firstRound(here);
       await expect(
-        there.callTool({
+        retryTool(there, {
           name: "fixture__confirm",
           arguments: {},
           inputResponses: { ok: ANSWER },
           requestState,
-        } as never),
+        }),
       ).rejects.toMatchObject({ code: -32602 });
     } finally {
       await Promise.all([here.close(), there.close()]);
@@ -384,12 +489,12 @@ describe("/mcp/<wsId> carries the caller's side of a connector call", () => {
     try {
       const { requestState } = await firstRound(owner);
       await expect(
-        other.callTool({
+        retryTool(other, {
           name: "fixture__confirm",
           arguments: {},
           inputResponses: { ok: ANSWER },
           requestState,
-        } as never),
+        }),
       ).rejects.toMatchObject({ code: -32602 });
     } finally {
       await Promise.all([owner.close(), other.close()]);
@@ -401,7 +506,7 @@ describe("/mcp/<wsId> carries the caller's side of a connector call", () => {
     try {
       const { requestState } = await firstRound(c);
       await expect(
-        c.callTool({ name: "fixture__count", arguments: {}, requestState } as never),
+        retryTool(c, { name: "fixture__count", arguments: {}, requestState }),
       ).rejects.toMatchObject({ code: -32602 });
     } finally {
       await c.close();
@@ -413,12 +518,12 @@ describe("/mcp/<wsId> carries the caller's side of a connector call", () => {
     try {
       const { requestState } = await firstRound(c, "fixture__confirm", { to: "a@example.com" });
       await expect(
-        c.callTool({
+        retryTool(c, {
           name: "fixture__confirm",
           arguments: { to: "b@example.com" },
           inputResponses: { ok: ANSWER },
           requestState,
-        } as never),
+        }),
       ).rejects.toMatchObject({ code: -32602 });
     } finally {
       await c.close();
@@ -431,12 +536,12 @@ describe("/mcp/<wsId> carries the caller's side of a connector call", () => {
       const { requestState } = await firstRound(c);
       setSystemTime(new Date(Date.now() + 11 * 60 * 1000));
       await expect(
-        c.callTool({
+        retryTool(c, {
           name: "fixture__confirm",
           arguments: {},
           inputResponses: { ok: ANSWER },
           requestState,
-        } as never),
+        }),
       ).rejects.toMatchObject({ code: -32602 });
     } finally {
       setSystemTime();
@@ -476,14 +581,13 @@ describe("/mcp/<wsId> carries the caller's side of a prompts/get", () => {
   async function firstPromptRound(
     c: Client,
     args: Record<string, string> = {},
-  ): Promise<{
-    requestState?: string;
-    inputRequests?: Record<string, { params: { message: string } }>;
-  }> {
-    return (await c.getPrompt(
-      { name: "fixture__confirm", arguments: args },
-      { allowInputRequired: true },
-    )) as never;
+  ): Promise<InputRequiredResult> {
+    return inputRequired(
+      await c.getPrompt(
+        { name: "fixture__confirm", arguments: args },
+        { allowInputRequired: true },
+      ),
+    );
   }
 
   it("relays the connector's input request naming the connector, and the answer and state back", async () => {
@@ -519,14 +623,12 @@ describe("/mcp/<wsId> carries the caller's side of a prompts/get", () => {
       const { requestState } = await firstPromptRound(c, { topic: "a" });
       const retry = { name: "fixture__confirm", inputResponses: { ok: ANSWER }, requestState };
       await expect(
-        other.getPrompt({ ...retry, arguments: { topic: "a" } } as never),
+        retryPrompt(other, { ...retry, arguments: { topic: "a" } }),
       ).rejects.toMatchObject({ code: -32602 });
-      await expect(
-        c.getPrompt({ ...retry, arguments: { topic: "b" } } as never),
-      ).rejects.toMatchObject({ code: -32602 });
-      await expect(
-        c.callTool({ ...retry, arguments: { topic: "a" } } as never),
-      ).rejects.toMatchObject({
+      await expect(retryPrompt(c, { ...retry, arguments: { topic: "b" } })).rejects.toMatchObject({
+        code: -32602,
+      });
+      await expect(retryTool(c, { ...retry, arguments: { topic: "a" } })).rejects.toMatchObject({
         code: -32602,
       });
     } finally {
@@ -540,11 +642,11 @@ describe("/mcp/<wsId> carries the caller's side of a prompts/get", () => {
     try {
       const { requestState } = await firstRound(c);
       await expect(
-        c.getPrompt({
+        retryPrompt(c, {
           name: "fixture__confirm",
           inputResponses: { ok: ANSWER },
           requestState,
-        } as never),
+        }),
       ).rejects.toMatchObject({ code: -32602 });
     } finally {
       await c.close();

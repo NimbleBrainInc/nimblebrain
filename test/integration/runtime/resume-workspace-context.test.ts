@@ -19,6 +19,7 @@ import type { LanguageModelV4, LanguageModelV4CallOptions } from "@ai-sdk/provid
 import { DEV_IDENTITY } from "../../../src/identity/providers/dev.ts";
 import { ConversationNotFoundError } from "../../../src/runtime/errors.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { devProvider, devWorkspace } from "../../helpers/dev-provider.ts";
 import { createEchoModel } from "../../helpers/echo-model.ts";
 import { provisionTestWorkspace } from "../../helpers/test-workspace.ts";
@@ -120,7 +121,7 @@ describe("a resume runs only in the conversation's own workspace", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createCapturingModel(captured),
+      ...onScriptedAgent(createCapturingModel(captured)),
       logging: { disabled: true },
       workDir,
     });
@@ -155,7 +156,7 @@ describe("a resume runs only in the conversation's own workspace", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createCapturingModel(captured),
+      ...onScriptedAgent(createCapturingModel(captured)),
       logging: { disabled: true },
       workDir,
     });
@@ -207,7 +208,7 @@ describe("a resume runs only in the conversation's own workspace", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createCapturingModel(captured),
+      ...onScriptedAgent(createCapturingModel(captured)),
       logging: { disabled: true },
       workDir,
     });

@@ -1,233 +1,113 @@
 import { describe, expect, it } from "bun:test";
-import type { LanguageModelV4, SharedV4ProviderOptions } from "@ai-sdk/provider";
-import { ModelNotQualifiedError } from "../../src/model/model-id.ts";
-import { buildModelResolver, buildRegistry } from "../../src/model/registry.ts";
+import { assertProvidersConfig, providerEndpoints } from "../../src/model/registry.ts";
 
-describe("buildRegistry", () => {
-  it("creates a provider that resolves anthropic models with correct spec version", () => {
-    const registry = buildRegistry({ providers: { anthropic: {} } });
-    const model = registry.languageModel("anthropic:claude-sonnet-4-6") as LanguageModelV4;
-    expect(model).toBeDefined();
-    expect(model.specificationVersion).toBe("v4");
-    expect(model.provider).toContain("anthropic");
-    expect(model.modelId).toContain("claude-sonnet");
-  });
-
-  it("defaults to anthropic when no providers configured", () => {
-    const registry = buildRegistry({});
-    const model = registry.languageModel("anthropic:claude-sonnet-4-6") as LanguageModelV4;
-    expect(model).toBeDefined();
-    expect(model.provider).toContain("anthropic");
-    // Verify it has the same spec version as explicit config
-    expect(model.specificationVersion).toBe("v4");
-  });
-
-  it("throws for unregistered provider prefix", () => {
-    const registry = buildRegistry({ providers: { anthropic: {} } });
-    expect(() => registry.languageModel("fakeprovider:some-model")).toThrow();
-  });
-
-  it("resolves nebius models through the OpenAI-compatible Chat Completions API", () => {
-    const registry = buildRegistry({ providers: { nebius: { apiKey: "nb-test-key" } } });
-    const model = registry.languageModel("nebius:deepseek-ai/DeepSeek-V4-Pro") as LanguageModelV4;
-    expect(model).toBeDefined();
-    expect(model.specificationVersion).toBe("v4");
-    // Chat Completions, which this adapter binds natively — Nebius serves no
-    // Responses API. Pinned so a swap back to a Responses-defaulting adapter
-    // fails here rather than at the first chat turn.
-    expect(model.provider).toBe("nebius.chat");
-    expect(model.modelId).toBe("deepseek-ai/DeepSeek-V4-Pro");
-  });
-
-  it("fails closed when nebius is configured without a key", () => {
-    // Not a leak guard any more — this adapter has no OPENAI_API_KEY fallback
-    // to leak through. Kept because a boot-time throw beats an unauthenticated
-    // 401 on the first chat turn.
-    const prev = process.env.NEBIUS_API_KEY;
-    process.env.NEBIUS_API_KEY = "";
-    try {
-      expect(() => buildRegistry({ providers: { nebius: {} } })).toThrow(/nebius.*no API key/i);
-    } finally {
-      if (prev === undefined) delete process.env.NEBIUS_API_KEY;
-      else process.env.NEBIUS_API_KEY = prev;
-    }
-  });
-
-  it("resolves xai models through Chat Completions", () => {
-    const registry = buildRegistry({ providers: { xai: { apiKey: "xai-test-key" } } });
-    const model = registry.languageModel("xai:grok-4.5") as LanguageModelV4;
-    expect(model).toBeDefined();
-    expect(model.specificationVersion).toBe("v4");
-    // `.languageModel()` binds Chat Completions on this adapter version; the
-    // Responses API is opt-in via `.responses()`. Pinned so a dependency bump
-    // that moves that default fails here rather than silently changing which
-    // API the runtime talks to.
-    expect(model.provider).toBe("xai.chat");
-    expect(model.modelId).toBe("grok-4.5");
-  });
-
-  it("does not fail closed when xai has no key, unlike nebius", () => {
-    // createXai falls back to XAI_API_KEY — its own variable — so an absent
-    // config key is the normal, working case and there is nothing to fail on.
-    // Nebius throws because its adapter has no env fallback of its own, so a
-    // missing key there is a misconfiguration with no path forward. Asserted so
-    // nobody "unifies" the two branches on symmetry grounds.
-    const prev = process.env.XAI_API_KEY;
-    process.env.XAI_API_KEY = "";
-    try {
-      expect(() => buildRegistry({ providers: { xai: {} } })).not.toThrow();
-    } finally {
-      if (prev === undefined) delete process.env.XAI_API_KEY;
-      else process.env.XAI_API_KEY = prev;
-    }
-  });
-});
-
-describe("buildModelResolver", () => {
-  it("returns a function", () => {
-    const resolver = buildModelResolver({ providers: { anthropic: {} } });
-    expect(typeof resolver).toBe("function");
-  });
-
-  it("refuses a bare id, naming the qualified form", () => {
-    const resolver = buildModelResolver({ providers: { anthropic: {} } });
-    expect(() => resolver("claude-sonnet-4-6")).toThrow(ModelNotQualifiedError);
-    expect(() => resolver("claude-sonnet-4-6")).toThrow('"anthropic:claude-sonnet-4-6"');
-  });
-
-  it("resolves qualified strings directly", () => {
-    const resolver = buildModelResolver({ providers: { anthropic: {} } });
-    const model = resolver("anthropic:claude-sonnet-4-6");
-    expect(model).toBeDefined();
-    expect(model.provider).toContain("anthropic");
-    expect(model.modelId).toContain("claude-sonnet-4-6");
-  });
-});
-
-describe("nebius request shape", () => {
-  /**
-   * An adapter swap's blast radius is the request body, so assert the body —
-   * not just which class got constructed. `createOpenAICompatible` is generic:
-   * everything `createOpenAI` did unconditionally has to be asked for by name
-   * here, and each omission fails silently on a different axis (metering,
-   * structured output, options routing).
-   *
-   * Goes through `buildRegistry` rather than the adapter directly, because the
-   * flags under test live at that call site and nothing else would catch their
-   * removal.
-   */
-  async function captureNebiusRequest(
-    call: (model: ReturnType<typeof buildModelResolver>) => PromiseLike<unknown>,
-  ): Promise<Record<string, unknown>> {
-    const realFetch = globalThis.fetch;
-    let body: Record<string, unknown> = {};
-    globalThis.fetch = (async (_url: unknown, init: { body?: string }) => {
-      body = JSON.parse(String(init?.body));
-      return new Response(
-        'data: {"id":"1","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
-        { status: 200, headers: { "content-type": "text/event-stream" } },
-      );
-    }) as unknown as typeof fetch;
-    try {
-      await call(buildModelResolver({ providers: { nebius: { apiKey: "nb-test-key" } } }));
-    } finally {
-      globalThis.fetch = realFetch;
-    }
-    return body;
-  }
-
-  it("asks for streaming usage, or every turn meters at zero", async () => {
-    // Measured against live Nebius: without `stream_options.include_usage` it
-    // returns `"usage": null` on every chunk, and the engine only ever streams.
-    // The resulting all-zero TokenUsage is indistinguishable from a free turn.
-    const body = await captureNebiusRequest((resolve) =>
-      resolve("nebius:Qwen/Qwen3-32B").doStream({
-        prompt: [{ role: "user", content: [{ type: "text", text: "x" }] }],
-      }),
+describe("assertProvidersConfig", () => {
+  it("refuses a key, a base URL or a model allowlist beside the gateway, naming where each belongs", () => {
+    expect(() =>
+      assertProvidersConfig({ providers: { xai: { apiKey: "xai-key" } } }, true),
+    ).toThrow(
+      /providers.xai.apiKey is set, but execution.modelGateway reaches every provider: the gateway holds the provider's key/,
     );
-    expect(body.stream_options).toEqual({ include_usage: true });
+    expect(() =>
+      assertProvidersConfig(
+        { providers: { nebius: { baseURL: "https://example.invalid/v1" } } },
+        true,
+      ),
+    ).toThrow(/providers.nebius.baseURL is set/);
+    expect(() =>
+      assertProvidersConfig({ providers: { cloudflare: { accountId: "acct" } } }, true),
+    ).toThrow(/providers.cloudflare.accountId is set/);
+    expect(() =>
+      assertProvidersConfig({ providers: { openai: { models: ["gpt-5"] } } }, true),
+    ).toThrow(/providers.openai.models is set.*modelPolicy.allowed/);
   });
 
-  it("sends a schema-bearing response_format as json_schema, not json_object", async () => {
-    // Without `supportsStructuredOutputs` the adapter drops a schema to
-    // `{type:"json_object"}` — no schema, no strict decoding.
-    const body = await captureNebiusRequest((resolve) =>
-      resolve("nebius:Qwen/Qwen3-32B").doStream({
-        prompt: [{ role: "user", content: [{ type: "text", text: "x" }] }],
-        responseFormat: {
-          type: "json",
-          name: "summary",
-          schema: { type: "object", properties: { lede: { type: "string" } } },
+  it("takes the same fields without a gateway", () => {
+    expect(() =>
+      assertProvidersConfig({ providers: { xai: { apiKey: "k", models: ["grok-4"] } } }, false),
+    ).not.toThrow();
+  });
+
+  it("refuses a local provider with no baseURL", () => {
+    expect(() => assertProvidersConfig({ providers: { local: {} } }, false)).toThrow(
+      /providers.local.baseURL/,
+    );
+  });
+
+  it("refuses a local provider behind the model gateway", () => {
+    expect(() =>
+      assertProvidersConfig(
+        { providers: { local: { baseURL: "http://localhost:11434/v1" } } },
+        true,
+      ),
+    ).toThrow(/reaches hosted providers only/);
+  });
+});
+
+describe("providerEndpoints", () => {
+  it("gives each configured provider its own endpoint with the installation's key in its API's header", () => {
+    const endpoints = providerEndpoints(
+      {
+        providers: {
+          anthropic: {},
+          google: { apiKey: "g-key" },
+          xai: { apiKey: "x-key", baseURL: "https://xai-proxy.example/v1" },
+          openai: { apiKey: "o-key", organization: "org-a" },
+          cloudflare: { apiKey: "cf-key", accountId: "acct" },
         },
-      }),
+      },
+      { ANTHROPIC_API_KEY: "a-key" },
     );
-    expect((body.response_format as { type: string }).type).toBe("json_schema");
+    expect(endpoints).toEqual({
+      anthropic: { baseURL: "https://api.anthropic.com/v1", headers: { "x-api-key": "a-key" } },
+      google: {
+        baseURL: "https://generativelanguage.googleapis.com/v1beta",
+        headers: { "x-goog-api-key": "g-key" },
+      },
+      xai: { baseURL: "https://xai-proxy.example/v1", headers: { Authorization: "Bearer x-key" } },
+      openai: {
+        baseURL: "https://api.openai.com/v1",
+        headers: { Authorization: "Bearer o-key", "OpenAI-Organization": "org-a" },
+      },
+      cloudflare: {
+        baseURL: "https://api.cloudflare.com/client/v4/accounts/acct/ai/v1",
+        headers: { Authorization: "Bearer cf-key" },
+      },
+    });
   });
 
-  it("routes reasoning effort from the nebius options key onto the wire", async () => {
-    // The engine-side test proves which key is emitted; this proves it survives
-    // to the request. An `openai` key would vanish here with no error.
-    const body = await captureNebiusRequest((resolve) =>
-      resolve("nebius:Qwen/Qwen3-32B").doStream({
-        prompt: [{ role: "user", content: [{ type: "text", text: "x" }] }],
-        providerOptions: { nebius: { reasoningEffort: "low" } },
-      }),
-    );
-    expect(body.reasoning_effort).toBe("low");
+  it("gives no endpoint to a provider it is not configured for or has no key for", () => {
+    expect(providerEndpoints({ providers: { nebius: {} } }, { OPENAI_API_KEY: "o" })).toEqual({});
+    expect(providerEndpoints({}, { ANTHROPIC_API_KEY: "a" })).toEqual({});
+  });
+
+  it("gives a local server its base URL, with a bearer header only when it has a key", () => {
+    expect(
+      providerEndpoints({ providers: { local: { baseURL: "http://m:11434/v1" } } }, {}),
+    ).toEqual({ local: { baseURL: "http://m:11434/v1", headers: {} } });
+    expect(
+      providerEndpoints({ providers: { local: { baseURL: "http://m/v1", apiKey: "l" } } }, {}).local
+        ?.headers,
+    ).toEqual({ Authorization: "Bearer l" });
   });
 });
 
-describe("anthropic request shape", () => {
-  async function captureAnthropicRequest(
-    providerOptions?: SharedV4ProviderOptions,
-  ): Promise<Record<string, unknown>> {
-    const realFetch = globalThis.fetch;
-    let body: Record<string, unknown> = {};
-    globalThis.fetch = (async (_url: unknown, init: { body?: string }) => {
-      body = JSON.parse(String(init?.body));
-      return new Response('event: message_stop\ndata: {"type":"message_stop"}\n\n', {
-        status: 200,
-        headers: { "content-type": "text/event-stream" },
-      });
-    }) as unknown as typeof fetch;
-    try {
-      await buildModelResolver({ providers: { anthropic: { apiKey: "sk-test" } } })(
-        "anthropic:claude-sonnet-4-6",
-      ).doStream({
-        prompt: [{ role: "user", content: [{ type: "text", text: "x" }] }],
-        tools: [
-          {
-            type: "function",
-            name: "update_contact",
-            inputSchema: { type: "object", properties: { email: { type: "string" } } },
-          },
-        ],
-        ...(providerOptions ? { providerOptions } : {}),
-      });
-    } finally {
-      globalThis.fetch = realFetch;
-    }
-    return body;
-  }
+describe("google key", () => {
+  const keyOf = (env: Record<string, string>, apiKey?: string) =>
+    providerEndpoints({ providers: { google: apiKey ? { apiKey } : {} } }, env).google?.headers[
+      "x-goog-api-key"
+    ];
 
-  it("sends tools without eager input streaming, so the API validates their arguments", async () => {
-    // Eager streaming skips the API's JSON validation of tool arguments; a
-    // malformed string then fails the call as "arguments were not valid JSON".
-    const body = await captureAnthropicRequest();
-    const tools = body.tools as Array<Record<string, unknown>>;
-    expect(tools).toHaveLength(1);
-    expect(tools[0]?.eager_input_streaming).toBeUndefined();
+  it("reads GEMINI_API_KEY", () => {
+    expect(keyOf({ GEMINI_API_KEY: "new" })).toBe("new");
   });
 
-  it("keeps the call's own anthropic options alongside the default", async () => {
-    // The engine sends thinking under the same `anthropic` key; the default
-    // must merge with it, not replace it.
-    const body = await captureAnthropicRequest({
-      anthropic: { thinking: { type: "enabled", budgetTokens: 2048 } },
-    });
-    expect(body.thinking).toEqual({ type: "enabled", budget_tokens: 2048 });
-    expect(
-      (body.tools as Array<Record<string, unknown>>)[0]?.eager_input_streaming,
-    ).toBeUndefined();
+  it("reads the deprecated GOOGLE_GENERATIVE_AI_API_KEY while GEMINI_API_KEY is unset", () => {
+    expect(keyOf({ GOOGLE_GENERATIVE_AI_API_KEY: "old" })).toBe("old");
+  });
+
+  it("prefers GEMINI_API_KEY when both are set, and the configured key over either", () => {
+    expect(keyOf({ GEMINI_API_KEY: "new", GOOGLE_GENERATIVE_AI_API_KEY: "old" })).toBe("new");
+    expect(keyOf({ GEMINI_API_KEY: "new" }, "configured")).toBe("configured");
   });
 });

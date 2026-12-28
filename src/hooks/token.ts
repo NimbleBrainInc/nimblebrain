@@ -7,7 +7,7 @@ import { publicOrigin } from "../oauth/public-origin.ts";
  * retire.
  *
  * It rides the SAME MAC envelope construction as the login assertion and the
- * tenant-key mint request (`signMacEnvelope` / `verifyMacEnvelope`), with its
+ * tenant-key mint request (`signMacEnvelope`), with its
  * own payload schema. One crypto construction, three schemas — not three
  * constructions.
  *
@@ -166,7 +166,7 @@ export function readHookTokenKeys(
 export const HOOKS_PATH_PREFIX = "/v1/hooks";
 
 /**
- * Build the URL handed to a server's `register_tool`.
+ * Build the URL handed to a server's `registerTool`.
  *
  * Origin comes from `publicOrigin()` — config-derived, never request-derived —
  * for the same reason every other outward-facing URL does: a host-header-derived

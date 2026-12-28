@@ -8,6 +8,24 @@ export class RunInProgressError extends Error {
 }
 
 /**
+ * The reason a run the door held to a time limit ends with: a run on a runtime
+ * that takes a per-run model credential, with no limit of its own, is held to
+ * the installation's longest run, because its credential lasts no longer.
+ */
+export class RunDeadlineExceededError extends Error {
+  readonly code = "run_deadline_exceeded";
+  constructor(
+    public readonly runtime: string,
+    public readonly limitMs: number,
+  ) {
+    super(
+      `The run on agent runtime ${runtime} reached its ${Math.round(limitMs / 1000)}s limit (runs.maxRunDurationMs) and was stopped`,
+    );
+    this.name = "RunDeadlineExceededError";
+  }
+}
+
+/**
  * Thrown when a caller attempts to read or write a conversation they
  * don't own. Conversations are single-owner: the conversation's
  * `ownerId` must match the requesting identity.
@@ -51,6 +69,20 @@ export class ConversationNotFoundError extends Error {
 }
 
 /**
+ * Thrown when a chat is asked of an instance that offers none: no plugin
+ * implements the conversations contract, so there is nowhere to keep a
+ * conversation (ADR-0076, chat is derived from the contract). The HTTP layer
+ * answers it `404 chat_disabled`, and every chat route refuses it up front.
+ */
+export class ChatDisabledError extends Error {
+  readonly code = "chat_disabled";
+  constructor() {
+    super("Chat is turned off on this instance: no plugin implements the conversations contract.");
+    this.name = "ChatDisabledError";
+  }
+}
+
+/**
  * Thrown when the owner of a conversation tries to RESUME it but is no longer a
  * member of the workspace the conversation lives in. A conversation is sealed to
  * its workspace (its tools/skills/apps resolve there), so resuming it as a
@@ -77,13 +109,13 @@ export class ConversationWorkspaceAccessDeniedError extends ConversationAccessDe
 }
 
 /**
- * Thrown by `executeTask` when a task fires but its owner is no longer a
- * member of the task's provenance workspace. A task runs *as its
- * owner*, walled to the workspace it was created in — so a removed owner must
- * not keep acting in that workspace (the tasks analog of the conversation
- * resume gate). The stable `code` lets the tasks scheduler recognize this
- * outcome and record the run as **skipped** (not a failure — no consecutive-error
- * count, no auto-disable) so the task self-heals if the owner is re-added.
+ * Thrown by `executeTask` when a task fires but its owner is no longer an
+ * active member of the task's provenance workspace: removed from it, or
+ * deactivated. A task runs *as its owner*, walled to the workspace it was
+ * created in — so such an owner must not keep acting in that workspace (the
+ * tasks analog of the conversation resume gate). The run worker reports it as
+ * `not_started` with `membership_revoked`, which the tasks contract answers by
+ * disabling the definition until a grant-marked call re-enables it.
  */
 export class WorkspaceMembershipRevokedError extends Error {
   readonly code = "workspace_membership_revoked";
@@ -91,7 +123,7 @@ export class WorkspaceMembershipRevokedError extends Error {
     public readonly userId: string,
     public readonly workspaceId: string,
   ) {
-    super(`User ${userId} is no longer a member of workspace ${workspaceId}`);
+    super(`User ${userId} is not an active member of workspace ${workspaceId}`);
     this.name = "WorkspaceMembershipRevokedError";
   }
 }
@@ -100,9 +132,9 @@ export class WorkspaceMembershipRevokedError extends Error {
  * Thrown when an unattended run's `allowedTools` names tools that nothing the
  * run can reach matches: their connector is missing, disconnected, or not
  * running. The owner declared those tools as the run's job, so the run cannot
- * do it, and it is refused before its first model call. The stable `code` lets
- * the tasks scheduler record the run as a **failure**, which a run that never
- * attempted the tool would otherwise not be (it ends normally and reads
+ * do it, and it is refused before its first model call. The run worker reports
+ * it as `not_started` with `tools_unavailable`, a failure, which a run that
+ * never attempted the tool would otherwise not be (it ends normally and reads
  * Succeeded).
  */
 export class DeclaredToolsUnavailableError extends Error {
@@ -119,35 +151,36 @@ export class DeclaredToolsUnavailableError extends Error {
 }
 
 /**
- * Thrown when a conversation file on disk fails the ownership invariant
- * check at load time — specifically, a pre-migration file that lacks
- * `ownerId`. The store can't synthesize an owner safely and the chat
- * runtime can't authorize access on it.
- *
- * Operator action is manual: an ownerless file has no derivable owner, so no
- * migration could recover it — such files predate the ownership invariant and
- * were skipped by the one-time workspace migration rather than guessed at.
- * Recovery is to stamp an `ownerId` on the file's
- * line-1 metadata (when the owner is known) or remove the file. Without this
- * typed error, the unwrapped `Error("missing ownerId in ...")` from
- * `event-sourced-store` bubbles to `handleChatStart` as a 500; with it, the HTTP
- * layer returns a clean `422 conversation_corrupted` that explains the triage.
+ * Thrown before an unattended run's first model call when a skill it declares
+ * (`TaskRequest.skills`) is not one its workspace offers: unknown, disabled, or
+ * published by a connector that is gone. Left to run, it would do its job
+ * without the guidance the owner named for it.
+ */
+export class DeclaredSkillsUnavailableError extends Error {
+  readonly code = "declared_skills_unavailable";
+  constructor(public readonly skills: readonly string[]) {
+    super(
+      `Declared skill${skills.length === 1 ? "" : "s"} unavailable: ${skills.join(", ")}. ` +
+        `The task's workspace offers no skill by ${skills.length === 1 ? "that name" : "those names"}, ` +
+        `so the run did not start.`,
+    );
+    this.name = "DeclaredSkillsUnavailableError";
+  }
+}
+
+/**
+ * Thrown when the conversations plugin holds a conversation it cannot read
+ * (the contract's `conversation_corrupted`). The HTTP layer answers it
+ * `422 conversation_corrupted`: the request is well-formed, but the stored
+ * conversation cannot serve it until its storage is repaired or it is deleted.
  */
 export class ConversationCorruptedError extends Error {
   readonly code = "conversation_corrupted";
   constructor(
     public readonly conversationId: string,
-    public readonly reason: "missing_owner" | "missing_model",
+    detail: string,
   ) {
-    super(
-      reason === "missing_owner"
-        ? `Conversation ${conversationId} is corrupted (${reason}): the file predates the ` +
-            `ownership invariant and has no ownerId. No migration stamps these — add an ownerId ` +
-            `to its line-1 metadata or remove the file.`
-        : `Conversation ${conversationId} is corrupted (${reason}): the file predates the ` +
-            `model binding and has no model. Add a provider-qualified model to its line-1 ` +
-            `metadata or remove the file.`,
-    );
+    super(`Conversation ${conversationId} cannot be read: ${detail}`);
     this.name = "ConversationCorruptedError";
   }
 }
@@ -173,11 +206,74 @@ export class ModelNotAllowedError extends Error {
   constructor(
     public readonly model: string,
     public readonly configuredProviders: string[],
+    /** Why, and what to do, when the default reason does not say it. */
+    message?: string,
   ) {
     super(
-      `Model "${model}" is not permitted. Either its provider is not configured or it is not in the allowlist. ` +
-        `Configured providers: ${configuredProviders.join(", ") || "(none)"}`,
+      message ??
+        `Model "${model}" is not permitted. Either its provider is not configured or it is not in the allowlist. ` +
+          `Configured providers: ${configuredProviders.join(", ") || "(none)"}`,
     );
     this.name = "ModelNotAllowedError";
+  }
+}
+
+/** A run term only the model gateway's grant can hold. */
+export type BudgetTerm = "spend_accounts" | "max_run_input_tokens";
+
+function budgetOf(term: BudgetTerm): string {
+  return term === "spend_accounts" ? "spend accounts" : "an input-token cap";
+}
+
+/**
+ * Thrown at the door, before a run starts, when the run has a spend budget
+ * (spend accounts or an input-token cap) and the installation has no model
+ * gateway to hold the run to its grant (ADR-0086, ADR-0088). Retrying cannot fix it: the installation needs a
+ * gateway, or the run must drop its budget. `code` reaches the chat as the
+ * stream error's code, so the chat states the fix and offers no retry.
+ */
+export class BudgetNeedsGatewayError extends Error {
+  readonly code = "budget_needs_gateway";
+  constructor(public readonly term: BudgetTerm) {
+    super(
+      `This run has a spend budget (${budgetOf(term)}), and this installation has no model gateway to hold it. Configure execution.modelGateway, or remove the budget.`,
+    );
+    this.name = "BudgetNeedsGatewayError";
+  }
+}
+
+/**
+ * Thrown at the door, before a run starts, when the run has a spend budget and
+ * the installation has a model gateway that does not hold the default agent
+ * runtime's runs to a grant: the gateway has not said it enforces grants (its
+ * `GET /providers` answer carries no `"grants": true`), or the runtime takes no
+ * model credential from the door (ADR-0063, ADR-0088). Configuring a gateway is
+ * not the fix, so the message says what is. `transient` when a later run may
+ * be held: the default takes the run's model credential and the gateway has not
+ * yet said whether it enforces grants.
+ */
+export class BudgetNeedsGrantsError extends Error {
+  readonly code = "budget_needs_grants";
+  constructor(
+    public readonly term: BudgetTerm,
+    public readonly transient: boolean,
+  ) {
+    super(
+      `This run has a spend budget (${budgetOf(term)}), and the model gateway does not hold the default agent runtime's runs to a grant. Run a model gateway that enforces grants, with an agent runtime that takes the run's model credential, or remove the budget.`,
+    );
+    this.name = "BudgetNeedsGrantsError";
+  }
+}
+
+/**
+ * Thrown at the door, before a run starts, when its description names labels
+ * out of bounds (`checkRunLabels`, `src/runtime/labels.ts`). The source chose
+ * them, so retrying the same description cannot fix it.
+ */
+export class RunLabelsInvalidError extends Error {
+  readonly code = "run_labels_invalid";
+  constructor(public readonly reason: string) {
+    super(`The run's labels are out of bounds: ${reason}, so the run did not start.`);
+    this.name = "RunLabelsInvalidError";
   }
 }

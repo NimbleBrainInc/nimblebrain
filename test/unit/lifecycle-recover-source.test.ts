@@ -1,10 +1,9 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
 import type { ConnectorInstance, ConnectorRef } from "../../src/connectors/runtime/types.ts";
-import type { EngineEvent, EventSink, ToolResult } from "../../src/engine/types.ts";
+import type { EventSink, RunEvent, ToolResult } from "../../src/run/types.ts";
 import { ToolRegistry } from "../../src/tools/registry.ts";
 import type { Tool, ToolSource } from "../../src/tools/types.ts";
-import { legacyConnectorRef } from "../helpers/connector-fixtures.ts";
 
 /**
  * Coverage for `ConnectorLifecycleManager.tryRecoverSource` — the best-effort,
@@ -18,8 +17,8 @@ import { legacyConnectorRef } from "../helpers/connector-fixtures.ts";
  */
 
 class CapturingSink implements EventSink {
-  events: EngineEvent[] = [];
-  emit(event: EngineEvent): void {
+  events: RunEvent[] = [];
+  emit(event: RunEvent): void {
     this.events.push(event);
   }
 }
@@ -103,13 +102,6 @@ describe("ConnectorLifecycleManager.tryRecoverSource", () => {
   test("returns false when no instance is installed for the source", async () => {
     const callCount = spyEnsure(lifecycle, async () => {});
     expect(await lifecycle.tryRecoverSource("ghost", WS, WORK_DIR)).toBe(false);
-    expect(callCount()).toBe(0);
-  });
-
-  test("returns false for a non-URL (named/stdio) ref without attempting a re-spawn", async () => {
-    seedInstance(lifecycle, "stdio", legacyConnectorRef({ name: "@scope/stdio" }));
-    const callCount = spyEnsure(lifecycle, async () => {});
-    expect(await lifecycle.tryRecoverSource("stdio", WS, WORK_DIR)).toBe(false);
     expect(callCount()).toBe(0);
   });
 

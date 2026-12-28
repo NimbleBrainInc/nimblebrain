@@ -1,6 +1,6 @@
 import { ChevronRight, FileText } from "lucide-react";
 import { useArtifactPanel } from "../context/ArtifactPanelContext";
-import { isMarkdownMime, normalizeMime } from "../lib/artifact-kind";
+import { isMarkdownMime, isTableMime, normalizeMime } from "../lib/artifact-kind";
 
 export interface ArtifactChipProps {
   /** Server/app that owns the resource — forwarded to the document panel. */
@@ -19,6 +19,7 @@ export interface ArtifactChipProps {
 function kindLabel(mimeType: string | undefined): string {
   if (isMarkdownMime(mimeType)) return "Report";
   if (normalizeMime(mimeType) === "text/plain") return "Text document";
+  if (isTableMime(mimeType)) return "Table";
   return "Document";
 }
 

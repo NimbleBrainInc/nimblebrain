@@ -9,7 +9,13 @@
 // ---------------------------------------------------------------------------
 
 import { describe, expect, test } from "bun:test";
-import { isDocumentArtifact, isMarkdownMime, normalizeMime } from "./artifact-kind";
+import {
+  downloadFilename,
+  isDocumentArtifact,
+  isMarkdownMime,
+  isTableMime,
+  normalizeMime,
+} from "./artifact-kind";
 
 describe("isDocumentArtifact", () => {
   test("a no-mime resource_link does NOT route to the document panel", () => {
@@ -27,6 +33,19 @@ describe("isDocumentArtifact", () => {
     expect(isDocumentArtifact("text/markdown; charset=utf-8")).toBe(true);
     expect(isDocumentArtifact("TEXT/PLAIN")).toBe(true);
     expect(isDocumentArtifact("  text/markdown  ")).toBe(true);
+  });
+
+  test("a table stored as text routes to the document panel, never printed in the stream", () => {
+    expect(isDocumentArtifact("text/csv")).toBe(true);
+    expect(isDocumentArtifact("text/tab-separated-values; charset=utf-8")).toBe(true);
+    expect(isTableMime("text/csv")).toBe(true);
+    expect(isTableMime("text/plain")).toBe(false);
+  });
+
+  test("a workbook is not text, so it keeps the download card", () => {
+    const xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    expect(isDocumentArtifact(xlsx)).toBe(false);
+    expect(isTableMime(xlsx)).toBe(false);
   });
 
   test("binary / unknown types fall back to the inline preview", () => {
@@ -52,5 +71,27 @@ describe("normalizeMime", () => {
     expect(normalizeMime("  text/plain ")).toBe("text/plain");
     expect(normalizeMime(undefined)).toBeUndefined();
     expect(normalizeMime("")).toBeUndefined();
+  });
+});
+
+describe("downloadFilename", () => {
+  test("a name that ends in a document extension is kept", () => {
+    expect(downloadFilename("files://fl_1", "ledger.csv", "text/csv")).toBe("ledger.csv");
+    expect(downloadFilename("files://fl_1", "rows.TSV", "text/tab-separated-values")).toBe(
+      "rows.TSV",
+    );
+    expect(downloadFilename("files://fl_1", "notes.md", "text/markdown")).toBe("notes.md");
+  });
+
+  test("a name with none gets the extension its MIME implies", () => {
+    expect(downloadFilename("files://fl_1", "Ledger", "text/csv; charset=utf-8")).toBe(
+      "Ledger.csv",
+    );
+    expect(downloadFilename("files://fl_1", "Rows", "text/tab-separated-values")).toBe("Rows.tsv");
+    expect(downloadFilename("files://fl_1", "Notes", "text/plain")).toBe("Notes.txt");
+    expect(downloadFilename("files://fl_1", "report.final", "text/markdown")).toBe(
+      "report.final.md",
+    );
+    expect(downloadFilename("files://fl_1", undefined, undefined)).toBe("fl_1.md");
   });
 });

@@ -6,8 +6,7 @@
 //      views (Conversations / Tasks / Files) routed to `/w/<slug>/<view>`,
 //      and its apps routed to `/w/<slug>/app/<route>`. No other
 //      workspace appears in it.
-//   2. The app quick-list caps at MAX_INLINE_APPS with a View-all overflow to
-//      the workspace overview.
+//   2. The app list shows every app, with no cap or overflow link.
 //   3. The switcher's trigger names the focused workspace. Opened, it lists
 //      every workspace alphabetically with the focused one selected, and the
 //      filter box narrows the list.
@@ -16,14 +15,13 @@
 //      firing the setter (equality guard). Enter picks the highlighted match.
 //   5. The footer opens the focused workspace's settings and the new-workspace
 //      page.
-//   6. Collapsed, the nav renders the same destinations icon-only.
-//   7. The APPS header carries a "+" to the connector catalog for a member
-//      who may write the workspace, even before any app is installed, and
-//      no "+" for anyone else.
-//   8. Installed connectors with no view share one row under the apps, to the
-//      installed list; one with a view is never counted there.
-//   9. With nothing installed, the expanded APPS section shows an "Add an app"
-//      row to the catalog, once the installed list names this workspace.
+//   6. Collapsed, the nav renders the same destinations icon-only; an app with
+//      several views opens a menu of them from its icon.
+//   7. APPS lists only apps (connectors that place a view). An installed
+//      connector with no view is not in the sidebar at all (Plugins lists it),
+//      APPS has no "+", and with no apps there is no APPS section.
+//   8. Choosing an app's view opens it at its home, the one already on screen
+//      included: the link carries the view's own address as the app target.
 // ---------------------------------------------------------------------------
 
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
@@ -56,10 +54,10 @@ const { ShellProvider } = await import("../context/ShellContext");
 const { WorkspaceAppIconsContext } = await import("../context/WorkspaceAppIconsContext");
 const { WorkspaceNav } = await import("../components/shell/WorkspaceNav");
 const { WorkspaceSwitcher } = await import("../components/shell/WorkspaceSwitcher");
-const { MAX_INLINE_APPS } = await import("../lib/workspace-apps");
 
 import type { InstalledConnector } from "../api/client";
 import type { WorkspaceInfo } from "../context/WorkspaceContext";
+import { appTargetFrom } from "../lib/open-app";
 import type { PlacementEntry } from "../types";
 
 interface Mounted {
@@ -70,10 +68,14 @@ interface Mounted {
 
 let mounted: Mounted | null = null;
 let navTarget = "/";
+let navState: unknown = null;
+let navKey = "";
 
 function NavigationProbe() {
   const location = useLocation();
   navTarget = location.pathname;
+  navState = location.state;
+  navKey = location.key;
   return null;
 }
 
@@ -214,6 +216,7 @@ function installedConnector(serverName: string, displayName = serverName): Insta
     scope: "workspace",
     interactive: false,
     toolCount: 1,
+    allowedTools: [],
     status: "ready",
   };
 }
@@ -307,7 +310,8 @@ describe("WorkspaceNav — the focused workspace only", () => {
       "/w/003eba8844413cd9/conversations",
       "/w/003eba8844413cd9/tasks",
       "/w/003eba8844413cd9/files",
-      "/w/003eba8844413cd9/settings/connectors/browse",
+      "/w/003eba8844413cd9/plugins",
+      "/w/003eba8844413cd9/skills",
       "/w/003eba8844413cd9/app/people",
       "/w/003eba8844413cd9/app/todos",
     ]);
@@ -333,26 +337,22 @@ describe("WorkspaceNav — the focused workspace only", () => {
 });
 
 // ---------------------------------------------------------------------------
-// (2) App quick-list cap + overflow
+// (2) App list: every app
 // ---------------------------------------------------------------------------
 
 describe("WorkspaceNav — app quick-list", () => {
-  test("caps apps at MAX_INLINE_APPS with a View-all overflow to the overview", async () => {
+  test("lists every app, however many, with no overflow link", async () => {
     mounted = await mount({
       workspaces: [HELIX],
       activeId: "ws_003eba8844413cd9",
       initialPath: "/w/003eba8844413cd9/",
-      placements: Array.from({ length: MAX_INLINE_APPS + 1 }, (_, i) =>
+      placements: Array.from({ length: 12 }, (_, i) =>
         appPlacement(`app-${i}`, { priority: (i + 1) * 10 }),
       ),
     });
 
-    expect(byTestId(mounted.container, "sidebar-workspace-app")).toHaveLength(MAX_INLINE_APPS);
-
-    const viewAll = byTestId(mounted.container, "sidebar-workspace-view-all");
-    expect(viewAll).toHaveLength(1);
-    expect(viewAll[0]?.textContent).toContain(`View all ${MAX_INLINE_APPS + 1} apps`);
-    expect(viewAll[0]?.getAttribute("href")).toBe("/w/003eba8844413cd9/");
+    expect(byTestId(mounted.container, "sidebar-workspace-app")).toHaveLength(12);
+    expect(byTestId(mounted.container, "sidebar-workspace-view-all")).toHaveLength(0);
   });
 
   test("the open app is the only one marked aria-current=page", async () => {
@@ -416,6 +416,39 @@ describe("WorkspaceNav — app quick-list", () => {
     const apps = byTestId(mounted.container, "sidebar-workspace-app");
     expect(apps).toHaveLength(2);
     expect(apps.filter((a) => a.hasAttribute("aria-current"))).toHaveLength(0);
+  });
+
+  test("choosing a view opens it at its home, the view already on screen included", async () => {
+    const people = [
+      appPlacement("people", { priority: 10, label: "Contacts", route: "people" }),
+      appPlacement("people", {
+        priority: 11,
+        label: "Organizations",
+        route: "people/organizations",
+        resourceUri: "ui://people/organizations",
+      }),
+    ];
+    mounted = await mount({
+      workspaces: [HELIX],
+      activeId: "ws_003eba8844413cd9",
+      initialPath: "/w/003eba8844413cd9/app/people/organizations",
+      placements: [...people, appPlacement("todos", { priority: 20 })],
+    });
+
+    // The view on screen: same route, so only the target asks the app for its home, and
+    // a new navigation key is what makes the host deliver it again.
+    const before = navKey;
+    const current = byTestId(mounted.container, "sidebar-workspace-app-view")[1];
+    await act(async () => current?.click());
+    expect(navTarget).toBe("/w/003eba8844413cd9/app/people/organizations");
+    expect(appTargetFrom(navState)).toBe("ui://people/organizations");
+    expect(navKey).not.toBe(before);
+
+    // Another app's row opens its first view at that view's home.
+    const todos = byTestId(mounted.container, "sidebar-workspace-app")[1];
+    await act(async () => todos?.click());
+    expect(navTarget).toBe("/w/003eba8844413cd9/app/todos");
+    expect(appTargetFrom(navState)).toBe("ui://todos/main");
   });
 
   test("an app with several views is named by its connector, or its first view until that loads", async () => {
@@ -487,9 +520,8 @@ describe("WorkspaceNav — app quick-list", () => {
       ],
     });
 
-    // Five placements, three apps: all three fit under the cap of four.
+    // Five placements, three apps.
     expect(byTestId(mounted.container, "sidebar-workspace-app")).toHaveLength(3);
-    expect(byTestId(mounted.container, "sidebar-workspace-view-all")).toHaveLength(0);
   });
 
   test("collapsed, an app with several views is one icon, marked when a view is open", async () => {
@@ -514,16 +546,65 @@ describe("WorkspaceNav — app quick-list", () => {
     expect(byTestId(mounted.container, "sidebar-workspace-app-view")).toHaveLength(0);
   });
 
-  test("no overflow link when apps fit within the cap", async () => {
+  test("collapsed, an app with several views opens a menu of them, and choosing one goes there", async () => {
+    mounted = await mount({
+      workspaces: [HELIX],
+      activeId: "ws_003eba8844413cd9",
+      initialPath: "/w/003eba8844413cd9/app/people/organizations",
+      collapsed: true,
+      installed: [installedConnector("people", "People")],
+      placements: [
+        appPlacement("people", { priority: 10, label: "Contacts", route: "people" }),
+        appPlacement("people", {
+          priority: 11,
+          label: "Organizations",
+          route: "people/organizations",
+          resourceUri: "ui://people/organizations",
+        }),
+        appPlacement("people", {
+          priority: 12,
+          label: "Opportunities",
+          route: "people/opportunities",
+          resourceUri: "ui://people/opportunities",
+        }),
+      ],
+    });
+
+    // The icon is a menu trigger named by the app, not a link to its first view.
+    const trigger = byTestId(mounted.container, "sidebar-workspace-app")[0];
+    expect(trigger?.tagName).toBe("BUTTON");
+    expect(trigger?.getAttribute("aria-label")).toBe("People");
+    await click(trigger);
+
+    // The menu (in a portal) lists every view; the one on screen is marked.
+    const menu = byTestId(document.body, "sidebar-workspace-app-menu")[0];
+    expect(menu?.textContent).toContain("People");
+    const items = byTestId(document.body, "sidebar-workspace-app-menu-view");
+    expect(items.map((i) => i.textContent)).toEqual(["Contacts", "Organizations", "Opportunities"]);
+    expect(items.map((i) => i.getAttribute("href"))).toEqual([
+      "/w/003eba8844413cd9/app/people",
+      "/w/003eba8844413cd9/app/people/organizations",
+      "/w/003eba8844413cd9/app/people/opportunities",
+    ]);
+    expect(items.map((i) => i.getAttribute("aria-current"))).toEqual([null, "page", null]);
+
+    // Choosing a view opens it at its home.
+    await click(items[2]);
+    expect(navTarget).toBe("/w/003eba8844413cd9/app/people/opportunities");
+    expect(appTargetFrom(navState)).toBe("ui://people/opportunities");
+  });
+
+  test("collapsed, an app with one view stays a link to it", async () => {
     mounted = await mount({
       workspaces: [HELIX],
       activeId: "ws_003eba8844413cd9",
       initialPath: "/w/003eba8844413cd9/",
-      placements: [appPlacement("collateral"), appPlacement("salesforce")],
+      collapsed: true,
+      placements: [appPlacement("todos", { priority: 20 })],
     });
-
-    expect(byTestId(mounted.container, "sidebar-workspace-app")).toHaveLength(2);
-    expect(byTestId(mounted.container, "sidebar-workspace-view-all")).toHaveLength(0);
+    const app = byTestId(mounted.container, "sidebar-workspace-app")[0];
+    expect(app?.tagName).toBe("A");
+    expect(app?.getAttribute("href")).toBe("/w/003eba8844413cd9/app/todos");
   });
 });
 
@@ -562,23 +643,6 @@ describe("WorkspaceNav — pinned apps", () => {
 
     await pin("outbound");
     expect(routes()).toEqual(["tasks", "crm", "outbound"]);
-  });
-
-  test("a pinned app past the inline cap is shown", async () => {
-    localStorage.setItem("nb:pinned-apps:ws_003eba8844413cd9", JSON.stringify(["last"]));
-    mounted = await mount({
-      workspaces: [HELIX],
-      activeId: "ws_003eba8844413cd9",
-      initialPath: "/w/003eba8844413cd9/",
-      placements: [
-        ...Array.from({ length: MAX_INLINE_APPS }, (_, i) =>
-          appPlacement(`app-${i}`, { priority: (i + 1) * 10 }),
-        ),
-        appPlacement("last", { priority: 999 }),
-      ],
-    });
-    expect(routes()[0]).toBe("last");
-    expect(routes()).toHaveLength(MAX_INLINE_APPS);
   });
 
   test("pins belong to one workspace", async () => {
@@ -626,79 +690,75 @@ describe("WorkspaceNav — pinned apps", () => {
   });
 });
 
-describe("WorkspaceNav — add a connector", () => {
-  test("the APPS header carries a + to the connector catalog", async () => {
+describe("WorkspaceNav — APPS lists only apps", () => {
+  test("installed connectors without a view get no row, and APPS has no +", async () => {
     mounted = await mount({
       workspaces: [HELIX],
       activeId: "ws_003eba8844413cd9",
       initialPath: "/w/003eba8844413cd9/",
       placements: [appPlacement("people")],
+      installed: [
+        installedConnector("people", "People"),
+        installedConnector("gmail", "Gmail"),
+        installedConnector("granola", "Granola"),
+      ],
     });
 
-    const add = byTestId(mounted.container, "sidebar-add-connector");
-    expect(add).toHaveLength(1);
-    expect(add[0]?.getAttribute("href")).toBe("/w/003eba8844413cd9/settings/connectors/browse");
-    expect(add[0]?.getAttribute("aria-label")).toBe("Add apps and tools");
-    expect(add[0]?.parentElement?.textContent).toBe("Apps");
+    const nav = byTestId(mounted.container, "sidebar-workspace-nav")[0];
+    expect(byTestId(mounted.container, "sidebar-workspace-app")).toHaveLength(1);
+    expect(nav?.textContent).toContain("Apps");
+    expect(nav?.textContent).not.toContain("Gmail");
+    expect(nav?.textContent).not.toContain("Granola");
+    expect(nav?.textContent).not.toMatch(/\d+ (more )?plugins?/);
+    // Plugins is the one way to the installed list; nothing in APPS adds.
+    expect(anchorHrefs(mounted.container).filter((h) => h.includes("/plugins"))).toEqual([
+      "/w/003eba8844413cd9/plugins",
+    ]);
   });
 
-  test("a workspace with no apps still shows APPS and its +", async () => {
-    mounted = await mount({
-      workspaces: [HELIX],
-      activeId: "ws_003eba8844413cd9",
-      initialPath: "/w/003eba8844413cd9/",
-    });
-
-    expect(byTestId(mounted.container, "sidebar-add-connector")).toHaveLength(1);
-    expect(byTestId(mounted.container, "sidebar-workspace-nav")[0]?.textContent).toContain("Apps");
+  test("no apps, no APPS section, whatever is installed", async () => {
+    for (const installed of [[], [installedConnector("gmail", "Gmail")], undefined]) {
+      mounted = await mount({
+        workspaces: [HELIX],
+        activeId: "ws_003eba8844413cd9",
+        initialPath: "/w/003eba8844413cd9/",
+        placements: IDENTITY_PLACEMENTS,
+        installed,
+      });
+      const nav = byTestId(mounted.container, "sidebar-workspace-nav")[0];
+      expect(nav?.textContent).not.toContain("Apps");
+      expect(nav?.textContent).not.toContain("Add an app");
+      expect(nav?.textContent).not.toContain("Gmail");
+      expect(anchorHrefs(mounted.container)).toEqual([
+        "/w/003eba8844413cd9/",
+        "/w/003eba8844413cd9/conversations",
+        "/w/003eba8844413cd9/tasks",
+        "/w/003eba8844413cd9/files",
+        "/w/003eba8844413cd9/plugins",
+        "/w/003eba8844413cd9/skills",
+      ]);
+      mounted.unmount();
+      mounted = null;
+    }
   });
 
-  test("a workspace with nothing installed shows an Add an app row", async () => {
+  test("collapsed with no apps, no divider and no add button", async () => {
     mounted = await mount({
       workspaces: [HELIX],
       activeId: "ws_003eba8844413cd9",
       initialPath: "/w/003eba8844413cd9/",
-      installed: [],
-    });
-
-    const empty = byTestId(mounted.container, "sidebar-workspace-apps-empty");
-    expect(empty).toHaveLength(1);
-    expect(empty[0]?.getAttribute("href")).toBe("/w/003eba8844413cd9/settings/connectors/browse");
-    expect(empty[0]?.textContent).toBe("Add an app");
-  });
-
-  test("no Add an app row before the installed list names this workspace", async () => {
-    mounted = await mount({
-      workspaces: [HELIX],
-      activeId: "ws_003eba8844413cd9",
-      initialPath: "/w/003eba8844413cd9/",
-    });
-
-    expect(byTestId(mounted.container, "sidebar-workspace-apps-empty")).toHaveLength(0);
-  });
-
-  test("no Add an app row once an app is installed, or when collapsed", async () => {
-    mounted = await mount({
-      workspaces: [HELIX],
-      activeId: "ws_003eba8844413cd9",
-      initialPath: "/w/003eba8844413cd9/",
-      placements: [appPlacement("people")],
-      installed: [installedConnector("people")],
-    });
-    expect(byTestId(mounted.container, "sidebar-workspace-apps-empty")).toHaveLength(0);
-    mounted.unmount();
-
-    mounted = await mount({
-      workspaces: [HELIX],
-      activeId: "ws_003eba8844413cd9",
-      initialPath: "/w/003eba8844413cd9/",
-      installed: [],
+      placements: IDENTITY_PLACEMENTS,
+      installed: [installedConnector("gmail", "Gmail")],
       collapsed: true,
     });
-    expect(byTestId(mounted.container, "sidebar-workspace-apps-empty")).toHaveLength(0);
+    const nav = byTestId(mounted.container, "sidebar-workspace-nav")[0];
+    expect(nav?.querySelector('[aria-hidden="true"].h-px')).toBeNull();
+    expect(
+      Array.from(nav!.getElementsByTagName("a")).map((a) => a.getAttribute("aria-label")),
+    ).toEqual(["Overview", "Conversations", "Tasks", "Files", "Plugins", "Skills"]);
   });
 
-  test("a member who cannot write the workspace gets no +", async () => {
+  test("a member who cannot write the workspace sees the same apps", async () => {
     mounted = await mount({
       workspaces: [ws({ id: "ws_003eba8844413cd9", name: "Helix", userRole: "member" })],
       activeId: "ws_003eba8844413cd9",
@@ -706,102 +766,7 @@ describe("WorkspaceNav — add a connector", () => {
       placements: [appPlacement("people")],
     });
 
-    expect(byTestId(mounted.container, "sidebar-add-connector")).toHaveLength(0);
     expect(byTestId(mounted.container, "sidebar-workspace-app")).toHaveLength(1);
-  });
-
-  test("no connectors without a view, no shared row", async () => {
-    mounted = await mount({
-      workspaces: [HELIX],
-      activeId: "ws_003eba8844413cd9",
-      initialPath: "/w/003eba8844413cd9/",
-      placements: [appPlacement("people")],
-      installed: [installedConnector("people")],
-    });
-
-    expect(byTestId(mounted.container, "sidebar-workspace-tools")).toHaveLength(0);
-    expect(anchorHrefs(mounted.container)).not.toContain("/w/003eba8844413cd9/settings/connectors");
-  });
-});
-
-describe("WorkspaceNav — connectors without a view", () => {
-  test("share one row after the apps, counting only those without a view", async () => {
-    mounted = await mount({
-      workspaces: [HELIX],
-      activeId: "ws_003eba8844413cd9",
-      initialPath: "/w/003eba8844413cd9/",
-      placements: [appPlacement("people")],
-      installed: [
-        installedConnector("people"),
-        installedConnector("gmail", "Gmail"),
-        installedConnector("granola", "Granola"),
-      ],
-    });
-
-    const row = byTestId(mounted.container, "sidebar-workspace-tools");
-    expect(row).toHaveLength(1);
-    expect(row[0]?.getAttribute("href")).toBe("/w/003eba8844413cd9/settings/connectors");
-    expect(row[0]?.textContent).toContain("2 more connected");
-    expect(row[0]?.getAttribute("title")).toBe("Gmail, Granola");
-    // After the apps.
-    const hrefs = anchorHrefs(mounted.container);
-    expect(hrefs.indexOf("/w/003eba8844413cd9/settings/connectors")).toBeGreaterThan(
-      hrefs.indexOf("/w/003eba8844413cd9/app/people"),
-    );
-  });
-
-  test("a single one is named; with no apps the count drops 'more'", async () => {
-    mounted = await mount({
-      workspaces: [HELIX],
-      activeId: "ws_003eba8844413cd9",
-      initialPath: "/w/003eba8844413cd9/",
-      installed: [installedConnector("gmail", "Gmail")],
-    });
-    expect(byTestId(mounted.container, "sidebar-workspace-tools")[0]?.textContent).toEndWith(
-      "Gmail",
-    );
-    mounted.unmount();
-
-    mounted = await mount({
-      workspaces: [HELIX],
-      activeId: "ws_003eba8844413cd9",
-      initialPath: "/w/003eba8844413cd9/",
-      installed: [installedConnector("gmail", "Gmail"), installedConnector("exa", "Exa")],
-    });
-    expect(byTestId(mounted.container, "sidebar-workspace-tools")[0]?.textContent).toEndWith(
-      "2 connected",
-    );
-  });
-
-  test("an app past the inline cap is still an app, not counted in the row", async () => {
-    const appNames = Array.from({ length: MAX_INLINE_APPS + 1 }, (_, i) => `app-${i}`);
-    mounted = await mount({
-      workspaces: [HELIX],
-      activeId: "ws_003eba8844413cd9",
-      initialPath: "/w/003eba8844413cd9/",
-      placements: appNames.map((name, i) => appPlacement(name, { priority: (i + 1) * 10 })),
-      installed: [
-        ...appNames.map((name) => installedConnector(name)),
-        installedConnector("gmail", "Gmail"),
-      ],
-    });
-
-    expect(byTestId(mounted.container, "sidebar-workspace-view-all")).toHaveLength(1);
-    expect(byTestId(mounted.container, "sidebar-workspace-tools")[0]?.textContent).toEndWith(
-      "Gmail",
-    );
-  });
-
-  test("no row while the installed list still names another workspace", async () => {
-    mounted = await mount({
-      workspaces: [HELIX, ACME],
-      activeId: "ws_003eba8844413cd9",
-      initialPath: "/w/003eba8844413cd9/",
-      installed: [installedConnector("gmail", "Gmail")],
-      installedFor: ACME.id,
-    });
-
-    expect(byTestId(mounted.container, "sidebar-workspace-tools")).toHaveLength(0);
   });
 });
 
@@ -937,6 +902,20 @@ describe("WorkspaceSwitcher — footer", () => {
 
     expect(mounted.navigationTarget()).toBe("/org/workspaces");
   });
+
+  test("its footer is the focused workspace's settings and New workspace, and nothing else", async () => {
+    mounted = await mount({
+      workspaces: [MINE, HELIX],
+      activeId: "ws_003eba8844413cd9",
+      initialPath: "/w/003eba8844413cd9/",
+    });
+    await openSwitcher();
+
+    expect(buttons(document.body, "workspace-switcher-settings")).toHaveLength(1);
+    expect(buttons(document.body, "workspace-switcher-new")).toHaveLength(1);
+    expect(buttons(document.body, "workspace-switcher-home")).toHaveLength(0);
+    expect(buttons(document.body, "workspace-switcher-default")).toHaveLength(0);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -961,11 +940,12 @@ describe("WorkspaceNav — collapsed", () => {
       "Conversations",
       "Tasks",
       "Files",
+      "Plugins",
+      "Skills",
       "people",
-      "Add apps and tools",
     ]);
     // Icon-only: no visible labels in the rail.
-    for (const label of ["Overview", "Conversations", "Apps"]) {
+    for (const label of ["Overview", "Conversations", "Plugins", "Skills", "Apps"]) {
       expect(nav?.textContent).not.toContain(label);
     }
   });

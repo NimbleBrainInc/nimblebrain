@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { Breadcrumb, ErrorEvent } from "@sentry/bun";
 import {
+  DATA_COLLECTION,
   resolveSentryConfig,
   scrubBreadcrumb,
   scrubEvent,
@@ -93,25 +94,26 @@ describe("scrubBreadcrumb", () => {
   });
 
   it("strips query strings from breadcrumb URLs, keeping the path", () => {
-    const crumb = {
+    const crumb: Breadcrumb = {
       category: "http",
       data: { url: "https://api.anthropic.com/v1/messages?token=sk-abc&id=ws_0002ee92e8791c13" },
-    } as unknown as Breadcrumb;
+    };
     expect(scrubBreadcrumb(crumb)?.data?.url).toBe("https://api.anthropic.com/v1/messages");
   });
 
   it("keeps non-console crumbs without a URL untouched", () => {
-    const crumb = {
+    const crumb: Breadcrumb = {
       category: "navigation",
       data: { from: "/a", to: "/b" },
-    } as unknown as Breadcrumb;
+    };
     expect(scrubBreadcrumb(crumb)).toEqual(crumb);
   });
 });
 
 describe("scrubEvent", () => {
   it("strips request headers, cookies, body, and query string", () => {
-    const event = {
+    const event: ErrorEvent = {
+      type: undefined,
       request: {
         url: "https://x/y",
         cookies: { session: "secret" },
@@ -119,7 +121,7 @@ describe("scrubEvent", () => {
         data: { prompt: "private" },
         query_string: "wsId=ws_00032b8b4d0438d3",
       },
-    } as unknown as ErrorEvent;
+    };
 
     const out = scrubEvent(event);
 
@@ -132,22 +134,57 @@ describe("scrubEvent", () => {
   });
 
   it("strips a query string embedded in request.url (symmetric with breadcrumbs)", () => {
-    const event = {
+    const event: ErrorEvent = {
+      type: undefined,
       request: { url: "https://api/v1/x?token=sk-abc&id=ws_0002ee92e8791c13" },
-    } as unknown as ErrorEvent;
+    };
     expect(scrubEvent(event).request?.url).toBe("https://api/v1/x");
   });
 
   it("reduces user to the opaque id, dropping email/username/ip", () => {
-    const event = {
+    const event: ErrorEvent = {
+      type: undefined,
       user: { id: "u_1", email: "a@b.co", username: "alice", ip_address: "1.2.3.4" },
-    } as unknown as ErrorEvent;
+    };
 
     expect(scrubEvent(event).user).toEqual({ id: "u_1" });
   });
 
   it("leaves an empty user object when there is no id", () => {
-    const event = { user: { email: "a@b.co" } } as unknown as ErrorEvent;
+    const event: ErrorEvent = { type: undefined, user: { email: "a@b.co" } };
     expect(scrubEvent(event).user).toEqual({});
+  });
+});
+
+describe("DATA_COLLECTION", () => {
+  it("collects no cookies or headers, so a credential cookie never reaches a span", () => {
+    expect(DATA_COLLECTION.cookies).toBe(false);
+    expect(DATA_COLLECTION.httpHeaders).toBe(false);
+  });
+
+  it("collects no request content or identity", () => {
+    expect(DATA_COLLECTION.userInfo).toBe(false);
+    expect(DATA_COLLECTION.httpBodies).toEqual([]);
+    expect(DATA_COLLECTION.urlQueryParams).toBe(false);
+    expect(DATA_COLLECTION.databaseQueryData).toBe(false);
+    expect(DATA_COLLECTION.genAI).toEqual({ inputs: false, outputs: false });
+    expect(DATA_COLLECTION.graphQL).toEqual({ document: false, variables: false });
+  });
+
+  it("sets every field, since a field left out defaults to collecting everything", () => {
+    expect(Object.keys(DATA_COLLECTION).sort()).toEqual(
+      [
+        "cookies",
+        "databaseQueryData",
+        "frameContextLines",
+        "genAI",
+        "graphQL",
+        "httpBodies",
+        "httpHeaders",
+        "stackFrameVariables",
+        "urlQueryParams",
+        "userInfo",
+      ].sort(),
+    );
   });
 });

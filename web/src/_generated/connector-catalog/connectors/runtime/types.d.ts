@@ -4,36 +4,35 @@
  */
 import type { HookDeclaration } from "../../hooks/types.ts";
 import type { NotificationsDeclaration } from "../../notifications/types.ts";
+import type { ConnectorUiMeta, PlacementDeclaration } from "../../run/event-fields.ts";
 import type { CredentialRef, CredentialValue } from "../../tools/credential-ref.ts";
 import type { Connection, ConnectionState } from "./connection.ts";
+export type { ConnectorUiMeta, PlacementDeclaration } from "../../run/event-fields.ts";
 /**
- * Declaration of a UI placement in the shell layout.
+ * A delivery a server offers: one call of one of its own tools that a scheduled
+ * task can make after each completed run to send its result somewhere (CONTRACT.md
+ * §5.9 of the tasks contract). It grants nothing: the host shows it to a person as
+ * a switch on a task's page, and only their switch writes it into the task's
+ * `deliver` and `allowedTools`.
  *
- * Sidebar slot convention:
- *   "sidebar" (priority < 10)  → ungrouped core nav (Conversations, Files, Tasks)
- *   "sidebar" (priority >= 10) → grouped under "general"
- *   "sidebar.<group>"          → named group with label (e.g., "sidebar.apps" → "Apps")
- *   "sidebar.bottom"           → pinned to bottom zone
- *   "main"                     → app route (page content, not a nav item)
- *   "settings"                 → the component rendered on the connector's settings page.
- *                                Claims no navigation. The host renders the first by
- *                                priority; `route` and `label` are ignored.
+ * `tool` is a bare name on THIS server. The host qualifies it with the server's
+ * own name, so an offer can never name another server's tool.
  */
-export interface PlacementDeclaration {
-    /** Which slot this UI fills (e.g., "sidebar", "sidebar.apps", "sidebar.bottom", "main", "settings"). */
-    slot: string;
-    /** ui:// resource URI served by this MCP server. */
-    resourceUri: string;
-    /** Display priority within the slot (lower = higher). Default: 100. For sidebar: 0-9 = ungrouped core nav, 10+ = grouped. */
-    priority?: number;
-    /** Human-readable label (for sidebar items, tabs, etc.). */
-    label?: string;
-    /** Lucide icon name, shown on a `sidebar.bottom` entry. A connector's other sidebar entries show its catalog `icons`. */
-    icon?: string;
-    /** Route path. Registers as /app/<path> (or "/" for Home). Works in sidebar and main slots. */
-    route?: string;
-    /** Size hint for the slot renderer. */
-    size?: "compact" | "full" | "auto";
+export interface DeliveryOfferDeclaration {
+    /** Unique among this server's offers; lowercase letters, digits, `-` and `_`. */
+    id: string;
+    /** What it does, in a person's words: "Email me the result". */
+    label: string;
+    /** The bare name of the tool on this server that delivers. */
+    tool: string;
+    /**
+     * The tool's arguments. Its strings may use `{{task}}`, `{{headline}}`,
+     * `{{output}}` and `{{link}}`, which are filled in per run, and no other
+     * `{{name}}`.
+     */
+    input?: Record<string, unknown>;
+    /** A sentence more, when the label needs one. */
+    description?: string;
 }
 /** Resolved placement entry — PlacementDeclaration + the server it belongs to. */
 export interface PlacementEntry extends PlacementDeclaration {
@@ -41,10 +40,6 @@ export interface PlacementEntry extends PlacementDeclaration {
     priority: number;
     /** Workspace ID this placement belongs to (undefined = global/protected). */
     wsId?: string;
-}
-/** UI metadata stored on a connector entry (from the catalog's host block). */
-export interface ConnectorUiMeta {
-    placements?: PlacementDeclaration[];
 }
 /** Transport configuration for remote MCP servers (url-based connectors). */
 export interface RemoteTransportConfig {
@@ -95,21 +90,30 @@ export interface RemoteTransportConfig {
     sessionId?: string;
 }
 /**
- * One materialized connector-skill overlay bound to a connector. Recorded on
- * the connector's `ConnectorRef.skillsLock` at install so the dedupe path can tell a
- * connector HAS a curated overlay (skip its `skill://<name>/SKILL.md`), and so the binding
- * is auditable. Cleanup on uninstall is keyed on `serverName` (it removes the
- * whole `connector-skills/<server>/` dir), not on these entries.
+ * One skill a catalog install bound to a connector before installed-plugin
+ * records existed (ADR-0068), as that install recorded it on
+ * `ConnectorRef.skillsLock`. Nothing writes one now. Boot adoption
+ * (`src/tools/plugin-adopt.ts`) reads `plugin` and `server` as the
+ * connector's catalog provenance and drops the lock when it adopts the
+ * connector into a plugin; nothing else reads it.
+ *
+ * A lock written while skills came from the connector-skills repo carries
+ * `identity` instead of `plugin`/`server`/`skill`/`digest`, so it is no
+ * provenance and its connector is never adopted.
  */
 export interface ConnectorSkillLockEntry {
-    /** Overlay identity used for the lookup (e.g. `gmail`). */
-    identity: string;
-    /** Pinned overlay-repo version the overlay was fetched at. */
+    /** The plugin carrying the skill, as `name@catalog` (`gmail@nimblebrain`). */
+    plugin?: string;
+    /** Registry name of the server the skill is bound to (`com.google/gmail`). */
+    server?: string;
+    /** The skill's name in its plugin. */
+    skill?: string;
+    /** The catalog pin the skill was resolved at. */
     version: string;
-    /** sha256 (hex) of the fetched overlay body — tamper-evidence. */
+    /** sha256 (hex) of the plugin archive the skill was read from. */
+    digest?: string;
+    /** sha256 (hex) of the SKILL.md. */
     sha: string;
-    /** Materialized skill file location — recorded for traceability / debugging. */
-    path: string;
 }
 /**
  * Reference to a remote MCP server. One shape: a URL plus the transport,
@@ -126,7 +130,7 @@ export type ConnectorRef = {
     serverName: string;
     transport?: RemoteTransportConfig;
     ui?: ConnectorUiMeta | null;
-    /** Materialized connector-skill overlays bound to this connector. */
+    /** A pre-record catalog install's binding, read only as provenance by boot adoption. */
     skillsLock?: ConnectorSkillLockEntry[];
     /**
      * OAuth identity scope for this URL connector. `"workspace"` is the
@@ -203,7 +207,44 @@ export type ConnectorRef = {
      * the kernel never reads. Read it through `brokeredRef()` (`./brokered.ts`).
      */
     brokered?: BrokeredRef;
+    /**
+     * The connectors in this workspace this connector may receive records from
+     * through record arguments, by server name, when its catalog entry grants
+     * record arguments (ADR-0058). Absent means every connector in the
+     * workspace; an empty list revokes the grant. A workspace admin sets it with
+     * `manage_connectors set_record_sources`. Without the catalog grant it grants
+     * nothing.
+     */
+    recordSources?: string[];
+    /**
+     * How to show a connector no catalog entry names, from the server's own
+     * Server Card at a `direct-url` install (ADR-0065). Advisory and
+     * display-only: a catalog entry naming the connector wins, and a title the
+     * live connection reports wins over this one.
+     */
+    display?: ConnectorDisplay;
+    /**
+     * The plugin (`name@catalog`) whose install created this connection
+     * (ADR-0077). Absent on a connection its owner added. A plugin install
+     * resumes a connection only when a plugin created it, and never takes over
+     * one without this mark, whatever its URL; a plugin uninstall never removes
+     * one without it.
+     */
+    installedBy?: string;
+    /**
+     * `"owner"` on a connection its owner added (by URL, or as a workspace's
+     * connector row), stamped by every path that does. A plugin never adopts,
+     * takes over or removes a connection with this mark. A connection with
+     * neither this nor `installedBy` was made before either was recorded.
+     */
+    addedBy?: "owner";
 };
+/** A connector's self-description, stored for display. See `ConnectorRef.display`. */
+export interface ConnectorDisplay {
+    title?: string;
+    description?: string;
+    iconUrl?: string;
+}
 /**
  * The brokered coordinates a `ConnectorRef` carries — who brokered this install,
  * which catalog entry it came from, and whatever that provider needs to name
@@ -225,11 +266,16 @@ export interface BrokeredRef {
 }
 /**
  * Config for a pre-registered OAuth client (Track A — alternative to DCR).
- * Lives on the URL connector ref. The provider reads `clientId` directly
- * and resolves `clientSecret` per-request via `CredentialStore` (the
- * value is never inline in `workspace.json`).
+ * Lives on the URL connector ref, in one of two forms: the client itself
+ * (a workspace's own Set up), or the name of an instance OAuth client.
  */
-export interface OAuthClientConfig {
+export type OAuthClientConfig = RegisteredOAuthClientConfig | InstanceOAuthClientRef;
+/**
+ * A client carried on the ref. The provider reads `clientId` directly and
+ * resolves `clientSecret` per-request via `CredentialStore` (the value is never
+ * inline in `workspace.json`).
+ */
+export interface RegisteredOAuthClientConfig {
     /** OAuth `client_id` from the vendor's developer portal. */
     clientId: string;
     /**
@@ -239,14 +285,36 @@ export interface OAuthClientConfig {
      */
     clientSecret?: CredentialRef;
     /**
-     * Token endpoint auth method. Defaults to "none" (PKCE-only public
-     * client) when `clientSecret` is absent; "client_secret_post" is the
-     * common case when a secret is present. "client_secret_basic" is
-     * supported for vendors that mandate it.
+     * Token endpoint auth method, used on every token request (code exchange
+     * and refresh). Defaults to "none" (PKCE-only public client) when
+     * `clientSecret` is absent and "client_secret_post" when it is present,
+     * whatever order the server lists its methods in. "client_secret_basic"
+     * is for vendors that mandate it. A method the server does not advertise
+     * falls back to the SDK's choice among those it does.
      */
     tokenEndpointAuthMethod?: "none" | "client_secret_post" | "client_secret_basic";
 }
-/** Host manifest metadata at _meta["ai.nimblebrain/host"]. */
+/**
+ * The instance OAuth client declared for a catalog id
+ * (`connectors.oauthClients`). The ref names it and carries neither its id nor
+ * its secret, so the operator's current values apply on every connect. It
+ * resolves only for the URL the catalog publishes for that id; see
+ * `instance-oauth-clients.ts`.
+ */
+export interface InstanceOAuthClientRef {
+    /** The catalog id the client is declared under. */
+    instanceClient: string;
+}
+/** Whether a ref's OAuth client names an instance OAuth client. */
+export declare function isInstanceOAuthClientRef(client: OAuthClientConfig | undefined): client is InstanceOAuthClientRef;
+/** The workspace secret reference a ref's OAuth client carries, if any. */
+export declare function oauthClientSecretRef(client: OAuthClientConfig | undefined): CredentialRef | undefined;
+/**
+ * Host manifest metadata at _meta["ai.nimblebrain/host"], as the runtime reads
+ * it: camelCase, from `normalizeHostMeta` (`src/connectors/catalog/host-meta.ts`).
+ * Every key here is a property of `schemas/host/v1/host.schema.json`;
+ * `test/unit/host-manifest-schema-drift.test.ts` holds the two in step.
+ */
 export interface HostManifestMeta {
     /**
      * Contract major version, written `"1.0"`. It changes only on a breaking
@@ -255,12 +323,12 @@ export interface HostManifestMeta {
      * dropped at the catalog boundary (`validateServerDetailSafety`). Any `1.x`
      * is major 1.
      */
-    host_version: string;
+    hostVersion: string;
     placements?: PlacementDeclaration[];
     /**
      * Inbound event streams this server accepts, one per vendor. The runtime
      * mints a capability URL per `(workspace, connector, vendor)` at install and
-     * hands it to the declared `register_tool`; deliveries to that URL are
+     * hands it to the declared `registerTool`; deliveries to that URL are
      * forwarded verbatim to the declared `route` on this same server.
      *
      * This is the ENTIRE vendor-specific configuration the runtime ever holds —
@@ -296,7 +364,24 @@ export interface HostManifestMeta {
      * in the bound workspace, with no org-admin bypass. See
      * `src/permissions/admin-tools.ts`.
      */
-    admin_tools?: string[];
+    adminTools?: string[];
+    /**
+     * Whether the host reads resources for this server through its tools'
+     * declared arguments (`ai.nimblebrain/resource-arguments`, ADR-0058), from
+     * other connectors in the workspace; without it the host reads none. `true` grants it
+     * in every workspace that installs the server, narrowed or revoked per
+     * workspace by `ConnectorRef.recordSources`. Read from the operator-trusted
+     * catalog only, like {@link adminTools}: the grant is the operator's.
+     */
+    recordArguments?: boolean;
+    /**
+     * The deliveries this server offers a scheduled task's results
+     * ({@link DeliveryOfferDeclaration}). Grants nothing, like
+     * {@link notifications}: a person turns one on for a task, and that write
+     * records their run consent for the tool. Read from the catalog entry today;
+     * a malformed offer is dropped, the rest kept.
+     */
+    deliveries?: DeliveryOfferDeclaration[];
 }
 /** Runtime tracking for an installed connector. One per source. */
 export interface ConnectorInstance {
@@ -343,6 +428,12 @@ export interface ConnectorInstance {
      * oauthClient and scopes.
      */
     ref?: ConnectorRef;
+    /**
+     * The id of the catalog entry `ref` is the server of (`bindCatalogEntry`),
+     * decided when the instance is seeded; absent for a custom connector. The
+     * usage ledger and identified telemetry name the connector by it.
+     */
+    catalogId?: string;
 }
 /** Metadata extracted from a local connector's manifest during startup. */
 export interface LocalConnectorMeta {

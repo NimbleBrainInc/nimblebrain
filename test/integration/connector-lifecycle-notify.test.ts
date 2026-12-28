@@ -4,13 +4,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import { ConnectorCatalog } from "../../src/connectors/catalog/catalog.ts";
 import type { CatalogListing } from "../../src/connectors/catalog/types.ts";
 import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
 import type { HookReconcileDeps } from "../../src/hooks/reconcile.ts";
 import { ensureHooks } from "../../src/hooks/reconcile.ts";
 import type { HookIdentity } from "../../src/hooks/token.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
+import type { UserStore } from "../../src/identity/user.ts";
 import type { LifecycleNotifyDeps } from "../../src/lifecycle/notify.ts";
 import {
   notifyReady,
@@ -18,6 +18,7 @@ import {
   resetReadyNotifications,
 } from "../../src/lifecycle/notify.ts";
 import type { LifecycleBinding } from "../../src/lifecycle/types.ts";
+import type { PermissionStore } from "../../src/permissions/permission-store.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
 import { LIFECYCLE_EXTENSION_ID } from "../../src/services/lifecycle-extension.ts";
 import { stopAllToolSurfaceWatches } from "../../src/tools/connector-surface.ts";
@@ -30,7 +31,9 @@ import type { Tool, ToolResult } from "../../src/tools/types.ts";
 import { WorkspaceContext } from "../../src/workspace/context.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
 import { CONNECTOR_FIXTURE_DIR } from "../helpers/connector-fixtures.ts";
+import { connectorListPluginRuntime } from "../helpers/connector-list-catalog.ts";
 import { installTestCredentialStore } from "../helpers/credential-store.ts";
+import { stub } from "../helpers/stub.ts";
 import { seedWorkspace } from "../helpers/test-workspace.ts";
 
 /**
@@ -163,7 +166,7 @@ async function buildHarness(
     identity: { tid: "tenant-a", key: randomBytes(32) } satisfies HookIdentity,
     declarationsFor: async () =>
       opts.hooks
-        ? [{ vendor: "acme", route: "/ingest/acme", register_tool: "set_webhook_url" }]
+        ? [{ vendor: "acme", route: "/ingest/acme", registerTool: "set_webhook_url" }]
         : [],
     portFor: () => port,
   };
@@ -173,37 +176,35 @@ async function buildHarness(
   };
 
   const uninstall = lifecycle.uninstall.bind(lifecycle);
-  const runtime = {
+  const runtime = stub<Runtime>({
     getWorkDir: () => workDir,
     getCredentialStore: () => credStore,
     getWorkspaceStore: () => workspaceStore,
     getWorkspaceContext: (id: string) => new WorkspaceContext({ wsId: id, workDir }),
-    getConnectorCatalog: () => new ConnectorCatalog(CONNECTOR_FIXTURE_DIR),
-    getLifecycle: () => ({
-      ...lifecycle,
-      getInstance: lifecycle.getInstance.bind(lifecycle),
-      getInstances: lifecycle.getInstances.bind(lifecycle),
-      seedInstance: lifecycle.seedInstance.bind(lifecycle),
-      notifyInstalled: lifecycle.notifyInstalled.bind(lifecycle),
-      syncBoundSkills: lifecycle.syncBoundSkills.bind(lifecycle),
-      setConnectorSkillFetch: lifecycle.setConnectorSkillFetch.bind(lifecycle),
-      // Wrapped so the ORDER of the notification and the teardown is
-      // observable. "Before teardown" is the whole contract: after it there is
-      // no source to call.
-      uninstall: async (...args: Parameters<typeof uninstall>) => {
-        trace.push("uninstall");
-        return uninstall(...args);
-      },
-    }),
+    ...connectorListPluginRuntime(CONNECTOR_FIXTURE_DIR, { workDir, workspaces: workspaceStore }),
+    getLifecycle: () =>
+      stub<ConnectorLifecycleManager>({
+        ...lifecycle,
+        getInstance: lifecycle.getInstance.bind(lifecycle),
+        getInstances: lifecycle.getInstances.bind(lifecycle),
+        seedInstance: lifecycle.seedInstance.bind(lifecycle),
+        notifyInstalled: lifecycle.notifyInstalled.bind(lifecycle),
+        // Wrapped so the ORDER of the notification and the teardown is
+        // observable. "Before teardown" is the whole contract: after it there is
+        // no source to call.
+        uninstall: async (...args: Parameters<typeof uninstall>) => {
+          trace.push("uninstall");
+          return uninstall(...args);
+        },
+      }),
     getRegistryForWorkspace: () => workspaceRegistry,
-    getPermissionStore: () => ({ deleteConnector: async () => {} }),
-    getUserStore: () => ({ get: async () => null }),
-    getUserConnectorStore: () => ({ get: async () => null }),
+    getPermissionStore: () => stub<PermissionStore>({ deleteConnector: async () => {} }),
+    getUserStore: () => stub<UserStore>({ get: async () => null }),
     getConnectorInstancesForWorkspace: () => lifecycle.getInstances(),
     getAllowInsecureRemotes: () => false,
     getHookReconcileDeps: () => hookDeps,
     getLifecycleNotifyDeps: () => lifecycleDeps,
-  } as unknown as Runtime;
+  });
 
   const ctx: ManageConnectorsContext = {
     runtime,

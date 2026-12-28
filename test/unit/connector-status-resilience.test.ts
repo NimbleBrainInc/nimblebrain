@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { extractText, textContent } from "../../src/engine/content-helpers.ts";
-import type { ToolResult } from "../../src/engine/types.ts";
+import { extractText, textContent } from "../../src/run/content-helpers.ts";
+import type { ToolResult } from "../../src/run/types.ts";
 import { ToolRegistry } from "../../src/tools/registry.ts";
 import { createSystemTools } from "../../src/tools/system-tools.ts";
 import type { Tool, ToolSource } from "../../src/tools/types.ts";

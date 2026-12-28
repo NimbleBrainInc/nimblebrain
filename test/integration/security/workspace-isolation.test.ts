@@ -20,10 +20,10 @@ import { SseEventManager } from "../../../src/api/events.ts";
 import type { ServerHandle } from "../../../src/api/server.ts";
 import { startServer } from "../../../src/api/server.ts";
 import type { ConnectorRef, ConnectorUiMeta } from "../../../src/connectors/runtime/types.ts";
-import type { ToolResult } from "../../../src/engine/types.ts";
+import type { ToolResult } from "../../../src/run/types.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
 import type { Tool, ToolSource } from "../../../src/tools/types.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
+import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { readConnected } from "../../helpers/sse.ts";
 import { TEST_IDENTITY, TestAuthAdapter } from "../../helpers/test-auth-adapter.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../../helpers/test-workspace.ts";
@@ -42,7 +42,7 @@ beforeAll(async () => {
   runtime = await Runtime.start({
     identityProvider: () => new TestAuthAdapter(TEST_KEY),
     workDir,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
   });
 

@@ -15,6 +15,7 @@ import { Download, FileText, Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ApiClientError, readResource } from "../api/client";
 import { normalizeMime } from "../lib/artifact-kind";
+import { blobType } from "../lib/blob-type";
 import type { ResourceContents } from "../types";
 import { ArtifactRenderer, rendererKindFor } from "./ArtifactRenderer";
 
@@ -60,7 +61,7 @@ function objectUrlFor(content: ResourceContents, fallbackMime: string | undefine
   if (content.blob === undefined) return null;
   const bytes = base64ToBytes(content.blob);
   const blob = new Blob([bytes.buffer as ArrayBuffer], {
-    type: content.mimeType ?? fallbackMime ?? "application/octet-stream",
+    type: blobType(content.mimeType ?? fallbackMime ?? ""),
   });
   return URL.createObjectURL(blob);
 }

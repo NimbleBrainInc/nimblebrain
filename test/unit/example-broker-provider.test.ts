@@ -19,7 +19,6 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import { ConnectorCatalog } from "../../src/connectors/catalog/catalog.ts";
 import type { CatalogListing } from "../../src/connectors/catalog/types.ts";
 import type {
   BrokeredStateOptions,
@@ -35,18 +34,25 @@ import type {
 import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
 import type { ConnectorRef } from "../../src/connectors/runtime/types.ts";
 import { uninstallWorkspaceConnector } from "../../src/connectors/runtime/uninstall.ts";
+import type { UserStore } from "../../src/identity/user.ts";
+import type { LifecycleNotifyDeps } from "../../src/lifecycle/notify.ts";
+import type { PermissionStore } from "../../src/permissions/permission-store.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
-import {
-  createManageConnectorsTool,
-  type ManageConnectorsContext,
-} from "../../src/tools/connector-tools.ts";
+import { createManageConnectorsTool } from "../../src/tools/connector-tools.ts";
 import { ToolRegistry } from "../../src/tools/registry.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
+import { connectorListPluginRuntime } from "../helpers/connector-list-catalog.ts";
+import {
+  installTestCredentialStore,
+  resetTestCredentialStore,
+} from "../helpers/credential-store.ts";
+import { makeIdentity } from "../helpers/identity.ts";
+import { stub } from "../helpers/stub.ts";
 import { seedWorkspace } from "../helpers/test-workspace.ts";
 
 const PROVIDER_ID = "example-broker";
 const CONNECTOR_ID = "com.example/widgets";
-const ADMIN = { id: "usr_admin", name: "Admin", email: "admin@test" };
+const ADMIN = makeIdentity({ id: "usr_admin", displayName: "Admin", email: "admin@test" });
 
 // ── The provider ────────────────────────────────────────────────────
 //
@@ -139,6 +145,7 @@ function catalogYaml(): string {
 
 function buildHarness(provider: ManagedConnectorProvider): Harness {
   const workDir = mkdtempSync(join(tmpdir(), "nb-example-broker-"));
+  installTestCredentialStore(workDir);
   const wsId = "ws_0076759dbbe19fcc";
   const workspaceStore = new WorkspaceStore(workDir);
   writeFileSync(join(workDir, "catalog.yaml"), catalogYaml());
@@ -148,28 +155,33 @@ function buildHarness(provider: ManagedConnectorProvider): Harness {
   lifecycle.setWorkDir(workDir);
   const workspaceRegistry = new ToolRegistry();
 
-  const runtime = {
+  const runtime = stub<Runtime>({
     getWorkDir: () => workDir,
     getWorkspaceStore: () => workspaceStore,
-    getConnectorCatalog: () => new ConnectorCatalog(join(workDir, "catalog.yaml")),
+    ...connectorListPluginRuntime(join(workDir, "catalog.yaml"), {
+      workDir,
+      workspaces: workspaceStore,
+    }),
     getLifecycle: () => lifecycle,
     getRegistryForWorkspace: () => workspaceRegistry,
     getAllowInsecureRemotes: () => false,
     getEventSink: () => new NoopEventSink(),
-    getPermissionStore: () => ({
-      deleteConnector: async () => {},
-      listConnectorGrants: async () => ({}),
-      getConnectorGrants: async () => [],
-      revokeConnector: async () => {},
-    }),
-    getUserStore: () => ({ get: async () => null }),
+    getPermissionStore: () =>
+      stub<PermissionStore>({
+        deleteConnector: async () => {},
+        listConnectorGrants: async () => ({}),
+        getConnectorGrants: async () => [],
+        revokeConnector: async () => false,
+      }),
+    getUserStore: () => stub<UserStore>({ get: async () => null }),
     getConnectorInstancesForWorkspace: () => lifecycle.getInstances(),
     getManagedConnectorRegistry: () => registry,
-    getLifecycleNotifyDeps: () => ({
-      declarationFor: async () => undefined,
-      portFor: () => undefined,
-    }),
-  } as unknown as Runtime;
+    getLifecycleNotifyDeps: () =>
+      stub<LifecycleNotifyDeps>({
+        declarationFor: async () => undefined,
+        portFor: () => undefined,
+      }),
+  });
 
   return { workDir, wsId, workspaceStore, lifecycle, runtime };
 }
@@ -179,7 +191,7 @@ function buildTool(h: Harness) {
     runtime: h.runtime,
     getIdentity: () => ADMIN,
     getWorkspaceId: () => h.wsId,
-  } as unknown as ManageConnectorsContext);
+  });
 }
 
 function widgetsEntry(): CatalogListing {
@@ -187,14 +199,18 @@ function widgetsEntry(): CatalogListing {
     id: CONNECTOR_ID,
     name: "Widgets",
     description: "Widgets, brokered",
-    install: {
-      kind: "remote-oauth",
-      url: "https://widgets.example/mcp",
-      transportType: "streamable-http",
-      auth: PROVIDER_ID,
-      [PROVIDER_ID]: { realm: "acme", widget: "sprockets" },
-    },
-  } as unknown as CatalogListing;
+    // The provider's config block rides under the provider's own id, a key the
+    // install type names only for the providers that ship with the runtime.
+    install: Object.assign(
+      {
+        kind: "remote-oauth" as const,
+        url: "https://widgets.example/mcp",
+        transportType: "streamable-http" as const,
+        auth: PROVIDER_ID,
+      },
+      { [PROVIDER_ID]: { realm: "acme", widget: "sprockets" } },
+    ),
+  };
 }
 
 /** The ref an install of this connector persists. */
@@ -219,6 +235,7 @@ let h: Harness;
 let calls: BrokerCalls;
 
 afterEach(() => {
+  resetTestCredentialStore();
   rmSync(h.workDir, { recursive: true, force: true });
 });
 
@@ -267,8 +284,7 @@ describe("example-broker — install", () => {
     });
 
     expect(result.isError).toBe(true);
-    expect(JSON.stringify(result.content)).toContain("is not a recognized");
-    expect(JSON.stringify(result.content)).toContain(PROVIDER_ID);
+    expect((result.structuredContent as { error?: string }).error).toBe("NOT_IN_CATALOG");
     expect(calls.sessions).toHaveLength(0);
   });
 
@@ -301,7 +317,7 @@ describe("example-broker — probe", () => {
 
   test("the registered probe is dispatched by the ref's provider id", async () => {
     const provider = h.runtime.getManagedConnectorRegistry().get(PROVIDER_ID);
-    const probe = provider?.probe?.(h.runtime.getConnectorCatalog());
+    const probe = provider?.probe?.((owner) => h.runtime.getConnectorCatalog(owner));
     expect(probe?.providerId).toBe(PROVIDER_ID);
 
     const target: ProbeTarget = {

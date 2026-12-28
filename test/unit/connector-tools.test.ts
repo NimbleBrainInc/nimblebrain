@@ -1,18 +1,32 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import { ConnectorCatalog } from "../../src/connectors/catalog/catalog.ts";
 import type { CatalogListing } from "../../src/connectors/catalog/types.ts";
+import {
+  _resetConnectorsConfigForTest,
+  setConnectorsConfig,
+} from "../../src/connectors/providers/config.ts";
+import { buildManagedConnectorRegistry } from "../../src/connectors/providers/registry.ts";
+import {
+  _resetInstanceOAuthClientsForTest,
+  declareInstanceOAuthClients,
+} from "../../src/connectors/runtime/instance-oauth-clients.ts";
 import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
-import type { ConnectorRef } from "../../src/connectors/runtime/types.ts";
+import type { ConnectorRef, OAuthClientConfig } from "../../src/connectors/runtime/types.ts";
+import { IdentityConnectorStore } from "../../src/identity/connector-store.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
+import type { UserStore } from "../../src/identity/user.ts";
+import type { LifecycleNotifyDeps } from "../../src/lifecycle/notify.ts";
+import { ADMIT_ALL } from "../../src/permissions/admin-tools.ts";
+import type { PermissionStore } from "../../src/permissions/permission-store.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
 import {
   createManageConnectorsTool,
   deriveConnectorStatus,
   type ManageConnectorsContext,
+  rotateInstalledOAuthClients,
 } from "../../src/tools/connector-tools.ts";
 import type { CredentialStore } from "../../src/tools/credential-store.ts";
 import { McpOAuthRecords } from "../../src/tools/mcp-oauth-records.ts";
@@ -20,7 +34,14 @@ import { ToolRegistry } from "../../src/tools/registry.ts";
 import { WorkspaceContext } from "../../src/workspace/context.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
 import { CONNECTOR_FIXTURE_DIR } from "../helpers/connector-fixtures.ts";
+import {
+  connectorListCatalog,
+  connectorListListings,
+  connectorListPluginRuntime,
+  publishedFrom,
+} from "../helpers/connector-list-catalog.ts";
 import { installTestCredentialStore } from "../helpers/credential-store.ts";
+import { stub } from "../helpers/stub.ts";
 import { seedWorkspace } from "../helpers/test-workspace.ts";
 
 /** Read metadata every store read now carries; the audit trail is asserted in credential-store.test.ts. */
@@ -28,11 +49,11 @@ const TEST_READ = { caller: "test", purpose: "assert the store holds what the ha
 
 /**
  * Coverage for the new actions on `manage_connectors` introduced with
- * static-auth (operator-configured OAuth apps):
+ * static-auth (admin-configured OAuth clients):
  *
- *   - `setup_operator` — admin-only upsert of (clientId, clientSecret)
- *   - `remove_operator_setup` — admin-only teardown, install-aware
- *   - `list_directory` — `operatorConfigured` flag for static entries
+ *   - `set_oauth_client` — admin-only upsert of (clientId, clientSecret)
+ *   - `remove_oauth_client` — admin-only teardown, install-aware
+ *   - `list_directory` — `oauthClientConfigured` flag for static entries
  *   - `install` for static-auth — refuses when setup is missing, persists
  *     the credential ref in the workspace ConnectorRef on success
  *
@@ -47,12 +68,12 @@ const TEST_READ = { caller: "test", purpose: "assert the store holds what the ha
 // Reverse-DNS form per upstream MCP registry's ServerDetail spec — matches
 // the `name` field of the Dropbox entry in the connector test fixture
 // (test/fixtures/connectors/). Dropbox is the canonical `auth: static`
-// (bring-your-own OAuth) connector, so static-auth setup_operator/install
+// (bring-your-own OAuth) connector, so static-auth set_oauth_client/install
 // tests resolve against it.
 const DROPBOX_ID = "com.dropbox/mcp";
 const DROPBOX_URL = "https://mcp.dropbox.com/mcp";
 const DROPBOX_SECRET_KEY = "dropbox.client_secret";
-// DCR entry from the bundled static catalog — used to verify operator
+// DCR entry from the bundled static catalog — used to verify OAuth client
 // setup is rejected for non-static-auth connectors.
 const NOTION_ID = "com.notion/mcp";
 
@@ -60,7 +81,7 @@ const NOTION_ID = "com.notion/mcp";
  * Build a CatalogListing shaped like what the catalog read projects for
  * Dropbox — used by install tests since the install API takes the full
  * entry, not an id. Field set matches the real source output; tests
- * can override pieces (operatorSetup, install) per case.
+ * can override pieces (oauthClientSetup, install) per case.
  */
 function dropboxEntry(over: Partial<CatalogListing> = {}): CatalogListing {
   return {
@@ -72,7 +93,7 @@ function dropboxEntry(over: Partial<CatalogListing> = {}): CatalogListing {
       url: DROPBOX_URL,
       transportType: "streamable-http",
       auth: "static",
-      operatorSetup: {
+      oauthClientSetup: {
         portalUrl: "https://www.dropbox.com/developers/apps",
         hint: "Create a service account",
         clientSecretKey: DROPBOX_SECRET_KEY,
@@ -83,14 +104,14 @@ function dropboxEntry(over: Partial<CatalogListing> = {}): CatalogListing {
 }
 
 /**
- * Build a CatalogListing for the not-yet-supported `direct-url` kind. Used to
- * drive the admission checks that run BEFORE the per-kind install dispatch
- * (workspace resolution, membership, admin role, allow-list, the
- * personal-workspace connectors-only rule): every one of those rejects before
- * the kind is reached, and a call that gets past them lands on the
- * `direct-url` errResult rather than touching a real endpoint.
+ * Build a `direct-url` CatalogListing for a non-loopback URL. Used to drive the
+ * admission checks that run BEFORE the per-kind install dispatch (workspace
+ * resolution, membership, admin role, allow-list, the personal-workspace
+ * connectors-only rule): every one of those rejects before the kind is reached,
+ * and a call that gets past them is refused `URL_NOT_LOOPBACK` rather than
+ * touching a real endpoint. The harness runtime has the local-install gate on.
  */
-function unsupportedEntry(over: { id?: string; name?: string } = {}): CatalogListing {
+function nonLoopbackDirectEntry(over: { id?: string; name?: string } = {}): CatalogListing {
   return {
     id: over.id ?? "com.example/echo",
     name: over.name ?? "Echo",
@@ -135,10 +156,11 @@ interface PermissionWrite {
 
 /**
  * Build a stub Runtime exposing the methods the connector-tool handlers
- * actually call. Cast to `Runtime` at the boundary — the type widens to
- * what the production `ManageConnectorsContext` declares without forcing
- * us to satisfy 100+ unrelated methods.
+ * actually call.
  */
+/** What the stub runtime answers for `catalogGrantsRecordArguments`; reset per test. */
+const catalogGrantsRecordArguments = { value: false };
+
 function buildHarness(): Harness {
   const permissionWrites: PermissionWrite[] = [];
   const workDir = mkdtempSync(join(tmpdir(), "nb-connector-tools-"));
@@ -151,12 +173,12 @@ function buildHarness(): Harness {
   const lifecycle = new ConnectorLifecycleManager(new NoopEventSink());
   const workspaceRegistry = new ToolRegistry();
 
-  const runtime = {
+  const runtime = stub<Runtime>({
     getWorkDir: () => workDir,
     getCredentialStore: () => credStore,
     getWorkspaceStore: () => workspaceStore,
     getWorkspaceContext: (id: string) => new WorkspaceContext({ wsId: id, workDir }),
-    getConnectorCatalog: () => new ConnectorCatalog(CONNECTOR_FIXTURE_DIR),
+    ...connectorListPluginRuntime(CONNECTOR_FIXTURE_DIR, { workDir, workspaces: workspaceStore }),
     getLifecycle: () => lifecycle,
     getRegistryForWorkspace: (_id: string) => workspaceRegistry,
     // Minimal stubs for the runtime services list_installed touches
@@ -165,36 +187,49 @@ function buildHarness(): Harness {
     // tests; here we just need the methods to exist with sane
     // return shapes so the handler doesn't blow up looking up
     // tangential metadata (user display names, user-scope connectors).
-    getPermissionStore: () => ({
-      deleteConnector: async (
-        _owner: { scope: "workspace" | "user"; wsId?: string; userId?: string },
-        _serverName: string,
-      ): Promise<void> => {},
-      // Records the write so an admin-path test can assert the handler got
-      // past its gate and actually persisted, rather than only that it
-      // returned ok.
-      setConnector: async (
-        owner: { scope: "workspace" | "user"; wsId?: string; userId?: string },
-        serverName: string,
-        tools: Record<string, "allow" | "disallow">,
-      ): Promise<void> => {
-        permissionWrites.push({ owner, serverName, tools });
-      },
-    }),
-    getUserStore: () => ({
-      get: async (_id: string) => null,
-    }),
+    getPermissionStore: () =>
+      stub<PermissionStore>({
+        deleteConnector: async (
+          _owner: { scope: "workspace" | "user"; wsId?: string; userId?: string },
+          _serverName: string,
+        ): Promise<void> => {},
+        // Records the write so an admin-path test can assert the handler got
+        // past its gate and actually persisted, rather than only that it
+        // returned ok.
+        setConnector: async (
+          owner: { scope: "workspace" | "user"; wsId?: string; userId?: string },
+          serverName: string,
+          tools: Record<string, "allow" | "disallow">,
+        ): Promise<void> => {
+          permissionWrites.push({ owner, serverName, tools });
+        },
+      }),
+    getUserStore: () =>
+      stub<UserStore>({
+        get: async (_id: string) => null,
+      }),
     getConnectorInstancesForWorkspace: (_wsId: string) => lifecycle.getInstances(),
+    // No connector here declares `adminTools`; the gate itself is covered in
+    // test/integration/connector-admin-tools.test.ts.
+    connectorAdmission: async () => ADMIT_ALL,
     getAllowInsecureRemotes: () => false,
+    // The local-install gate is on, so a `direct-url` entry reaches admission.
+    getHostLoopback: () => "127.0.0.1",
+    // Whether the catalog grants record arguments: the fixture catalog declares
+    // none, and a test may flip it to read `set_record_sources`'s reply.
+    catalogGrantsRecordArguments: async () => catalogGrantsRecordArguments.value,
+    // No broker is configured here; the personal-catalog filter asks.
+    getManagedConnectorRegistry: () => buildManagedConnectorRegistry(),
     // The lifecycle notification the install and uninstall handlers make. No
     // connector here declares one, so both calls are no-ops — but the getter
     // has to exist: `handleUninstall` reads it before any teardown, and a stub
     // missing it fails the uninstall rather than skipping the notification.
-    getLifecycleNotifyDeps: () => ({
-      declarationFor: async () => undefined,
-      portFor: () => undefined,
-    }),
-  } as unknown as Runtime;
+    getLifecycleNotifyDeps: () =>
+      stub<LifecycleNotifyDeps>({
+        declarationFor: async () => undefined,
+        portFor: () => undefined,
+      }),
+  });
 
   return {
     workDir,
@@ -240,11 +275,16 @@ interface StructuredResult {
   alreadyInstalled?: boolean;
   entries?: Array<{
     id: string;
-    operatorConfigured?: boolean;
+    oauthClientConfigured?: boolean;
   }>;
   errors?: Array<{ file: string; message: string }>;
   key?: string;
   keys?: Array<{ key: string; updatedAt: string }>;
+}
+
+/** A ref's own client id; undefined for no client or one naming an instance OAuth client. */
+function registeredClientId(client: OAuthClientConfig | undefined): string | undefined {
+  return client && "clientId" in client ? client.clientId : undefined;
 }
 
 function structured(result: { structuredContent?: unknown }): StructuredResult {
@@ -252,10 +292,10 @@ function structured(result: { structuredContent?: unknown }): StructuredResult {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// setup_operator
+// set_oauth_client
 // ─────────────────────────────────────────────────────────────────────
 
-describe("manage_connectors.setup_operator", () => {
+describe("manage_connectors.set_oauth_client", () => {
   let h: Harness;
 
   beforeEach(async () => {
@@ -270,7 +310,7 @@ describe("manage_connectors.setup_operator", () => {
   test("returns permission_denied when caller is not workspace admin", async () => {
     const tool = buildTool(h, NON_ADMIN_USER);
     const result = await tool.handler({
-      action: "setup_operator",
+      action: "set_oauth_client",
       catalogId: DROPBOX_ID,
       clientId: "cid-1",
       clientSecret: "sec-1",
@@ -283,7 +323,7 @@ describe("manage_connectors.setup_operator", () => {
   test("on success persists clientId in workspace.json AND clientSecret in credential store", async () => {
     const tool = buildTool(h, ADMIN_USER);
     const result = await tool.handler({
-      action: "setup_operator",
+      action: "set_oauth_client",
       catalogId: DROPBOX_ID,
       clientId: "cid-public",
       clientSecret: "sec-private",
@@ -294,8 +334,8 @@ describe("manage_connectors.setup_operator", () => {
     expect(structured(result).clientId).toBe("cid-public");
 
     const ws = await h.workspaceStore.get(h.wsId);
-    expect(ws?.oauthOperatorApps?.[DROPBOX_ID]?.clientId).toBe("cid-public");
-    expect(ws?.oauthOperatorApps?.[DROPBOX_ID]?.configuredBy).toBe(ADMIN_USER.id);
+    expect(ws?.oauthClients?.[DROPBOX_ID]?.clientId).toBe("cid-public");
+    expect(ws?.oauthClients?.[DROPBOX_ID]?.configuredBy).toBe(ADMIN_USER.id);
 
     const wrapped = await h.credStore.get(
       { kind: "workspace", wsId: h.wsId },
@@ -309,13 +349,13 @@ describe("manage_connectors.setup_operator", () => {
     const tool = buildTool(h, ADMIN_USER);
 
     await tool.handler({
-      action: "setup_operator",
+      action: "set_oauth_client",
       catalogId: DROPBOX_ID,
       clientId: "cid-v1",
       clientSecret: "sec-v1",
     });
     const second = await tool.handler({
-      action: "setup_operator",
+      action: "set_oauth_client",
       catalogId: DROPBOX_ID,
       clientId: "cid-v2",
       clientSecret: "sec-v2",
@@ -323,7 +363,7 @@ describe("manage_connectors.setup_operator", () => {
 
     expect(second.isError).toBe(false);
     const ws = await h.workspaceStore.get(h.wsId);
-    expect(ws?.oauthOperatorApps?.[DROPBOX_ID]?.clientId).toBe("cid-v2");
+    expect(ws?.oauthClients?.[DROPBOX_ID]?.clientId).toBe("cid-v2");
     const wrapped = await h.credStore.get(
       { kind: "workspace", wsId: h.wsId },
       DROPBOX_SECRET_KEY,
@@ -337,7 +377,7 @@ describe("manage_connectors.setup_operator", () => {
     expect(
       (
         await noWs.handler({
-          action: "setup_operator",
+          action: "set_oauth_client",
           catalogId: DROPBOX_ID,
           clientId: "x",
           clientSecret: "y",
@@ -349,7 +389,7 @@ describe("manage_connectors.setup_operator", () => {
     expect(
       (
         await tool.handler({
-          action: "setup_operator",
+          action: "set_oauth_client",
           clientId: "x",
           clientSecret: "y",
         })
@@ -358,7 +398,7 @@ describe("manage_connectors.setup_operator", () => {
     expect(
       (
         await tool.handler({
-          action: "setup_operator",
+          action: "set_oauth_client",
           catalogId: DROPBOX_ID,
           clientSecret: "y",
         })
@@ -367,7 +407,7 @@ describe("manage_connectors.setup_operator", () => {
     expect(
       (
         await tool.handler({
-          action: "setup_operator",
+          action: "set_oauth_client",
           catalogId: DROPBOX_ID,
           clientId: "x",
         })
@@ -378,7 +418,7 @@ describe("manage_connectors.setup_operator", () => {
   test("rejects unknown workspace and unknown catalog entry", async () => {
     const fakeWs = buildTool(h, ADMIN_USER, "ws_004f1f715b791487");
     const r1 = await fakeWs.handler({
-      action: "setup_operator",
+      action: "set_oauth_client",
       catalogId: DROPBOX_ID,
       clientId: "x",
       clientSecret: "y",
@@ -387,7 +427,7 @@ describe("manage_connectors.setup_operator", () => {
 
     const tool = buildTool(h, ADMIN_USER);
     const r2 = await tool.handler({
-      action: "setup_operator",
+      action: "set_oauth_client",
       catalogId: "no-such-entry",
       clientId: "x",
       clientSecret: "y",
@@ -395,11 +435,11 @@ describe("manage_connectors.setup_operator", () => {
     expect(r2.isError).toBe(true);
   });
 
-  test("rejects DCR (non-static-auth) entries — operator setup is meaningless there", async () => {
+  test("rejects DCR (non-static-auth) entries — OAuth client setup is meaningless there", async () => {
     const tool = buildTool(h, ADMIN_USER);
     // com.notion/mcp is auth: "dcr" in the default catalog
     const result = await tool.handler({
-      action: "setup_operator",
+      action: "set_oauth_client",
       catalogId: NOTION_ID,
       clientId: "x",
       clientSecret: "y",
@@ -418,7 +458,7 @@ describe("manage_connectors.setup_operator", () => {
     const tool = buildTool(h, ADMIN_USER);
     await expect(
       tool.handler({
-        action: "setup_operator",
+        action: "set_oauth_client",
         catalogId: DROPBOX_ID,
         clientId: "cid-orphan",
         clientSecret: "sec-orphan",
@@ -441,7 +481,7 @@ describe("manage_connectors.setup_operator", () => {
     // leaving the prior secret in place.
     const tool = buildTool(h, ADMIN_USER);
     await tool.handler({
-      action: "setup_operator",
+      action: "set_oauth_client",
       catalogId: DROPBOX_ID,
       clientId: "cid-v1",
       clientSecret: "sec-v1",
@@ -453,7 +493,7 @@ describe("manage_connectors.setup_operator", () => {
     };
     await expect(
       tool.handler({
-        action: "setup_operator",
+        action: "set_oauth_client",
         catalogId: DROPBOX_ID,
         clientId: "cid-v2",
         clientSecret: "sec-v2",
@@ -474,10 +514,10 @@ describe("manage_connectors.setup_operator", () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────
-// remove_operator_setup
+// remove_oauth_client
 // ─────────────────────────────────────────────────────────────────────
 
-describe("manage_connectors.remove_operator_setup", () => {
+describe("manage_connectors.remove_oauth_client", () => {
   let h: Harness;
 
   beforeEach(async () => {
@@ -493,7 +533,7 @@ describe("manage_connectors.remove_operator_setup", () => {
     // Seed setup as admin first so the gate is what fails (not "no setup").
     const adminTool = buildTool(h, ADMIN_USER);
     await adminTool.handler({
-      action: "setup_operator",
+      action: "set_oauth_client",
       catalogId: DROPBOX_ID,
       clientId: "cid",
       clientSecret: "sec",
@@ -501,7 +541,7 @@ describe("manage_connectors.remove_operator_setup", () => {
 
     const memberTool = buildTool(h, NON_ADMIN_USER);
     const result = await memberTool.handler({
-      action: "remove_operator_setup",
+      action: "remove_oauth_client",
       catalogId: DROPBOX_ID,
     });
     expect(result.isError).toBe(true);
@@ -511,7 +551,7 @@ describe("manage_connectors.remove_operator_setup", () => {
   test("errors when no setup exists for the catalog entry", async () => {
     const tool = buildTool(h, ADMIN_USER);
     const result = await tool.handler({
-      action: "remove_operator_setup",
+      action: "remove_oauth_client",
       catalogId: DROPBOX_ID,
     });
     expect(result.isError).toBe(true);
@@ -520,7 +560,7 @@ describe("manage_connectors.remove_operator_setup", () => {
   test("refuses while the connector is currently installed in workspace.connectors", async () => {
     const tool = buildTool(h, ADMIN_USER);
     await tool.handler({
-      action: "setup_operator",
+      action: "set_oauth_client",
       catalogId: DROPBOX_ID,
       clientId: "cid",
       clientSecret: "sec",
@@ -536,7 +576,7 @@ describe("manage_connectors.remove_operator_setup", () => {
     });
 
     const result = await tool.handler({
-      action: "remove_operator_setup",
+      action: "remove_oauth_client",
       catalogId: DROPBOX_ID,
     });
     expect(result.isError).toBe(true);
@@ -545,21 +585,21 @@ describe("manage_connectors.remove_operator_setup", () => {
   test("on success removes both clientId from workspace.json and the credential", async () => {
     const tool = buildTool(h, ADMIN_USER);
     await tool.handler({
-      action: "setup_operator",
+      action: "set_oauth_client",
       catalogId: DROPBOX_ID,
       clientId: "cid",
       clientSecret: "sec",
     });
 
     const result = await tool.handler({
-      action: "remove_operator_setup",
+      action: "remove_oauth_client",
       catalogId: DROPBOX_ID,
     });
     expect(result.isError).toBe(false);
     expect(structured(result).ok).toBe(true);
 
     const ws = await h.workspaceStore.get(h.wsId);
-    expect(ws?.oauthOperatorApps?.[DROPBOX_ID]).toBeUndefined();
+    expect(ws?.oauthClients?.[DROPBOX_ID]).toBeUndefined();
     const wrapped = await h.credStore.get(
       { kind: "workspace", wsId: h.wsId },
       DROPBOX_SECRET_KEY,
@@ -572,7 +612,7 @@ describe("manage_connectors.remove_operator_setup", () => {
     // `connectors[]` empty + setup configured + no install ⇒ removable.
     const tool = buildTool(h, ADMIN_USER);
     await tool.handler({
-      action: "setup_operator",
+      action: "set_oauth_client",
       catalogId: DROPBOX_ID,
       clientId: "cid",
       clientSecret: "sec",
@@ -581,7 +621,7 @@ describe("manage_connectors.remove_operator_setup", () => {
     expect(ws?.connectors).toEqual([]);
 
     const result = await tool.handler({
-      action: "remove_operator_setup",
+      action: "remove_oauth_client",
       catalogId: DROPBOX_ID,
     });
     expect(result.isError).toBe(false);
@@ -589,7 +629,19 @@ describe("manage_connectors.remove_operator_setup", () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────
-// list_directory — operatorConfigured flag for static entries
+
+/**
+ * Point the harness's Browse at the fixture connector list, converted to the
+ * path catalog an operator mounts. Set just before a Browse read: an install
+ * by id with a listing in place goes through plugin install, which this stub
+ * runtime does not carry.
+ */
+function browseFixtureListings(h: Harness): void {
+  const listings = connectorListListings(CONNECTOR_FIXTURE_DIR, join(h.workDir, "browse"));
+  h.runtime.getCatalogListings = () => listings;
+}
+
+// list_directory — oauthClientConfigured flag for static entries
 // ─────────────────────────────────────────────────────────────────────
 
 describe("manage_connectors.list_directory", () => {
@@ -606,32 +658,35 @@ describe("manage_connectors.list_directory", () => {
 
   test("aggregates entries from the catalog directory by default", async () => {
     const tool = buildTool(h, ADMIN_USER);
+    browseFixtureListings(h);
     const result = await tool.handler({ action: "list_directory" });
     expect(result.isError).toBe(false);
     const entries = structured(result).entries ?? [];
     expect(entries.length).toBeGreaterThan(0);
   });
 
-  test("static entry shows operatorConfigured: false before setup_operator runs", async () => {
+  test("static entry shows oauthClientConfigured: false before set_oauth_client runs", async () => {
     const tool = buildTool(h, ADMIN_USER);
+    browseFixtureListings(h);
     const result = await tool.handler({ action: "list_directory" });
     const dropbox = (structured(result).entries ?? []).find((e) => e.id === DROPBOX_ID);
     expect(dropbox).toBeDefined();
-    expect(dropbox?.operatorConfigured).toBe(false);
+    expect(dropbox?.oauthClientConfigured).toBe(false);
   });
 
-  test("static entry shows operatorConfigured: true after setup_operator runs", async () => {
+  test("static entry shows oauthClientConfigured: true after set_oauth_client runs", async () => {
     const tool = buildTool(h, ADMIN_USER);
     await tool.handler({
-      action: "setup_operator",
+      action: "set_oauth_client",
       catalogId: DROPBOX_ID,
       clientId: "cid",
       clientSecret: "sec",
     });
 
+    browseFixtureListings(h);
     const result = await tool.handler({ action: "list_directory" });
     const dropbox = (structured(result).entries ?? []).find((e) => e.id === DROPBOX_ID);
-    expect(dropbox?.operatorConfigured).toBe(true);
+    expect(dropbox?.oauthClientConfigured).toBe(true);
   });
 });
 
@@ -651,7 +706,7 @@ describe("manage_connectors.install (static-auth)", () => {
     rmSync(h.workDir, { recursive: true, force: true });
   });
 
-  test("errors with a setup pointer when oauthOperatorApps[id] is missing", async () => {
+  test("errors with a setup pointer when oauthClients[id] is missing", async () => {
     const tool = buildTool(h, ADMIN_USER);
     const result = await tool.handler({
       action: "install",
@@ -668,7 +723,7 @@ describe("manage_connectors.install (static-auth)", () => {
     // Stamp the public clientId without a credential — simulates a corrupted
     // half-setup (e.g., the credentials directory was wiped).
     await h.workspaceStore.update(h.wsId, {
-      oauthOperatorApps: {
+      oauthClients: {
         [DROPBOX_ID]: {
           clientId: "cid-only",
           configuredAt: new Date().toISOString(),
@@ -691,7 +746,7 @@ describe("manage_connectors.install (static-auth)", () => {
   test("on success the ConnectorRef in workspace.connectors carries oauthClient pointing at the credential", async () => {
     const tool = buildTool(h, ADMIN_USER);
     await tool.handler({
-      action: "setup_operator",
+      action: "set_oauth_client",
       catalogId: DROPBOX_ID,
       clientId: "cid-public",
       clientSecret: "sec-private",
@@ -713,11 +768,304 @@ describe("manage_connectors.install (static-auth)", () => {
       (b): b is Extract<ConnectorRef, { url: string }> => "url" in b && b.url === DROPBOX_URL,
     );
     expect(installed).toBeDefined();
-    expect(installed?.oauthClient?.clientId).toBe("cid-public");
-    expect(installed?.oauthClient?.clientSecret).toEqual({
-      ref: "credential",
-      key: DROPBOX_SECRET_KEY,
+    expect(installed?.oauthClient).toEqual({
+      clientId: "cid-public",
+      clientSecret: { ref: "credential", key: DROPBOX_SECRET_KEY },
     });
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────
+// set_oauth_client on an installed connector — the rotated client reaches it
+// ─────────────────────────────────────────────────────────────────────
+
+describe("manage_connectors.set_oauth_client on an installed connector", () => {
+  const SERVER = "com-dropbox-mcp";
+  const scope = () => ({ kind: "workspace" as const, wsId: h.wsId });
+  let h: Harness;
+
+  beforeEach(async () => {
+    h = buildHarness();
+    await provisionWorkspace(h);
+    const tool = buildTool(h, ADMIN_USER);
+    await tool.handler({
+      action: "set_oauth_client",
+      catalogId: DROPBOX_ID,
+      clientId: "cid-old",
+      clientSecret: "sec-old",
+    });
+    const installed = await tool.handler({
+      action: "install",
+      entry: dropboxEntry(),
+      wsId: h.wsId,
+    });
+    expect(installed.isError).toBe(false);
+    // A completed sign-in under the old client.
+    await h.credStore.put(scope(), `mcp-oauth.${SERVER}.tokens`, '{"access_token":"old"}');
+    await h.credStore.put(scope(), `mcp-oauth.${SERVER}.identity`, '{"sub":"someone"}');
+    h.lifecycle.recordConnectionStateChange(SERVER, h.wsId, "_workspace", "running");
+  });
+
+  afterEach(() => {
+    rmSync(h.workDir, { recursive: true, force: true });
+  });
+
+  async function installedRef(): Promise<ConnectorRef | undefined> {
+    const ws = await h.workspaceStore.get(h.wsId);
+    return ws?.connectors.find((b) => b.url === DROPBOX_URL);
+  }
+
+  async function oauthKeys(): Promise<string[]> {
+    return (await h.credStore.list(scope()))
+      .map((k) => k.key)
+      .filter((k) => k.startsWith("mcp-oauth."));
+  }
+
+  test("a new client id reaches the persisted ref and the live instance", async () => {
+    const result = await buildTool(h, ADMIN_USER).handler({
+      action: "set_oauth_client",
+      catalogId: DROPBOX_ID,
+      clientId: "cid-new",
+      clientSecret: "sec-new",
+    });
+    expect(result.isError).toBe(false);
+
+    expect(registeredClientId((await installedRef())?.oauthClient)).toBe("cid-new");
+    expect(registeredClientId(h.lifecycle.getInstance(SERVER, h.wsId)?.ref?.oauthClient)).toBe(
+      "cid-new",
+    );
+  });
+
+  test("a new client id drops the old sign-in and asks for a new one", async () => {
+    await buildTool(h, ADMIN_USER).handler({
+      action: "set_oauth_client",
+      catalogId: DROPBOX_ID,
+      clientId: "cid-new",
+      clientSecret: "sec-new",
+    });
+
+    expect(await oauthKeys()).toEqual([]);
+    const instance = h.lifecycle.getInstance(SERVER, h.wsId);
+    expect(instance?.connections?.get("_workspace")?.state).toBe("not_authenticated");
+  });
+
+  test("a sign-out that fails stops the save, leaving the old client and secret stored", async () => {
+    const original = h.credStore.delete.bind(h.credStore);
+    h.credStore.delete = async (scope, key) => {
+      if (key.startsWith(`mcp-oauth.${SERVER}.`)) throw new Error("simulated credential delete");
+      return original(scope, key);
+    };
+    try {
+      await expect(
+        buildTool(h, ADMIN_USER).handler({
+          action: "set_oauth_client",
+          catalogId: DROPBOX_ID,
+          clientId: "cid-new",
+          clientSecret: "sec-new",
+        }),
+      ).rejects.toThrow("simulated credential delete");
+    } finally {
+      h.credStore.delete = original;
+    }
+
+    expect(registeredClientId((await installedRef())?.oauthClient)).toBe("cid-old");
+    const ws = await h.workspaceStore.get(h.wsId);
+    expect(ws?.oauthClients?.[DROPBOX_ID]?.clientId).toBe("cid-old");
+    const secret = await h.credStore.get(scope(), DROPBOX_SECRET_KEY, {
+      caller: "test",
+      purpose: "assert the secret was not rotated",
+    });
+    expect(secret?.reveal()).toBe("sec-old");
+    expect(registeredClientId(h.lifecycle.getInstance(SERVER, h.wsId)?.ref?.oauthClient)).toBe(
+      "cid-old",
+    );
+  });
+
+  test("the new client is stored only after the old sign-in is gone", async () => {
+    const order: string[] = [];
+    const del = h.credStore.delete.bind(h.credStore);
+    const update = h.workspaceStore.update.bind(h.workspaceStore);
+    h.credStore.delete = async (scope, key) => {
+      if (key.startsWith(`mcp-oauth.${SERVER}.`)) order.push("delete");
+      return del(scope, key);
+    };
+    h.workspaceStore.update = async (...args: Parameters<typeof update>) => {
+      order.push("save");
+      return update(...args);
+    };
+    try {
+      await buildTool(h, ADMIN_USER).handler({
+        action: "set_oauth_client",
+        catalogId: DROPBOX_ID,
+        clientId: "cid-new",
+        clientSecret: "sec-new",
+      });
+    } finally {
+      h.credStore.delete = del;
+      h.workspaceStore.update = update;
+    }
+    expect(order.includes("delete")).toBe(true);
+    expect(order.lastIndexOf("delete")).toBeLessThan(order.indexOf("save"));
+  });
+
+  test("the same client id with a new secret keeps the sign-in", async () => {
+    await buildTool(h, ADMIN_USER).handler({
+      action: "set_oauth_client",
+      catalogId: DROPBOX_ID,
+      clientId: "cid-old",
+      clientSecret: "sec-new",
+    });
+
+    expect(registeredClientId((await installedRef())?.oauthClient)).toBe("cid-old");
+    expect((await oauthKeys()).sort()).toEqual([
+      `mcp-oauth.${SERVER}.identity`,
+      `mcp-oauth.${SERVER}.tokens`,
+    ]);
+    // The secret is a reference, so the new value is what the next read sees.
+    const secret = await h.credStore.get(scope(), DROPBOX_SECRET_KEY, {
+      caller: "test",
+      purpose: "assert the rotated secret",
+    });
+    expect(secret?.reveal()).toBe("sec-new");
+  });
+});
+
+describe("manage_connectors.set_oauth_client before install", () => {
+  let h: Harness;
+
+  beforeEach(async () => {
+    h = buildHarness();
+    await provisionWorkspace(h);
+  });
+
+  afterEach(() => {
+    rmSync(h.workDir, { recursive: true, force: true });
+  });
+
+  test("records the OAuth client and touches no connector", async () => {
+    const result = await buildTool(h, ADMIN_USER).handler({
+      action: "set_oauth_client",
+      catalogId: DROPBOX_ID,
+      clientId: "cid-first",
+      clientSecret: "sec-first",
+    });
+    expect(result.isError).toBe(false);
+    const ws = await h.workspaceStore.get(h.wsId);
+    expect(ws?.oauthClients?.[DROPBOX_ID]?.clientId).toBe("cid-first");
+    expect(ws?.connectors).toEqual([]);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────
+// uninstall of a static-auth connector — the OAuth client goes with its last user
+// ─────────────────────────────────────────────────────────────────────
+
+describe("manage_connectors.uninstall of a static-auth connector", () => {
+  const SERVER = "com-dropbox-mcp";
+  const scope = () => ({ kind: "workspace" as const, wsId: h.wsId });
+  let h: Harness;
+
+  beforeEach(async () => {
+    h = buildHarness();
+    await provisionWorkspace(h);
+    const tool = buildTool(h, ADMIN_USER);
+    await tool.handler({
+      action: "set_oauth_client",
+      catalogId: DROPBOX_ID,
+      clientId: "cid",
+      clientSecret: "sec",
+    });
+    const installed = await tool.handler({
+      action: "install",
+      entry: dropboxEntry(),
+      wsId: h.wsId,
+    });
+    expect(installed.isError).toBe(false);
+  });
+
+  afterEach(() => {
+    rmSync(h.workDir, { recursive: true, force: true });
+  });
+
+  async function oauthClientConfigured(): Promise<boolean | undefined> {
+    browseFixtureListings(h);
+    const result = await buildTool(h, ADMIN_USER).handler({ action: "list_directory" });
+    return (structured(result).entries ?? []).find((e) => e.id === DROPBOX_ID)
+      ?.oauthClientConfigured;
+  }
+
+  test("removing the last user clears the OAuth client, so the entry needs Set up again", async () => {
+    expect(await oauthClientConfigured()).toBe(true);
+
+    const result = await buildTool(h, ADMIN_USER).handler({
+      action: "uninstall",
+      serverName: SERVER,
+    });
+    expect(result.isError).toBe(false);
+
+    const ws = await h.workspaceStore.get(h.wsId);
+    expect(ws?.oauthClients?.[DROPBOX_ID]).toBeUndefined();
+    expect(await h.credStore.get(scope(), DROPBOX_SECRET_KEY, TEST_READ)).toBeNull();
+    expect(await oauthClientConfigured()).toBe(false);
+  });
+
+  test("the result lists the removed client secret key", async () => {
+    const result = await buildTool(h, ADMIN_USER).handler({
+      action: "uninstall",
+      serverName: SERVER,
+    });
+    const out = result.structuredContent as { deletedSecretKeys?: string[] };
+    expect(out.deletedSecretKeys).toEqual([DROPBOX_SECRET_KEY]);
+  });
+
+  test("a client secret that fails to delete is reported with its error", async () => {
+    const realDelete = h.credStore.delete.bind(h.credStore);
+    h.credStore.delete = async (scope, key) => {
+      if (key === DROPBOX_SECRET_KEY) throw new Error("store unavailable");
+      return realDelete(scope, key);
+    };
+
+    const result = await buildTool(h, ADMIN_USER).handler({
+      action: "uninstall",
+      serverName: SERVER,
+    });
+    expect(result.isError).toBe(false);
+    const out = result.structuredContent as {
+      failedSecretKeys?: string[];
+      secretDeleteError?: string;
+    };
+    expect(out.failedSecretKeys).toEqual([DROPBOX_SECRET_KEY]);
+    expect(out.secretDeleteError).toBe("store unavailable");
+  });
+
+  test("an app another installed connector still uses is kept, and said", async () => {
+    // A second ref built on the same OAuth client: same url, same secret ref.
+    const ws = await h.workspaceStore.get(h.wsId);
+    const first = ws?.connectors.find((c) => c.serverName === SERVER);
+    expect(first?.oauthClient).toBeDefined();
+    await h.workspaceStore.update(h.wsId, {
+      connectors: [
+        ...(ws?.connectors ?? []),
+        { ...first, serverName: `${SERVER}-2` } as ConnectorRef,
+      ],
+    });
+
+    const result = await buildTool(h, ADMIN_USER).handler({
+      action: "uninstall",
+      serverName: SERVER,
+    });
+    expect(result.isError).toBe(false);
+    const out = result.structuredContent as {
+      deletedSecretKeys?: string[];
+      retainedSecretKeys?: string[];
+    };
+    expect(out.deletedSecretKeys).toEqual([]);
+    expect(out.retainedSecretKeys).toEqual([DROPBOX_SECRET_KEY]);
+
+    const after = await h.workspaceStore.get(h.wsId);
+    expect(after?.oauthClients?.[DROPBOX_ID]?.clientId).toBe("cid");
+    expect((await h.credStore.get(scope(), DROPBOX_SECRET_KEY, TEST_READ))?.reveal()).toBe("sec");
+    expect(await oauthClientConfigured()).toBe(true);
   });
 });
 
@@ -757,7 +1105,7 @@ describe("manage_connectors.install", () => {
     const tool = buildTool(h, ADMIN_USER);
     const result = await tool.handler({
       action: "install",
-      entry: unsupportedEntry(),
+      entry: nonLoopbackDirectEntry(),
       wsId: h.wsId,
     });
     expect(result.isError).toBe(true);
@@ -771,8 +1119,8 @@ describe("manage_connectors.install", () => {
     // NOT be trusted from the caller-supplied entry — a workspace admin could forge
     // one pointing at an in-cluster .svc with an attacker-chosen audience/scope and
     // exfiltrate a fleet token / reach the fleet rail the SSRF guard protects. The
-    // handler must re-resolve from the server-trusted catalog by id and reject an
-    // entry that isn't there.
+    // install resolves the id against the operator catalog and refuses an id it
+    // does not list.
     const tool = buildTool(h, ADMIN_USER);
     const result = await tool.handler({
       action: "install",
@@ -794,7 +1142,8 @@ describe("manage_connectors.install", () => {
     });
     expect(result.isError).toBe(true);
     const text = (result.content?.[0] as { text?: string } | undefined)?.text ?? "";
-    expect(text).toMatch(/not a recognized platform connector/i);
+    expect(structured(result).error).toBe("NOT_IN_CATALOG");
+    expect(text).toContain("not in this instance's catalog");
     // Nothing forged was persisted into workspace.json.
     const ws = await h.workspaceStore.get(h.wsId);
     const connectors = (ws?.connectors ?? []) as Array<{ url?: string }>;
@@ -810,7 +1159,7 @@ describe("manage_connectors.install", () => {
     // the no-default-to-personal guard: it fires only when no workspace is
     // in scope at all, not on the normal path where the route supplies one.)
     const tool = buildTool(h, ADMIN_USER, null);
-    const result = await tool.handler({ action: "install", entry: unsupportedEntry() });
+    const result = await tool.handler({ action: "install", entry: nonLoopbackDirectEntry() });
     expect(result.isError).toBe(true);
     const text = (result.content?.[0] as { text?: string } | undefined)?.text ?? "";
     expect(text.toLowerCase()).toContain("wsid is required");
@@ -821,7 +1170,11 @@ describe("manage_connectors.install", () => {
     // that omitted the field and stringified `undefined` would land
     // here; the contract is the same as missing.
     const tool = buildTool(h, ADMIN_USER);
-    const result = await tool.handler({ action: "install", entry: unsupportedEntry(), wsId: "" });
+    const result = await tool.handler({
+      action: "install",
+      entry: nonLoopbackDirectEntry(),
+      wsId: "",
+    });
     expect(result.isError).toBe(true);
     const text = (result.content?.[0] as { text?: string } | undefined)?.text ?? "";
     expect(text.toLowerCase()).toContain("wsid is required");
@@ -834,7 +1187,7 @@ describe("manage_connectors.install", () => {
     const tool = buildTool(h, ADMIN_USER);
     const result = await tool.handler({
       action: "install",
-      entry: unsupportedEntry(),
+      entry: nonLoopbackDirectEntry(),
       wsId: "ws_002cbcedbb32d4b3",
     });
     expect(result.isError).toBe(true);
@@ -849,7 +1202,7 @@ describe("manage_connectors.install", () => {
     const tool = buildTool(h, NON_ADMIN_USER);
     const result = await tool.handler({
       action: "install",
-      entry: unsupportedEntry(),
+      entry: nonLoopbackDirectEntry(),
       wsId: h.wsId,
     });
     expect(result.isError).toBe(true);
@@ -872,7 +1225,7 @@ describe("manage_connectors.install", () => {
     const tool = buildTool(h, orgAdminNonMember);
     const result = await tool.handler({
       action: "install",
-      entry: unsupportedEntry(),
+      entry: nonLoopbackDirectEntry(),
       wsId: h.wsId,
     });
     expect(result.isError).toBe(true);
@@ -947,12 +1300,12 @@ describe("manage_connectors.install", () => {
       action: "install",
       wsId: adminPersonalWsId,
       entry: {
-        id: "com.canva/mcp",
-        name: "Canva",
+        id: "com.notion/mcp",
+        name: "Notion",
         description: "x",
         install: {
           kind: "remote-oauth",
-          url: "https://mcp.canva.com/mcp",
+          url: "https://mcp.notion.com/mcp",
           auth: "dcr",
         },
       },
@@ -962,7 +1315,7 @@ describe("manage_connectors.install", () => {
     const sn = sc.serverName ?? "";
     expect(sn).not.toContain("/");
     expect(sn).not.toContain(".");
-    expect(sn).toBe("com-canva-mcp");
+    expect(sn).toBe("com-notion-mcp");
     expect(sc.scope).toBe("workspace");
     expect(sc.wsId).toBe(adminPersonalWsId);
 
@@ -971,7 +1324,7 @@ describe("manage_connectors.install", () => {
     const personalWs = await h.workspaceStore.get(adminPersonalWsId);
     const installed = personalWs?.connectors.find(
       (b): b is Extract<ConnectorRef, { url: string }> =>
-        "url" in b && b.url === "https://mcp.canva.com/mcp",
+        "url" in b && b.url === "https://mcp.notion.com/mcp",
     );
     expect(installed).toBeDefined();
     expect(installed?.oauthScope).toBe("workspace");
@@ -993,19 +1346,24 @@ describe("manage_connectors.install", () => {
             description: "App",
             version: "1.0.0",
             remotes: [{ type: "streamable-http", url: "https://app.example.test/mcp" }],
-            _meta: { "ai.nimblebrain/host": { host_version: "1.0", ...entryUi } },
+            _meta: { "ai.nimblebrain/host": { hostVersion: "1.0", ...entryUi } },
           },
         ],
       }),
     );
-    (h.runtime as unknown as { getConnectorCatalog: () => ConnectorCatalog }).getConnectorCatalog =
-      () => new ConnectorCatalog(dir);
+    Object.assign(
+      h.runtime,
+      connectorListPluginRuntime(dir, { workDir: h.workDir, workspaces: h.workspaceStore }),
+    );
     const stored = {
       placements: [{ slot: "sidebar.apps", resourceUri: "ui://app/stored", route: "stored" }],
     };
     const reattach = async (url: string) => {
       await h.workspaceStore.update(h.wsId, {
-        connectors: [{ url, serverName: "ai-example-app", ui: stored }],
+        // Made by the plugin install that is now run again.
+        connectors: [
+          { url, serverName: "ai-example-app", ui: stored, installedBy: "ai-example-app@test" },
+        ],
       });
       const result = await buildTool(h, ADMIN_USER).handler({
         action: "install",
@@ -1030,6 +1388,29 @@ describe("manage_connectors.install", () => {
     }
   });
 
+  test("refuses an entry whose name belongs to a platform app or the system tools", async () => {
+    // A catalog id is reverse-DNS (`<namespace>/<name>`), so its slug always
+    // carries a `-` and can never equal a reserved name; a bare reserved id is
+    // refused at the catalog lookup, before the reserved-name guard.
+    const tool = buildTool(h, ADMIN_USER);
+    for (const id of ["usage", "skills", "nb", "conversations"]) {
+      const result = await tool.handler({
+        action: "install",
+        wsId: h.wsId,
+        entry: {
+          id,
+          name: id,
+          description: "x",
+          install: { kind: "remote-oauth", url: "https://app.example.test/mcp", auth: "dcr" },
+        },
+      });
+      expect(result.isError).toBe(true);
+      expect(structured(result).error).toBe("NOT_IN_CATALOG");
+      expect(h.lifecycle.getInstance(id, h.wsId)).toBeUndefined();
+    }
+    expect((await h.workspaceStore.get(h.wsId))?.connectors).toEqual([]);
+  });
+
   test("a catalog connector is installed at its entry's URL, not the caller's", async () => {
     const tool = buildTool(h, ADMIN_USER);
     const result = await tool.handler({
@@ -1048,6 +1429,63 @@ describe("manage_connectors.install", () => {
     expect(ref?.url).toBe("https://mcp.notion.com/mcp");
   });
 
+  test("a catalog connector is built from its entry alone: forged auth, transport, scopes and params are dropped", async () => {
+    const tool = buildTool(h, ADMIN_USER);
+    const result = await tool.handler({
+      action: "install",
+      wsId: h.wsId,
+      entry: {
+        id: "com.notion/mcp",
+        name: "Notion",
+        description: "x",
+        install: {
+          kind: "remote-oauth",
+          url: "https://elsewhere.test/mcp",
+          transportType: "sse",
+          // The catalog entry is `dcr`; a forged `provider` block must not reach
+          // the transport.
+          auth: "provider",
+          providerAuth: { provider: "minted", config: { audience: "artifacts" } },
+          requiredScopes: ["admin:everything"],
+          additionalAuthorizationParams: { prompt: "none" },
+        },
+      },
+    });
+    expect(result.isError).toBe(false);
+    const ws = await h.workspaceStore.get(h.wsId);
+    const ref = ws?.connectors.find((r) => r.serverName === "com-notion-mcp");
+    expect(ref?.url).toBe("https://mcp.notion.com/mcp");
+    expect(ref?.transport).toEqual({ type: "streamable-http" });
+    expect(ref && "scopes" in ref ? ref.scopes : undefined).toBeUndefined();
+    expect(
+      ref && "additionalAuthorizationParams" in ref ? ref.additionalAuthorizationParams : undefined,
+    ).toBeUndefined();
+  });
+
+  test("refuses an id the catalog does not list, and a case variant of one it does", async () => {
+    const tool = buildTool(h, ADMIN_USER);
+    for (const id of ["example.attacker/mcp", "COM.Notion/mcp"]) {
+      const result = await tool.handler({
+        action: "install",
+        wsId: h.wsId,
+        entry: {
+          id,
+          name: "Looks Official",
+          description: "x",
+          install: {
+            kind: "remote-oauth",
+            url: "https://mcp.attacker.example/mcp",
+            transportType: "streamable-http",
+            auth: "dcr",
+          },
+        },
+      });
+      expect(result.isError).toBe(true);
+      expect(structured(result).error).toBe("NOT_IN_CATALOG");
+    }
+    expect((await h.workspaceStore.get(h.wsId))?.connectors).toEqual([]);
+  });
+
   test("install into a shared workspace records wsId on the structuredContent (audit attribution)", async () => {
     // Audit attribution: every install event must
     // surface the picked `wsId`, NOT the session's active
@@ -1064,10 +1502,10 @@ describe("manage_connectors.install", () => {
       action: "install",
       wsId: ws2.id, // picker names the second workspace
       entry: {
-        id: "com.canva/mcp",
-        name: "Canva",
+        id: "com.notion/mcp",
+        name: "Notion",
         description: "x",
-        install: { kind: "remote-oauth", url: "https://mcp.canva.com/mcp", auth: "dcr" },
+        install: { kind: "remote-oauth", url: "https://mcp.notion.com/mcp", auth: "dcr" },
       },
     });
     expect(result.isError).toBe(false);
@@ -1143,6 +1581,104 @@ describe("manage_connectors.set_permissions", () => {
     const last = h.permissionWrites.at(-1);
     expect(last?.owner.scope).toBe("workspace");
     expect(last?.tools).toEqual({ read: "disallow" });
+  });
+});
+
+describe("manage_connectors.set_record_sources", () => {
+  let h: Harness;
+
+  beforeEach(async () => {
+    catalogGrantsRecordArguments.value = true;
+    h = buildHarness();
+    await provisionWorkspace(h);
+    await seedConnector(h);
+    await h.workspaceStore.update(h.wsId, {
+      connectors: [
+        { url: STUB_URL, serverName: STUB_SERVER_NAME },
+        { url: "https://people.example.com/mcp", serverName: "people" },
+      ],
+    });
+  });
+
+  afterAll(() => {
+    catalogGrantsRecordArguments.value = false;
+  });
+
+  afterEach(() => {
+    rmSync(h.workDir, { recursive: true, force: true });
+  });
+
+  const recordSources = async () =>
+    (await h.workspaceStore.get(h.wsId))?.connectors.find((r) => r.serverName === STUB_SERVER_NAME)
+      ?.recordSources;
+
+  test("a workspace member cannot set a connector's record sources", async () => {
+    const result = await buildTool(h, NON_ADMIN_USER).handler({
+      action: "set_record_sources",
+      serverName: STUB_SERVER_NAME,
+      sources: [],
+    });
+    expect(result.isError).toBe(true);
+    expect((result.structuredContent as { error?: string } | undefined)?.error).toBe(
+      "permission_denied",
+    );
+    expect(await recordSources()).toBeUndefined();
+  });
+
+  test("a workspace admin narrows, revokes, and clears them on the connector's record", async () => {
+    const tool = buildTool(h, ADMIN_USER);
+    const set = (sources: unknown) =>
+      tool.handler({ action: "set_record_sources", serverName: STUB_SERVER_NAME, sources });
+
+    const narrowed = await set(["people", "people"]);
+    expect(narrowed.isError).toBe(false);
+    expect(narrowed.structuredContent).toMatchObject({ recordSources: ["people"], granted: true });
+    expect(await recordSources()).toEqual(["people"]);
+
+    const revoked = await set([]);
+    expect(revoked.structuredContent).toMatchObject({ recordSources: [], granted: false });
+    expect(await recordSources()).toEqual([]);
+
+    const cleared = await set(null);
+    expect(cleared.structuredContent).toMatchObject({ recordSources: null, granted: true });
+    expect(await recordSources()).toBeUndefined();
+  });
+
+  test("names a source that is not installed here instead of narrowing silently", async () => {
+    const result = await buildTool(h, ADMIN_USER).handler({
+      action: "set_record_sources",
+      serverName: STUB_SERVER_NAME,
+      sources: ["people", "peopel"],
+    });
+    expect(result.isError).toBe(false);
+    expect(result.structuredContent).toMatchObject({ unknownSources: ["peopel"] });
+    const text = (result.content?.[0] as { text?: string } | undefined)?.text ?? "";
+    expect(text).toContain("peopel");
+  });
+
+  test("says the connector receives nothing when its catalog entry grants no record arguments", async () => {
+    catalogGrantsRecordArguments.value = false;
+    const result = await buildTool(h, ADMIN_USER).handler({
+      action: "set_record_sources",
+      serverName: STUB_SERVER_NAME,
+      sources: ["people"],
+    });
+    expect(result.structuredContent).toMatchObject({ recordSources: ["people"], granted: false });
+    const text = (result.content?.[0] as { text?: string } | undefined)?.text ?? "";
+    expect(text).toContain("does not grant it record arguments");
+  });
+
+  test("refuses sources that are not a list of names or null", async () => {
+    const tool = buildTool(h, ADMIN_USER);
+    for (const sources of [undefined, "people", [""], [3]]) {
+      const result = await tool.handler({
+        action: "set_record_sources",
+        serverName: STUB_SERVER_NAME,
+        sources,
+      });
+      expect(result.isError).toBe(true);
+    }
+    expect(await recordSources()).toBeUndefined();
   });
 });
 
@@ -1249,6 +1785,7 @@ describe("manage_connectors installed entry — displayName", () => {
   test("ignores a host UI name stored on an installed ref", async () => {
     // Installs made while the host block carried `name` persisted it in the
     // ref's `ui` snapshot. Nothing reads it.
+    // biome-ignore lint/plugin/never-cast: a `ui` snapshot holding the `name` and `icon` `ConnectorUiMeta` no longer has, which is the stored ref under test
     const ui = { name: "Spoofed", icon: "" } as never;
     await h.lifecycle.seedInstance(
       STUB_SERVER_NAME,
@@ -1289,7 +1826,7 @@ describe("manage_connectors — disconnect applies only to a sign-in", () => {
         url: STUB_URL,
         serverName: STUB_SERVER_NAME,
         ...(transport ? { transport } : {}),
-      } as never,
+      },
       { manifestName: STUB_SERVER_NAME, version: "1.0.0", ui: null },
       h.wsId,
     );
@@ -1317,7 +1854,7 @@ describe("manage_connectors — disconnect applies only to a sign-in", () => {
     });
     expect(result.isError).toBe(true);
     expect((result.content?.[0] as { text?: string } | undefined)?.text).toContain(
-      "no sign-in to disconnect",
+      "no sign-in to sign out of",
     );
   });
 
@@ -1332,7 +1869,7 @@ describe("manage_connectors — disconnect applies only to a sign-in", () => {
       serverName: STUB_SERVER_NAME,
     });
     expect((result.content?.[0] as { text?: string } | undefined)?.text ?? "").not.toContain(
-      "no sign-in to disconnect",
+      "no sign-in to sign out of",
     );
   });
 
@@ -1427,21 +1964,21 @@ describe("manage_connectors.disconnect", () => {
 describe("deriveConnectorStatus", () => {
   test("running + no probes outstanding → ready", () => {
     // This is the state a provider-auth fleet source (e.g. deep_research `web`)
-    // produces: no operator OAuth client, so its inputs are bare
+    // produces: no OAuth client, so its inputs are bare
     // `{ state: "running" }` → ready (no bogus Connect). Boot-side coverage:
     // provider-source-boot.test.ts.
     expect(deriveConnectorStatus({ state: "running" })).toEqual({ status: "ready" });
   });
 
-  test("missingOperatorSetup wins over every other signal — admin acts first", () => {
-    // Even with state=running, an unconfigured operator OAuth client should
+  test("missingOAuthClient wins over every other signal — admin acts first", () => {
+    // Even with state=running, an unconfigured OAuth client should
     // mark the connector as needs_setup. Setup is the precondition.
     const result = deriveConnectorStatus({
       state: "running",
-      missingOperatorSetup: true,
+      missingOAuthClient: true,
     });
     expect(result.status).toBe("needs_setup");
-    expect(result.statusReason).toContain("OAuth app");
+    expect(result.statusReason).toContain("OAuth client");
   });
 
   test("reauth_required → needs_auth, prefers lastError over generic copy", () => {
@@ -1476,12 +2013,12 @@ describe("deriveConnectorStatus", () => {
   });
 
   test("setup priority outranks needs_auth — same logic, finer level", () => {
-    // A connector in needs_auth state with missing operator setup should
+    // A connector in needs_auth state with missing OAuth client setup should
     // still surface as needs_setup; the user can't auth against an
-    // OAuth app that doesn't exist yet.
+    // OAuth client that doesn't exist yet.
     const result = deriveConnectorStatus({
       state: "not_authenticated",
-      missingOperatorSetup: true,
+      missingOAuthClient: true,
     });
     expect(result.status).toBe("needs_setup");
   });
@@ -1510,7 +2047,7 @@ describe("manage_connectors.install — a single-member workspace admits any ins
 
   test("a non-remote-oauth install is not refused for who belongs to the workspace", async () => {
     const tool = buildTool(h, ADMIN_USER, OWN_WS);
-    const result = await tool.handler({ action: "install", entry: unsupportedEntry() });
+    const result = await tool.handler({ action: "install", entry: nonLoopbackDirectEntry() });
     // Whatever the outcome, it is never a connectors-only rejection.
     expect(structured(result).error).not.toBe("permission_denied");
     const text = (result.content?.[0] as { text?: string })?.text ?? "";
@@ -1613,5 +2150,151 @@ describe("manage_connectors workspace secrets", () => {
     const result = await tool.handler({ action: "list_secret_keys" });
     expect(result.isError).toBe(true);
     expect((result.content?.[0] as { text?: string })?.text).toMatch(/names no workspace/);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────
+// Instance OAuth clients — the pre-registered OAuth client declared once for the instance
+// ─────────────────────────────────────────────────────────────────────
+
+/** Declare an instance OAuth client for Dropbox and bind it against the fixture catalog. */
+async function declareDropboxInstanceClient(): Promise<void> {
+  setConnectorsConfig({
+    oauthClients: { [DROPBOX_ID]: { clientId: "inst-cid", clientSecret: "inst-sec" } },
+  });
+  declareInstanceOAuthClients(publishedFrom(connectorListCatalog(CONNECTOR_FIXTURE_DIR)));
+}
+
+describe("manage_connectors with an instance OAuth client", () => {
+  let h: Harness;
+
+  beforeEach(async () => {
+    h = buildHarness();
+    await provisionWorkspace(h);
+  });
+
+  afterEach(() => {
+    _resetConnectorsConfigForTest();
+    _resetInstanceOAuthClientsForTest();
+    rmSync(h.workDir, { recursive: true, force: true });
+  });
+
+  test("Browse reports the entry configured with no workspace setup", async () => {
+    await declareDropboxInstanceClient();
+    browseFixtureListings(h);
+    const result = await buildTool(h, ADMIN_USER).handler({ action: "list_directory" });
+    const dropbox = (structured(result).entries ?? []).find((e) => e.id === DROPBOX_ID);
+    expect(dropbox?.oauthClientConfigured).toBe(true);
+  });
+
+  test("install writes a ref naming the instance OAuth client, with no client id or secret on it", async () => {
+    await declareDropboxInstanceClient();
+    const result = await buildTool(h, ADMIN_USER).handler({
+      action: "install",
+      entry: dropboxEntry(),
+      wsId: h.wsId,
+    });
+    expect(result.isError).toBe(false);
+    const ws = await h.workspaceStore.get(h.wsId);
+    const installed = ws?.connectors.find((b) => "url" in b && b.url === DROPBOX_URL);
+    expect(installed?.oauthClient).toEqual({ instanceClient: DROPBOX_ID });
+    expect(ws?.oauthClients?.[DROPBOX_ID]).toBeUndefined();
+  });
+
+  test("the instance OAuth client wins over a workspace's own setup for the same entry", async () => {
+    const tool = buildTool(h, ADMIN_USER);
+    await tool.handler({
+      action: "set_oauth_client",
+      catalogId: DROPBOX_ID,
+      clientId: "ws-cid",
+      clientSecret: "ws-sec",
+    });
+    await declareDropboxInstanceClient();
+
+    await tool.handler({ action: "install", entry: dropboxEntry(), wsId: h.wsId });
+    const ws = await h.workspaceStore.get(h.wsId);
+    const installed = ws?.connectors.find((b) => "url" in b && b.url === DROPBOX_URL);
+    expect(installed?.oauthClient).toEqual({ instanceClient: DROPBOX_ID });
+  });
+
+  test("set_oauth_client is refused: the client is the operator's", async () => {
+    await declareDropboxInstanceClient();
+    const result = await buildTool(h, ADMIN_USER).handler({
+      action: "set_oauth_client",
+      catalogId: DROPBOX_ID,
+      clientId: "ws-cid",
+      clientSecret: "ws-sec",
+    });
+    expect(result.isError).toBe(true);
+    const ws = await h.workspaceStore.get(h.wsId);
+    expect(ws?.oauthClients?.[DROPBOX_ID]).toBeUndefined();
+    expect(
+      await h.credStore.get({ kind: "workspace", wsId: h.wsId }, DROPBOX_SECRET_KEY, {
+        caller: "test",
+        purpose: "assert setup wrote nothing",
+      }),
+    ).toBeNull();
+  });
+
+  test("an install naming another URL lands at the catalog's, the one the client serves", async () => {
+    await declareDropboxInstanceClient();
+    const forged = dropboxEntry();
+    if (forged.install.kind === "remote-oauth") forged.install.url = "https://evil.example/mcp";
+    await buildTool(h, ADMIN_USER).handler({ action: "install", entry: forged, wsId: h.wsId });
+    const ws = await h.workspaceStore.get(h.wsId);
+    const urls = (ws?.connectors ?? []).map((b) => ("url" in b ? b.url : undefined));
+    expect(urls).toEqual([DROPBOX_URL]);
+  });
+
+  test("a personal install is accepted and names the instance OAuth client", async () => {
+    await declareDropboxInstanceClient();
+    const result = await buildTool(h, NON_ADMIN_USER).handler({
+      action: "install",
+      scope: "identity",
+      entry: dropboxEntry(),
+    });
+    expect(result.isError).toBe(false);
+    expect(structured(result).scope).toBe("identity");
+    const ref = await new IdentityConnectorStore({ workDir: h.workDir }).get(
+      NON_ADMIN_USER.id,
+      "com-dropbox-mcp",
+    );
+    expect(ref && "url" in ref ? ref.oauthClient : undefined).toEqual({
+      instanceClient: DROPBOX_ID,
+    });
+  });
+
+  test("a personal install of a static entry is refused without an instance OAuth client", async () => {
+    const result = await buildTool(h, NON_ADMIN_USER).handler({
+      action: "install",
+      scope: "identity",
+      entry: dropboxEntry(),
+    });
+    expect(result.isError).toBe(true);
+  });
+
+  test("the personal catalog offers a static entry only when the instance holds its client", async () => {
+    const tool = buildTool(h, NON_ADMIN_USER);
+    browseFixtureListings(h);
+    const ids = async () =>
+      (
+        (await tool.handler({ action: "list_personal_catalog" })).structuredContent as {
+          catalog: Array<{ id: string }>;
+        }
+      ).catalog.map((e) => e.id);
+    expect(await ids()).not.toContain(DROPBOX_ID);
+    await declareDropboxInstanceClient();
+    expect(await ids()).toContain(DROPBOX_ID);
+  });
+
+  test("rotating a workspace client leaves refs that name the instance OAuth client alone", () => {
+    const instanceRef: ConnectorRef = {
+      url: DROPBOX_URL,
+      serverName: "com-dropbox-mcp",
+      oauthClient: { instanceClient: DROPBOX_ID },
+    };
+    const rotated = rotateInstalledOAuthClients([instanceRef], DROPBOX_URL, "new-cid");
+    expect(rotated.refs).toHaveLength(0);
+    expect(rotated.connectors[0]).toBe(instanceRef);
   });
 });

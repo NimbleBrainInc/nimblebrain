@@ -71,7 +71,6 @@ describe("MessageList — keys carry the conversation", () => {
             messages,
             isStreaming: false,
             streamingState: null,
-            preparingTool: null,
             displayDetail: "balanced",
           }),
         );

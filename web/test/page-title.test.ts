@@ -20,7 +20,12 @@ const placement = (over: Partial<PlacementEntry>): PlacementEntry => ({
 });
 
 const PLACEMENTS = [
-  placement({ serverName: "conversations", slot: "sidebar", label: "Conversations", route: "conversations" }),
+  placement({
+    serverName: "conversations",
+    slot: "sidebar",
+    label: "Conversations",
+    route: "conversations",
+  }),
   placement({ serverName: "people", label: "People", route: "people" }),
   placement({ serverName: "tasks", route: "tasks" }),
 ];
@@ -42,8 +47,8 @@ describe("pageTitle", () => {
   test("a settings tab is named as its nav names it, deeper routes by their tab", () => {
     expect(pageTitle("/w/000f7ed6658f9d30/settings/general", PLACEMENTS)).toBe("General");
     expect(pageTitle("/w/000f7ed6658f9d30/settings/members", PLACEMENTS)).toBe("Members");
-    expect(pageTitle("/w/000f7ed6658f9d30/settings/connectors", PLACEMENTS)).toBe("Connectors");
-    expect(pageTitle("/w/000f7ed6658f9d30/settings/connectors/browse", PLACEMENTS)).toBe("Connectors");
+    expect(pageTitle("/w/000f7ed6658f9d30/settings/mcp", PLACEMENTS)).toBe("MCP");
+    expect(pageTitle("/org/workspaces/acme-corp", PLACEMENTS)).toBe("Workspaces");
   });
 
   test("a settings tab follows a crumb back to its area's first tab", () => {
@@ -55,8 +60,8 @@ describe("pageTitle", () => {
       crumbs: [{ label: "Organization", to: "/org/workspaces" }],
       title: "Users",
     });
-    expect(settingsLocation("/profile/skills")).toEqual({
-      crumbs: [{ label: "Profile", to: "/profile/general" }],
+    expect(settingsLocation("/org/skills")).toEqual({
+      crumbs: [{ label: "Organization", to: "/org/workspaces" }],
       title: "Skills",
     });
     // The landing tab has no crumb back to itself; a page below it does.
@@ -84,6 +89,15 @@ describe("pageTitle", () => {
     expect(pageTitle("/w/000f7ed6658f9d30/conversations", PLACEMENTS)).toBe("Conversations");
   });
 
+  test("an app view whose route holds a slash takes that view's label, not the first segment's", () => {
+    const crm = [
+      placement({ serverName: "crm", label: "Contacts", route: "crm" }),
+      placement({ serverName: "crm", label: "Companies", route: "crm/companies" }),
+    ];
+    expect(pageTitle("/w/000f7ed6658f9d30/app/crm/companies", crm)).toBe("Companies");
+    expect(pageTitle("/w/000f7ed6658f9d30/app/crm", crm)).toBe("Contacts");
+  });
+
   test("an unknown route names nothing", () => {
     expect(pageTitle("/w/000f7ed6658f9d30/app/gone", PLACEMENTS)).toBe("");
     expect(pageTitle("/elsewhere", PLACEMENTS)).toBe("");
@@ -91,19 +105,19 @@ describe("pageTitle", () => {
 });
 
 describe("the organization's tabs", () => {
-  test("run from what an admin comes to do to cleanup", () => {
+  test("run from what an admin comes to do to deleted workspaces", () => {
     expect(ORG_SETTINGS_TABS.map((t) => t.label)).toEqual([
       "Workspaces",
       "Users",
       "Skills",
       "Models",
       "Usage",
-      "Archives",
+      "Deleted workspaces",
     ]);
   });
 
   test("land on, and crumb back to, the first tab in the list", () => {
     expect(landingTab(ORG_SETTINGS_TABS)).toBe("workspaces");
-    expect(settingsLocation("/org/archives")?.crumbs[0]?.to).toBe("/org/workspaces");
+    expect(settingsLocation("/org/deleted")?.crumbs[0]?.to).toBe("/org/workspaces");
   });
 });

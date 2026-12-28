@@ -43,25 +43,20 @@
  */
 
 import type {
-  LanguageModelV4Content,
-  LanguageModelV4FilePart,
-  LanguageModelV4ReasoningPart,
-  LanguageModelV4TextPart,
-  LanguageModelV4ToolCallPart,
-  LanguageModelV4ToolResultPart,
-} from "@ai-sdk/provider";
+  FilePart,
+  ReasoningPart,
+  ResponseContent,
+  TextPart,
+  ToolCallPart,
+  ToolResultPart,
+} from "../conversation/message.ts";
 
 /** Prompt-side assistant-message content union — the shape the AI SDK
  *  converters expect on the way out. Mirror of `LanguageModelV4Message`'s
  *  assistant-role content array element type. Unexported because no
  *  caller outside this module needs the name; callers receive the same
  *  shape via `LanguageModelV4Message`'s assistant variant. */
-type ReplayContent =
-  | LanguageModelV4TextPart
-  | LanguageModelV4ReasoningPart
-  | LanguageModelV4FilePart
-  | LanguageModelV4ToolCallPart
-  | LanguageModelV4ToolResultPart;
+type ReplayContent = TextPart | ReasoningPart | FilePart | ToolCallPart | ToolResultPart;
 
 function safeJsonParse(s: string): unknown {
   try {
@@ -71,7 +66,7 @@ function safeJsonParse(s: string): unknown {
   }
 }
 
-export function normalizeForReplay(content: readonly LanguageModelV4Content[]): ReplayContent[] {
+export function normalizeForReplay(content: readonly ResponseContent[]): ReplayContent[] {
   const out: ReplayContent[] = [];
   for (const part of content) {
     if (part.type === "tool-call") {

@@ -2,11 +2,10 @@
  * End-to-end wiring test for the MID-TURN fold.
  *
  * `test/integration/compaction-wiring.test.ts` covers the between-turns fold's
- * route. This covers the one the unit tests can't reach: the twelve lines in
- * `Runtime.chat` that decide whether `rewriteHistory` is installed at all, and
- * what happens to the summarizer call's cost when it is. The unit tests build
- * their own hook, so nothing else exercises the `features.compaction` gate,
- * `summarizeForMidTurnFold`, or the `aux.usage` append.
+ * route. This covers the mid-turn one, which the agent runs: the
+ * `features.compaction` gate that turns it on in the session (`compaction`),
+ * and the summary call the agent reports, which the door bills as an
+ * `aux.usage` append.
  *
  * A SINGLE chat turn drives it. The model calls a tool on every step with a
  * large argument payload, so the history grows inside one run — which is the
@@ -15,14 +14,14 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChatResponse } from "../../src/api/schemas/responses.ts";
 import { startServer } from "../../src/api/server.ts";
-import { workspaceConversationsDir } from "../../src/conversation/paths.ts";
 import type { ConversationEvent } from "../../src/conversation/types.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { postChatTurn } from "../helpers/chat-turn.ts";
 import { readJson } from "../helpers/http.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
@@ -70,7 +69,7 @@ async function startRuntime(workDir: string, compaction: boolean) {
   mkdirSync(workDir, { recursive: true });
   const runtime = await Runtime.start({
     identityProvider: testAuthAdapter(API_KEY),
-    languageModel: growingModel(),
+    ...onScriptedAgent(growingModel()),
     logging: { disabled: true },
     workDir,
     features: { compaction },
@@ -99,16 +98,11 @@ async function sendTurn(baseUrl: string): Promise<string> {
   return (await readJson<ChatResponse>(res)).conversationId as string;
 }
 
-function readEvents(workDir: string, conversationId: string): ConversationEvent[] {
-  const path = join(
-    workspaceConversationsDir(workDir, TEST_WORKSPACE_ID, TEST_IDENTITY.id),
-    `${conversationId}.jsonl`,
-  );
-  return readFileSync(path, "utf-8")
-    .split("\n")
-    .filter(Boolean)
-    .slice(1)
-    .map((l) => JSON.parse(l) as ConversationEvent);
+/** A conversation's stored events, once the runtime's queued writes for it have settled. */
+function readEvents(runtime: Runtime, conversationId: string): Promise<ConversationEvent[]> {
+  return runtime
+    .workspaceConversationStore(TEST_WORKSPACE_ID, TEST_IDENTITY.id)
+    .readEvents(conversationId);
 }
 
 const isCompactionUsage = (e: ConversationEvent) =>
@@ -136,7 +130,7 @@ afterAll(async () => {
 describe("mid-turn compaction — wired path", () => {
   test("a single turn folds mid-loop, bills the summarizer, and persists no compaction event", async () => {
     const convId = await sendTurn(on.baseUrl);
-    const events = readEvents(onDir, convId);
+    const events = await readEvents(on.runtime, convId);
 
     // The fold ran inside the turn. This is a FIRST turn — it opened on one
     // message — so turn-setup compaction had nothing to fold and cannot be
@@ -150,15 +144,14 @@ describe("mid-turn compaction — wired path", () => {
 
     // And it left the conversation's record alone: a mid-turn fold is
     // in-memory for the turn, so nothing rewrites the stored projection.
-    expect(events.some((e) => e.type === "history.compacted")).toBe(false);
+    expect(events.some((e) => e.type === "ai.nimblebrain.history.compacted")).toBe(false);
 
     // Both folds attribute to the conversation, so `source="compaction"` has
     // one origin rather than depending on which one fired. This fold gets it
-    // from `engine.run`'s own wrap (`engine.applyHistoryRewrite` awaits the
-    // `rewriteHistory` hook inside it); the between-turns fold gets it from
-    // the turn scope `chat()` opens, asserted in `compaction-wiring.test.ts`.
-    // Pinning both is what keeps a future move of either one from quietly
-    // reverting half the attribution.
+    // from the run's billing of the agent's summary call; the between-turns
+    // fold gets it from the turn scope `chat()` opens, asserted in
+    // `compaction-wiring.test.ts`. Pinning both is what keeps a future move of
+    // either one from quietly reverting half the attribution.
     const metricsBody = await (await fetch(`${on.baseUrl}/metrics`)).text();
     expect(metricsBody).toMatch(
       /nb_llm_tokens_total\{(?=[^}]*source="compaction")(?=[^}]*origin="chat")[^}]*\}\s+[1-9]/,
@@ -167,11 +160,11 @@ describe("mid-turn compaction — wired path", () => {
 
   test("features.compaction off makes no summarizer call on the same turn", async () => {
     const convId = await sendTurn(off.baseUrl);
-    const events = readEvents(offDir, convId);
+    const events = await readEvents(off.runtime, convId);
 
-    // Same growth, same budget, gate closed: the hook is never installed, so
-    // an operator who turned compaction off is not billed for folds.
+    // Same growth, same budget, gate closed: the session turns the fold off,
+    // so an operator who turned compaction off is not billed for folds.
     expect(events.filter(isCompactionUsage)).toEqual([]);
-    expect(events.some((e) => e.type === "history.compacted")).toBe(false);
+    expect(events.some((e) => e.type === "ai.nimblebrain.history.compacted")).toBe(false);
   }, 30_000);
 });

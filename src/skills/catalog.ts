@@ -12,7 +12,7 @@
  * No filesystem access, no event emission, no global state.
  */
 
-import type { ConnectorSkillCandidate } from "../engine/types.ts";
+import type { ConnectorSkillCandidate } from "../run/types.ts";
 import type { Skill, SkillBodyLoad } from "./types.ts";
 
 /**

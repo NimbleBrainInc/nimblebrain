@@ -5,7 +5,11 @@ description: Start the NimbleBrain HTTP API server for production use.
 
 import { Aside } from '@astrojs/starlight/components';
 
-`bun run start` launches the NimbleBrain runtime and starts an HTTP API server. This is the production entry point -- it boots the agent engine, loads all configured connectors, and listens for HTTP requests.
+`bun run start` launches the NimbleBrain runtime and starts an HTTP API server. This is the production entry point -- it loads all configured connectors, connects to the agent worker every turn runs on, and listens for HTTP requests.
+
+<Aside type="caution" title="The runtime needs an agent worker">
+  The runtime runs no model itself: every turn runs on an agent worker such as [nimblebrain-agent](https://github.com/NimbleBrainInc/nimblebrain-agent). `bun run start` on its own, like the runtime image without the Compose file's `agent` service, refuses to start until one is named: set `NB_AGENT_RUNTIME=nimblebrain-agent` and `NB_AGENT_RUNTIME_URL` to the worker's ACP URL ([environment variables](/config/environment/#agent-runtime)), or [`execution`](/config/nimblebrain-json/#execution) in `nimblebrain.json`. `bun run dev` and the Compose file start a worker and name it.
+</Aside>
 
 ## Usage
 
@@ -51,10 +55,10 @@ PORT=8080 bun run start
 
 ## What happens at startup
 
-1. The config file is loaded and validated
+1. The config file is loaded and validated; with no agent worker named, the runtime refuses to start, naming the fix
 2. The runtime initializes -- loading connectors, skills, and model configuration
 3. Structured logging is disabled unless `--debug` is set (keeps stdout/stderr clean for production)
-4. The HTTP server starts listening on the configured port
+4. The HTTP server starts listening on the configured address and port
 
 ## Production deployment
 
@@ -68,6 +72,10 @@ bun run src/cli/index.ts serve --port 27247
 ```
 
 The deployed container image runs exactly `bun run src/cli/index.ts serve`.
+
+`serve` listens on `127.0.0.1`, so only this machine can connect, over IPv4 (`http://[::1]:27247` is refused). When a proxy or client on another machine connects, set `NB_HOST=0.0.0.0` (or `http.host` in `nimblebrain.json`); the container image sets it. Set `NB_HOST=::` to accept IPv6 as well.
+
+A proxy in front of `serve` forwards only `/v1/*`, `/mcp*` and `/.well-known/*`, as the web image's Caddyfile does. Everything else on the port is for the machine or cluster it runs in: `/metrics` answers without sign-in for a Prometheus scraper.
 
 Authentication is configured through `<workDir>/instance.json` (the `dev`, `oidc` or `workos` adapter), not an environment variable — there is no `NB_API_KEY`. `serve` does not start without the file. `ALLOWED_ORIGINS` controls CORS. See [Connect via MCP](/connect/mcp-endpoint/) and [Security](/deploy/security/) for details.
 

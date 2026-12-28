@@ -1,6 +1,7 @@
 import { Download, FileText, Loader2 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { ApiClientError, readResource } from "../api/client";
+import { bareMime, blobType, PDF_MIME, RASTER_IMAGES } from "../lib/blob-type";
 import type { ResourceContents } from "../types";
 
 export interface ResourceLinkViewProps {
@@ -48,12 +49,20 @@ interface FetchedResource {
   bytes: Uint8Array | null;
 }
 
-/** Fetch a resource and decode its blob payload (if any) to bytes; no object URL is created. */
+/**
+ * Fetch a resource and its bytes: a blob decoded, a text encoded as UTF-8, so every
+ * resource with a body can be downloaded. No object URL is created here.
+ */
 async function fetchResource(appName: string, uri: string): Promise<FetchedResource> {
   const result = await readResource(appName, uri);
   const first = result.contents[0];
   if (!first) throw new Error("No content returned");
-  const bytes = first.blob !== undefined ? base64ToBytes(first.blob) : null;
+  const bytes =
+    first.blob !== undefined
+      ? base64ToBytes(first.blob)
+      : first.text !== undefined
+        ? new TextEncoder().encode(first.text)
+        : null;
   return { content: first, bytes };
 }
 
@@ -278,7 +287,7 @@ export function ResourceLinkView({
         setContent(fetched.content);
         if (fetched.bytes) {
           const blob = new Blob([fetched.bytes.buffer as ArrayBuffer], {
-            type: fetched.content.mimeType ?? mimeType ?? "application/octet-stream",
+            type: blobType(fetched.content.mimeType ?? mimeType ?? ""),
           });
           createdUrl = URL.createObjectURL(blob);
           setObjectUrl(createdUrl);
@@ -315,7 +324,7 @@ export function ResourceLinkView({
     />
   );
 
-  if (resolvedMime === "application/pdf" && objectUrl) {
+  if (bareMime(resolvedMime) === PDF_MIME && objectUrl) {
     return (
       <PdfPreview
         header={header}
@@ -326,7 +335,7 @@ export function ResourceLinkView({
     );
   }
 
-  if (resolvedMime.startsWith("image/") && objectUrl) {
+  if (RASTER_IMAGES.has(bareMime(resolvedMime)) && objectUrl) {
     return (
       <ImagePreview
         header={header}

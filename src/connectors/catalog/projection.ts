@@ -8,7 +8,7 @@
  *   - `serverDetailToCatalogEntry` — the flat catalog record the
  *     Configure detail page renders for an *installed* connector
  *     matched back to its catalog entry, plus the lookup shape the
- *     setup_operator / remove_operator_setup tool actions consume.
+ *     set_oauth_client / remove_oauth_client tool actions consume.
  *
  * Both are pure functions over `ServerDetail` + its
  * `_meta["ai.nimblebrain/connector"]` extension. The directory facade
@@ -24,10 +24,12 @@ import { parseAdminToolsDeclaration } from "../../permissions/admin-tools.ts";
 import { validateAdditionalAuthorizationParams } from "../../util/oauth-params.ts";
 import { isHttpUrl } from "../../util/url.ts";
 import { parseAccountLookup } from "./account-lookup.ts";
+import { parseDeliveryOffers } from "./delivery-offers.ts";
+import { getNimbleBrainHostMeta, hostBlockViolation } from "./host-meta.ts";
 import {
   type ComposioConnectorConfig,
   getNimbleBrainConnectorMeta,
-  getNimbleBrainHostMeta,
+  NIMBLEBRAIN_HOST_META_KEY,
   type NimbleBrainConnectorMeta,
   type SecretHeaderRef,
   type ServerDetail,
@@ -45,7 +47,7 @@ import type { CatalogListing, ConnectorCatalogEntry } from "./types.ts";
  * they diverged once (#462) and nothing structural stopped it. Spreading
  * this single result into both call sites makes drift impossible: there is
  * one derivation, so the directory and the catalog can never disagree on
- * `auth` / scopes / params / operatorSetup / the brokered block / providerAuth.
+ * `auth` / scopes / params / oauthClientSetup / the brokered block / providerAuth.
  *
  * The catalog-only fields (`tags`, `interactive`, `docsUrl`) are NOT here:
  * they don't belong on the directory entry's `install` action (the
@@ -59,7 +61,7 @@ function connectorMetaAuthFields(meta: NimbleBrainConnectorMeta | undefined): {
   auth: ConnectorAuthKind;
   requiredScopes?: string[];
   additionalAuthorizationParams?: Record<string, string>;
-  operatorSetup?: { portalUrl: string; hint: string; clientSecretKey: string };
+  oauthClientSetup?: { portalUrl: string; hint: string; clientSecretKey: string };
   composio?: ComposioConnectorConfig;
   smithery?: SmitheryConnectorConfig;
   providerAuth?: { provider: string; config: Record<string, unknown> };
@@ -77,11 +79,21 @@ function connectorMetaAuthFields(meta: NimbleBrainConnectorMeta | undefined): {
     ...(meta?.additionalAuthorizationParams
       ? { additionalAuthorizationParams: meta.additionalAuthorizationParams }
       : {}),
-    ...(meta?.operatorSetup ? { operatorSetup: meta.operatorSetup } : {}),
+    ...(meta?.oauthClientSetup ? { oauthClientSetup: meta.oauthClientSetup } : {}),
     ...(brokered ? { [auth]: brokered } : {}),
     ...(meta?.providerAuth ? { providerAuth: meta.providerAuth } : {}),
     ...(meta?.secretHeaders ? { secretHeaders: meta.secretHeaders } : {}),
   };
+}
+
+/**
+ * The entry's category, only when it is a non-empty string. The meta block is raw
+ * catalog JSON, so a hand-written catalog can put anything there; anything else is
+ * treated as no category rather than shown.
+ */
+function categoryField(meta: NimbleBrainConnectorMeta | undefined): { category?: string } {
+  const category = typeof meta?.category === "string" ? meta.category.trim() : "";
+  return category ? { category } : {};
 }
 
 /**
@@ -91,6 +103,7 @@ function connectorMetaAuthFields(meta: NimbleBrainConnectorMeta | undefined): {
  *   - `name`          ← `ServerDetail.title` ?? `ServerDetail.name`
  *   - `description`   ← `ServerDetail.description`
  *   - `iconUrl`       ← `ServerDetail.icons[0].src` (theme-aware picker is a follow-up)
+ *   - `category`      ← `_meta.ai.nimblebrain/connector.category`, when a non-empty string
  *   - `tags`          ← `_meta.ai.nimblebrain/connector.tags`
  *   - `install`       ← derived from `remotes[]` (remote-oauth)
  *
@@ -110,8 +123,8 @@ export function projectServerDetailToCatalogListing(s: ServerDetail): CatalogLis
     name: s.title ?? s.name,
     description: s.description,
     ...(iconUrl ? { iconUrl } : {}),
+    ...categoryField(meta),
     ...(meta?.tags && meta.tags.length > 0 ? { tags: meta.tags } : {}),
-    ...(meta?.personal === true ? { personal: true } : {}),
     install,
   };
 }
@@ -149,10 +162,12 @@ export function serverDetailToCatalogEntry(s: ServerDetail): ConnectorCatalogEnt
   if (!remote) return null;
   const iconUrl = s.icons?.[0]?.src;
   const meta = getNimbleBrainConnectorMeta(s);
-  const ui = hostMetaToUiMeta(getNimbleBrainHostMeta(s));
-  const hooks = parseHookDeclarations(getNimbleBrainHostMeta(s));
-  const notifications = parseNotificationsDeclaration(getNimbleBrainHostMeta(s));
-  const adminTools = parseAdminToolsDeclaration(getNimbleBrainHostMeta(s), s.name);
+  const host = getNimbleBrainHostMeta(s);
+  const ui = hostMetaToUiMeta(host);
+  const hooks = parseHookDeclarations(host);
+  const notifications = parseNotificationsDeclaration(host);
+  const adminTools = parseAdminToolsDeclaration(host, s.name);
+  const recordArguments = host?.recordArguments === true;
   const account = parseAccountLookup(meta?.account);
   // The "interactive" chip is cosmetic catalog metadata (no runtime behavior). Derive
   // it from whether the connector renders a VALID UI: an explicit connector flag OR a
@@ -169,16 +184,28 @@ export function serverDetailToCatalogEntry(s: ServerDetail): ConnectorCatalogEnt
     ...(iconUrl ? { iconUrl } : {}),
     url: remote.url,
     ...connectorMetaAuthFields(meta),
+    ...(meta?.auth !== undefined ? { authDeclared: true } : {}),
+    ...(meta?.inBandAuthErrors?.length ? { inBandAuthErrors: meta.inBandAuthErrors } : {}),
+    ...categoryField(meta),
     ...(meta?.tags ? { tags: meta.tags } : {}),
     ...(interactive ? { interactive: true } : {}),
     ...(meta?.docsUrl ? { docsUrl: meta.docsUrl } : {}),
-    ...(meta?.personal === true ? { personal: true } : {}),
     ...(account ? { account } : {}),
     ...(ui ? { ui } : {}),
     ...(hooks.length > 0 ? { hooks } : {}),
     ...(notifications ? { notifications } : {}),
     ...(adminTools ? { adminTools } : {}),
+    ...(recordArguments ? { recordArguments: true as const } : {}),
+    ...deliveriesField(host),
   };
+}
+
+/** The entry's checked delivery offers, as a field only when there is one. */
+function deliveriesField(
+  host: ReturnType<typeof getNimbleBrainHostMeta>,
+): Pick<ConnectorCatalogEntry, "deliveries"> {
+  const deliveries = parseDeliveryOffers(host);
+  return deliveries.length > 0 ? { deliveries } : {};
 }
 
 /**
@@ -195,13 +222,17 @@ export function serverDetailToCatalogEntry(s: ServerDetail): ConnectorCatalogEnt
  *
  * Catches:
  *   - icons[].src non-http(s) (would XSS the Browse `<img src>`)
- *   - operatorSetup.portalUrl non-http(s) (clickable in Set-up modal)
+ *   - `auth: static` without a complete `oauthClientSetup` (nothing could set
+ *     up its OAuth client, so it would reach Browse and fail at install)
+ *   - oauthClientSetup.portalUrl non-http(s) (clickable in Set-up modal)
  *   - docsUrl non-http(s) (clickable in Configure page hero)
  *   - additionalAuthorizationParams reserved-key smuggling (RFC 6749
  *     params client_id, redirect_uri, state, etc. — would let a
  *     catalog override OAuth-flow-critical parameters)
- *   - a host block whose host_version is not major 1 (see
- *     {@link isSupportedHostVersion})
+ *   - inBandAuthErrors that is not a list of specific-enough strings (a short
+ *     fragment would read unrelated failures as a refused credential)
+ *   - a host block that is not an object, or whose hostVersion is not major 1
+ *     (see {@link hostBlockViolation})
  */
 export function validateServerDetailSafety(s: ServerDetail): string | null {
   for (const icon of s.icons ?? []) {
@@ -210,11 +241,8 @@ export function validateServerDetailSafety(s: ServerDetail): string | null {
     }
   }
   const meta = getNimbleBrainConnectorMeta(s);
-  if (meta?.operatorSetup) {
-    if (!isHttpUrl(meta.operatorSetup.portalUrl)) {
-      return `operatorSetup.portalUrl must be http(s): "${meta.operatorSetup.portalUrl}"`;
-    }
-  }
+  const setupError = oauthClientSetupViolation(meta);
+  if (setupError) return setupError;
   if (meta?.additionalAuthorizationParams) {
     try {
       validateAdditionalAuthorizationParams(meta.additionalAuthorizationParams);
@@ -225,22 +253,47 @@ export function validateServerDetailSafety(s: ServerDetail): string | null {
   if (meta?.docsUrl !== undefined && !isHttpUrl(meta.docsUrl)) {
     return `docsUrl must be http(s): "${meta.docsUrl}"`;
   }
+  const inBandError = inBandAuthErrorsViolation(meta?.inBandAuthErrors);
+  if (inBandError) return inBandError;
   return hostVersionViolation(s);
 }
 
-function hostVersionViolation(s: ServerDetail): string | null {
-  const host = getNimbleBrainHostMeta(s);
-  if (host === undefined || host === null || isSupportedHostVersion(host.host_version)) return null;
-  return `host_version must be major 1 ("1.0"): ${JSON.stringify(host.host_version)}`;
+/**
+ * Shortest in-band rejection text an entry may declare. A fragment such as
+ * "token" or "error" would match failures that have nothing to do with the
+ * connection's credential, and every match spends a refresh and can flip the
+ * connection to `reauth_required`.
+ */
+const MIN_IN_BAND_AUTH_ERROR_LENGTH = 12;
+
+/** `inBandAuthErrors`, when present, is a list of strings each long enough to name one failure. */
+function inBandAuthErrorsViolation(v: unknown): string | null {
+  if (v === undefined) return null;
+  if (!Array.isArray(v)) return "inBandAuthErrors must be an array of strings";
+  for (const text of v) {
+    if (typeof text !== "string" || text.trim().length < MIN_IN_BAND_AUTH_ERROR_LENGTH) {
+      return `inBandAuthErrors entries must be strings of at least ${MIN_IN_BAND_AUTH_ERROR_LENGTH} characters: ${JSON.stringify(text)}`;
+    }
+  }
+  return null;
 }
 
 /**
- * Whether this runtime can read a host block of this `host_version`. Only the
- * major is a contract: blocks are added under major 1 without a bump and are
- * enabled by being present. A different major is a contract this runtime
- * predates, and it would otherwise parse that block as major 1 and ignore what
- * it does not know, so the entry is dropped: it cannot be installed.
+ * A static entry must say where its OAuth client is created and where the
+ * secret goes, or nothing could set it up; any entry's portal link must be
+ * http(s), because the Set up dialog renders it as a link.
  */
-function isSupportedHostVersion(v: unknown): boolean {
-  return typeof v === "string" && /^1(\.\d+)?$/.test(v);
+function oauthClientSetupViolation(meta: NimbleBrainConnectorMeta | undefined): string | null {
+  const setup = meta?.oauthClientSetup;
+  if (meta?.auth === "static" && !(setup?.portalUrl && setup.hint && setup.clientSecretKey)) {
+    return "auth='static' requires oauthClientSetup.{portalUrl,hint,clientSecretKey}";
+  }
+  if (setup && !isHttpUrl(setup.portalUrl)) {
+    return `oauthClientSetup.portalUrl must be http(s): "${setup.portalUrl}"`;
+  }
+  return null;
+}
+
+function hostVersionViolation(s: ServerDetail): string | null {
+  return hostBlockViolation(s._meta?.[NIMBLEBRAIN_HOST_META_KEY]);
 }

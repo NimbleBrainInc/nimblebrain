@@ -2,12 +2,10 @@
 /**
  * Lint: workspace-scoped on-disk paths must flow through `WorkspaceContext`.
  *
- * The cross-workspace refactor (Stage 0)
- * moves every `{workDir}/workspaces/{wsId}/...` derivation into a single
- * typed handle (`src/workspace/context.ts`). After Stage 0, any new
- * occurrence of the legacy free-form pattern is a regression — it
- * reintroduces a place where a caller could mistype `wsId`, skip
- * validation, or escape the workspace tree via path traversal.
+ * Every `{workDir}/workspaces/{wsId}/...` derivation goes through a single
+ * typed handle (`src/workspace/context.ts`). A path built by hand is a place
+ * where a caller could mistype `wsId`, skip validation, or escape the
+ * workspace tree via path traversal.
  *
  * What this script flags: any call to `join(...)` whose argument list
  * matches the literal sequence `<anything>, "workspaces", <wsId>, ...`
@@ -18,16 +16,14 @@
  *   - `join(workDir, "workspaces")` (no wsId) — the parent directory
  *     itself, which is correct in scope-classification code.
  *   - Sites inside the implementation files that DEFINE the layout
- *     (`src/workspace/context.ts`, `src/workspace/workspace-store.ts`, and
- *     `src/conversation/paths.ts` for the workspace-owned
- *     `workspaces/<wsId>/conversations/...` subtree) — those are the
- *     source of truth and the lint shouldn't fight itself.
+ *     (`src/workspace/context.ts`, `src/workspace/workspace-store.ts`) — those
+ *     are the source of truth and the lint shouldn't fight itself.
  *   - A `// lint-ok:workspace-path` marker on the line immediately
  *     above the call, for the rare future case where the typed handle
  *     genuinely doesn't apply.
  *
  * Scope: only `src/**\/*.ts`, minus vendored trees. Tests are out of scope —
- * they deliberately exercise the legacy shims.
+ * they build fixture layouts by hand on purpose.
  */
 
 import { readFileSync } from "node:fs";
@@ -42,16 +38,7 @@ const ALLOW_MARKER = "lint-ok:workspace-path";
 // Files that legitimately define the workspace path layout. The lint
 // would otherwise flag the definitions it exists to protect.
 const ALLOWED_FILES = new Set(
-  [
-    "workspace/context.ts",
-    "workspace/workspace-store.ts",
-    // Defines the `workspaces/<wsId>/conversations/...` workspace-owned conversation
-    // layout — the one sanctioned site that hand-builds that subtree.
-    "conversation/paths.ts",
-    // Defines the `workspaces/<wsId>/files/...` workspace-owned file layout —
-    // the one sanctioned site that hand-builds that subtree (`workspaceFilesDir`).
-    "files/paths.ts",
-  ].map((f) => f.split("/").join(sep)),
+  ["workspace/context.ts", "workspace/workspace-store.ts"].map((f) => f.split("/").join(sep)),
 );
 
 interface Violation {

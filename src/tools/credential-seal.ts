@@ -1,5 +1,8 @@
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from "node:crypto";
 import { isUniformByte } from "../oauth/envelope.ts";
+import type { CredentialSealFailure } from "../run/event-fields.ts";
+
+export type { CredentialSealFailure } from "../run/event-fields.ts";
 
 /**
  * The codec that turns a secret into a line of ciphertext, and back.
@@ -9,12 +12,11 @@ import { isUniformByte } from "../oauth/envelope.ts";
  * the sealing `file` backend wires it to `get`/`put`, and the boot sweep uses
  * the same two functions to re-wrap what is already on disk.
  *
- * **This is the first AEAD in the runtime and the first in-process key
- * derivation.** `src/oauth/envelope.ts` looks adjacent and is not: it is a
- * signed envelope (HMAC over a base64url payload), and the one `hkdfSync` in
- * `src/` is router-side. So this is a new security-critical construction to own
- * forever rather than a reuse of an existing one, and it is written to be read
- * that way — every choice below has its reason next to it.
+ * **This is the runtime's only AEAD and only in-process key derivation.**
+ * `src/oauth/envelope.ts` looks adjacent and is not: it is a signed envelope
+ * (HMAC over a base64url payload) with no key derivation. So this is a
+ * security-critical construction of its own rather than a reuse of an existing
+ * one, and it is written to be read that way — every choice below has its reason next to it.
  *
  * ## The wire format
  *
@@ -32,7 +34,7 @@ import { isUniformByte } from "../oauth/envelope.ts";
  * | `iv` | 12, fresh per seal | The AES-GCM nonce. |
  * | `ct‖tag` | n+16 | AES-256-GCM. |
  *
- * A reader decides "sealed" from "legacy plaintext" on the **magic alone**
+ * A reader decides "sealed" from "unsealed plaintext" on the **magic alone**
  * ({@link isSealedValue}), unconditionally — whether or not it has a sealer
  * configured. Well-formedness is a separate question, answered by
  * {@link parseSealedValue}, and its answer is throw rather than fall through:
@@ -62,7 +64,7 @@ const SEALED_VALUE_MAGIC = `${MAGIC}.`;
  * Does this value CLAIM to be sealed? The magic alone, deliberately.
  *
  * This is the discriminator a reader uses to decide "sealed, so open it" from
- * "legacy plaintext, so return it", and it has to be the weaker of the two
+ * "unsealed plaintext, so return it", and it has to be the weaker of the two
  * tests, not the stronger one. Gate on the full grammar and a sealed file that
  * gains one byte outside it — a trailing newline from an operator writing it
  * back with `echo`, a truncated write — stops counting as sealed, falls to the
@@ -74,7 +76,7 @@ const SEALED_VALUE_MAGIC = `${MAGIC}.`;
  * `NBS1` either opens or throws. The full grammar still exists — it is what
  * {@link parseSealedValue} enforces — but it decides validity, never identity.
  *
- * The cost is that a legacy plaintext secret whose value literally begins
+ * The cost is that an unsealed plaintext secret whose value literally begins
  * `NBS1.` now fails loudly instead of being read. That is the right side of
  * this trade: the alternative failure is silent, and it hands out ciphertext.
  */
@@ -93,11 +95,7 @@ export function isSealedValue(raw: string): boolean {
  */
 const SEALED_VALUE_RE = /^NBS1\.[0-9a-f]{16}\.[\w-]+\.[\w-]+\.[\w-]+$/;
 
-/** Why an open failed. The backend turns this into an audit event and an error. */
-export type CredentialSealFailure =
-  | "malformed" // does not match the grammar at all
-  | "unknown_kid" // sealed under a key this ring does not hold
-  | "auth_failed"; // right key, wrong bytes — tampering, or a truncated write
+// right key, wrong bytes — tampering, or a truncated write
 
 export class CredentialSealError extends Error {
   constructor(

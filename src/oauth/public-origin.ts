@@ -5,7 +5,7 @@
  *
  *   - WorkOS login redirect   (`${publicOrigin()}/v1/auth/callback`)
  *   - Composio connector callback (`${publicOrigin()}/v1/composio-auth/callback`)
- *   - Non-bouncer MCP static-auth callback (`${publicOrigin()}/v1/mcp-auth/callback`)
+ *   - MCP OAuth callback (`${publicOrigin()}/v1/mcp-auth/callback`)
  *   - Post-callback connectors return URL (`connectors-redirect.ts`)
  *   - `appOrigin` (post-login landing)
  *
@@ -26,7 +26,8 @@
  *      `https://{NB_PLATFORM_HOST}`. This is the normal path — the chart
  *      forwards these as facts; the policy ("custom domain wins") lives here,
  *      not in Helm templating.
- *   3. `http://localhost:27247` — dev default (no auth gate, `dev:worktree`).
+ *   3. `http://localhost:27247` — the default when nothing is set. The dev
+ *      launchers set `NB_PUBLIC_ORIGIN` for their own ports (`scripts/dev.ts`).
  *
  * There is no `NB_API_URL` fallback: the chart always forwards
  * `NB_PLATFORM_HOST` (from `ingress.host`), so step 2 always resolves for any
@@ -42,7 +43,7 @@
  * **Fails closed.** The result is asserted to be a bare `https` origin (or a
  * `localhost` `http` origin in dev) with no path/query/fragment. A malformed
  * value throws at first call — same eager-validation posture as
- * `validateComposioConfig` / `getBouncerMode` — so a misconfigured deploy
+ * `validateComposioConfig` — so a misconfigured deploy
  * crashes at startup instead of minting broken callback URLs at first click.
  *
  * Recomputed per call (deliberately uncached) so it always reflects current

@@ -29,15 +29,28 @@ defineHappyDomErrorClasses();
 const React = await import("react");
 const ReactDOMClient = await import("react-dom/client");
 const { act } = await import("react");
-const { UsageTotalsCards, StatCard, resolveRangePreset } = await import(
-  "../pages/settings/usage-shared"
-);
-const { OrgUsageBody, UsageFilterBar, reportArgs, rangeFor, labelFor, seriesFor } = await import(
-  "../pages/settings/OrgUsageTab"
-);
+const {
+  UsageTotalsCards,
+  StatCard,
+  resolveRangePreset,
+  ORIGIN_LABELS,
+  formatDecimal,
+  formatQuantity,
+  formatCurrencyAmount,
+  addDecimalStrings,
+} = await import("../pages/settings/usage-shared");
+const {
+  OrgUsageBody,
+  UsageFilterBar,
+  ToolUsageSection,
+  reportArgs,
+  rangeFor,
+  labelFor,
+  seriesFor,
+} = await import("../pages/settings/OrgUsageTab");
 const { OVERFLOW_COLOR } = await import("../components/charts/CostChart");
 type UsageFilterState = Parameters<typeof UsageFilterBar>[0]["filters"];
-const NO_LABELS = { users: new Map(), workspaces: new Map() };
+const NO_LABELS = { users: new Map(), workspaces: new Map(), deletedWorkspaces: new Map() };
 interface Mounted {
   container: HTMLDivElement;
   unmount(): void;
@@ -219,7 +232,11 @@ describe("the per-user breakdown row carries the same two signals", () => {
       scope: "org",
       period: { from: "2026-08-01", to: "2026-08-08" },
       totals: totals({ runs: 178 }),
+      calls: [],
+      tools: [],
+      servers: [],
       models: [],
+      labelKeys: [],
       // The body reads `breakdowns.user`, not `breakdown` — the per-dimension
       // map is what the org view groups by.
       breakdowns: {
@@ -272,19 +289,26 @@ describe("the per-user breakdown row carries the same two signals", () => {
 });
 
 describe("the table follows the group-by dimension", () => {
-  test("workspace rows resolve names from the roster, and unknown ids read as deleted", () => {
+  test("workspace rows resolve names from the roster, then from deleted workspaces", () => {
     const labels = {
       users: new Map(),
       workspaces: new Map([
         ["ws_003335b14591adb0", { id: "ws_003335b14591adb0", name: "Acme Ops" }],
       ]),
+      deletedWorkspaces: new Map([["ws_00aa11bb22cc33dd", "Old Pilot"]]),
     };
-    expect(labelFor("workspace", "ws_003335b14591adb0", labels).name).toBe("Acme Ops");
+    expect(labelFor("workspace", "ws_003335b14591adb0", labels)).toEqual({
+      name: "Acme Ops",
+      detail: null,
+    });
+    expect(labelFor("workspace", "ws_00aa11bb22cc33dd", labels)).toEqual({
+      name: "Old Pilot",
+      detail: "Deleted workspace",
+    });
     expect(labelFor("workspace", "ws_003bdf4cf2ed3a6e", labels)).toEqual({
       name: "ws_003bdf4cf2ed3a6e",
       detail: "Deleted workspace",
     });
-    expect(labelFor("workspace", "none", labels).name).toBe("No workspace");
     expect(labelFor("origin", "task", labels).name).toBe("Task");
   });
 });
@@ -362,6 +386,7 @@ function filterState(over: Partial<UsageFilterState> = {}): UsageFilterState {
     range: "last7",
     custom: { from: "2026-03-01", to: "2026-03-10" },
     groupBy: "model",
+    toolGroupBy: "server",
     ...over,
   };
 }
@@ -375,6 +400,7 @@ describe("filters become report arguments", () => {
       to: "2026-03-10",
       groupBy: ["model", "day", "origin"],
       stackBy: "model",
+      toolGroupBy: "server",
     });
     const args = reportArgs(
       filterState({
@@ -405,6 +431,7 @@ describe("the filter bar", () => {
   const labels = {
     users: new Map([["usr_a", { id: "usr_a", email: "a@example.com", displayName: "Ada" }]]),
     workspaces: new Map([["ws_003335b14591adb0", { id: "ws_003335b14591adb0", name: "Acme Ops" }]]),
+    deletedWorkspaces: new Map(),
   };
 
   function bar(filters: UsageFilterState, onChange: (f: UsageFilterState) => void = () => {}) {
@@ -486,5 +513,444 @@ describe("the filter bar", () => {
       select.dispatchEvent(new WindowEvent("change", { bubbles: true }));
     });
     expect((next as UsageFilterState | null)?.workspaceId).toBe("ws_003335b14591adb0");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Tool usage (ADR-0084): rows as the server summed them, quantities in their
+// own unit, cost only where a provider reported one, and no total that adds
+// quantities across meters.
+// ---------------------------------------------------------------------------
+
+type ToolSectionProps = Parameters<typeof ToolUsageSection>[0];
+
+const TOOL_ROWS: ToolSectionProps["tools"] = [
+  {
+    key: "editor",
+    server: "acme-search",
+    connector: "com.acme/search",
+    title: "Acme Search",
+    meter: "search.request",
+    unit: "request",
+    quantity: "1240",
+    cost: { amount: "6.2000", unit: "USD" },
+    entries: 1240,
+    unpricedEntries: 0,
+  },
+  {
+    key: null,
+    server: "acme-search",
+    connector: "com.acme/search",
+    title: "Acme Search",
+    meter: "search.request",
+    unit: "request",
+    quantity: "1",
+    cost: { amount: "0.0050", unit: "USD" },
+    entries: 3,
+    unpricedEntries: 2,
+  },
+  {
+    key: "editor",
+    server: "acme-fetch",
+    title: "acme-fetch",
+    meter: "page.render",
+    unit: "page",
+    quantity: "12.5",
+    entries: 4,
+    unpricedEntries: 4,
+  },
+];
+const TOOL_SERVERS: ToolSectionProps["servers"] = [
+  { server: "acme-search", connector: "com.acme/search", title: "Acme Search", entries: 1243 },
+  { server: "acme-fetch", title: "acme-fetch", entries: 4 },
+];
+
+const CALL_ROWS: ToolSectionProps["calls"] = [
+  {
+    key: "editor",
+    server: "acme-search",
+    connector: "com.acme/search",
+    title: "Acme Search",
+    calls: 1240,
+    failed: 3,
+    reported: 1240,
+  },
+  {
+    key: null,
+    server: "acme-search",
+    connector: "com.acme/search",
+    title: "Acme Search",
+    calls: 5,
+    failed: 0,
+    reported: 3,
+  },
+  { key: "editor", server: "acme-mail", title: "acme-mail", calls: 42, failed: 1, reported: 0 },
+];
+
+function toolSection(over: Partial<ToolSectionProps> = {}): HTMLDivElement {
+  return render(
+    React.createElement(ToolUsageSection, {
+      calls: CALL_ROWS,
+      tools: TOOL_ROWS,
+      servers: TOOL_SERVERS,
+      labels: NO_LABELS,
+      groupBy: "client",
+      selected: "client",
+      onGroupByChange: () => {},
+      ...over,
+    }),
+  );
+}
+
+describe("tool usage decimals are formatted as strings", () => {
+  test("quantities group their digits and carry their unit", () => {
+    expect(formatQuantity("1240", "request")).toBe("1,240 requests");
+    expect(formatQuantity("1", "page")).toBe("1 page");
+    expect(formatQuantity("1.000", "page")).toBe("1 page");
+    expect(formatQuantity("1234567.250", "second")).toBe("1,234,567.25 seconds");
+  });
+
+  test("a cost keeps every digit, padded to the currency's usual places", () => {
+    expect(formatCurrencyAmount("0.0075", "USD")).toBe("$0.0075");
+    expect(formatCurrencyAmount("1240", "USD")).toBe("$1,240.00");
+    expect(formatCurrencyAmount("2.5", "EUR")).toBe("€2.50");
+    // A well-formed code Intl has no symbol for is shown by its code.
+    expect(formatCurrencyAmount("3", "XQQ")).toContain("XQQ");
+  });
+
+  test("digits beyond a float's precision survive", () => {
+    expect(formatDecimal("12345678901234567.000000001")).toBe("12,345,678,901,234,567.000000001");
+    expect(addDecimalStrings("0.1", "0.2")).toBe("0.3");
+    expect(addDecimalStrings("6.2000", "0.0050")).toBe("6.2050");
+    expect(addDecimalStrings("9", "1")).toBe("10");
+  });
+
+  test("origin labels include direct", () => {
+    expect(ORIGIN_LABELS).toEqual({
+      chat: "Chat",
+      task: "Task",
+      system: "System",
+      direct: "Direct",
+    });
+  });
+});
+
+/** The rows of the section's `index`th table, as cell texts. */
+function tableRows(el: HTMLElement, index: number): (string | null)[][] {
+  const table = el.querySelectorAll("table")[index];
+  return [...(table?.querySelectorAll("tbody tr") ?? [])].map((tr) =>
+    [...tr.querySelectorAll("td")].map((td) => td.textContent),
+  );
+}
+
+/** The headings of the section's `index`th table. */
+function tableHeads(el: HTMLElement, index: number): (string | null)[] {
+  const table = el.querySelectorAll("table")[index];
+  return [...(table?.querySelectorAll("thead th") ?? [])].map((th) => th.textContent);
+}
+
+describe("the calls table", () => {
+  test("comes first, one row per group, with calls and failures", () => {
+    const el = toolSection();
+    expect(el.querySelectorAll("table")).toHaveLength(2);
+    expect(tableHeads(el, 0)).toEqual(["Client", "Server", "Calls", "Failed"]);
+    expect(tableRows(el, 0)).toEqual([
+      ["editor", "Acme Search", "1,240", "3"],
+      ["Unattributed", "Acme Search", "5", "0"],
+      ["editor", "acme-mail", "42", "1"],
+    ]);
+  });
+
+  test("names each connector by its title, in normal type", () => {
+    const el = toolSection();
+    for (const index of [0, 1]) {
+      const table = el.querySelectorAll("table")[index];
+      const cell = [...(table?.querySelectorAll("tbody td") ?? [])].find(
+        (td) => td.textContent === "Acme Search",
+      );
+      expect(cell).toBeDefined();
+      expect(cell?.className ?? "").not.toContain("font-mono");
+    }
+    expect(el.textContent).not.toContain("com.acme/search");
+  });
+
+  test("grouped by server or meter, only the server column shows", () => {
+    const el = toolSection({
+      calls: [
+        { key: null, server: "acme-mail", title: "acme-mail", calls: 2, failed: 0, reported: 0 },
+      ],
+      groupBy: "meter",
+      selected: "meter",
+    });
+    expect(tableHeads(el, 0)).toEqual(["Server", "Calls", "Failed"]);
+    expect(tableRows(el, 0)).toEqual([["acme-mail", "2", "0"]]);
+  });
+
+  test("calls with no reports show the calls table and no usage table", () => {
+    const el = toolSection({ tools: [], servers: [] });
+    expect(el.querySelectorAll("table")).toHaveLength(1);
+    expect(tableHeads(el, 0)).not.toContain("Usage reported");
+    expect(el.textContent).not.toContain("Reported cost");
+    expect(el.textContent).not.toContain("No connector calls");
+  });
+
+  test("carries no description or footnote", () => {
+    const el = toolSection({ tools: [], servers: [] });
+    const section = el.querySelector("section") ?? el;
+    expect(section.querySelectorAll("p")).toHaveLength(0);
+  });
+});
+
+describe("the tool usage section", () => {
+  test("renders one row per group, with quantity, cost and unpriced count", () => {
+    const el = toolSection({ calls: [] });
+    const rows = [...el.querySelectorAll("tbody tr")].map((tr) =>
+      [...tr.querySelectorAll("td")].map((td) => td.textContent),
+    );
+    expect(rows).toEqual([
+      ["editor", "Acme Search", "search.request", "1,240 requests", "$6.20", "0"],
+      ["Unattributed", "Acme Search", "search.request", "1 request", "$0.005", "2"],
+      ["editor", "acme-fetch", "page.render", "12.5 pages", "—", "4"],
+    ]);
+    const heads = [...el.querySelectorAll("thead th")].map((th) => th.textContent);
+    expect(heads).toEqual(["Client", "Server", "Meter", "Quantity", "Cost", "Unpriced"]);
+  });
+
+  test("totals cost per currency only", () => {
+    const el = toolSection();
+    expect(el.textContent).toContain("Reported cost: $6.205");
+    // Quantities are never added across rows: 1,240 + 1 + 12.5 appears nowhere.
+    expect(el.textContent).not.toContain("1,253.5");
+  });
+
+  test("keeps currencies apart", () => {
+    const el = toolSection({
+      tools: [
+        { ...TOOL_ROWS[0]!, cost: { amount: "1", unit: "USD" } },
+        { ...TOOL_ROWS[1]!, cost: { amount: "2", unit: "EUR" }, unpricedEntries: 0 },
+      ],
+    });
+    expect(el.textContent).toContain("Reported cost: €2.00 · $1.00");
+  });
+
+  test("shows no cost line when no provider reported a cost", () => {
+    const el = toolSection({ tools: TOOL_ROWS.map(({ cost: _cost, ...row }) => row) });
+    expect(el.textContent).not.toContain("Reported cost");
+  });
+
+  test("an empty period says no connector was called", () => {
+    const el = toolSection({ calls: [], tools: [], servers: [] });
+    expect(el.textContent).toContain("No connector calls in this period.");
+    expect(el.querySelector("table")).toBeNull();
+  });
+
+  test("grouped by server, the key is not shown twice", () => {
+    const el = toolSection({
+      calls: [],
+      tools: [TOOL_ROWS[0]!, TOOL_ROWS[2]!].map((r) => ({ ...r, key: r.connector ?? r.server })),
+      groupBy: "server",
+      selected: "server",
+    });
+    const heads = [...el.querySelectorAll("thead th")].map((th) => th.textContent);
+    expect(heads).toEqual(["Server", "Meter", "Quantity", "Cost", "Unpriced"]);
+  });
+
+  test("workspace, user and origin keys resolve through the page's labels", () => {
+    const labels = {
+      users: new Map([["usr_a", { id: "usr_a", email: "a@example.com", displayName: "Ada" }]]),
+      workspaces: new Map(),
+      deletedWorkspaces: new Map(),
+    };
+    const el = toolSection({
+      calls: [],
+      tools: [{ ...TOOL_ROWS[0]!, key: "usr_a" }],
+      labels,
+      groupBy: "user",
+      selected: "user",
+    });
+    expect(el.querySelector("tbody td")?.textContent).toBe("Adaa@example.com");
+    mounted?.unmount();
+    mounted = null;
+    const byOrigin = toolSection({
+      calls: [],
+      tools: [{ ...TOOL_ROWS[0]!, key: "direct" }],
+      groupBy: "origin",
+      selected: "origin",
+    });
+    expect(byOrigin.querySelector("tbody td")?.textContent).toBe("Direct");
+  });
+
+  test("the picker offers every dimension and reports a change", () => {
+    let next: string | null = null;
+    const el = toolSection({
+      onGroupByChange: (d) => {
+        next = d;
+      },
+    });
+    const select = el.querySelector("#usage-tool-group") as HTMLSelectElement;
+    expect(el.querySelector('label[for="usage-tool-group"]')).not.toBeNull();
+    expect([...select.options].map((o) => o.textContent)).toEqual([
+      "Server",
+      "Meter",
+      "Workspace",
+      "User",
+      "Client",
+      "Origin",
+    ]);
+    const setValue = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+    const WindowEvent = window.Event;
+    act(() => {
+      setValue?.call(select, "meter");
+      select.dispatchEvent(new WindowEvent("change", { bubbles: true }));
+    });
+    expect(next as string | null).toBe("meter");
+  });
+
+  test("the picker's dimension is sent as toolGroupBy", () => {
+    const args = reportArgs(filterState({ toolGroupBy: "client" }), {
+      from: "2026-03-01",
+      to: "2026-03-10",
+    });
+    expect(args.toolGroupBy).toBe("client");
+  });
+
+  test("the page body renders the tool section with no model usage", () => {
+    const el = render(
+      React.createElement(OrgUsageBody, {
+        report: {
+          scope: "org",
+          period: { from: "2026-08-01", to: "2026-08-08" },
+          totals: totals({ llmCalls: 0 }),
+          calls: CALL_ROWS,
+          tools: TOOL_ROWS,
+          servers: TOOL_SERVERS,
+          models: [],
+          labelKeys: [],
+          breakdowns: {},
+          breakdown: [],
+        } as Parameters<typeof OrgUsageBody>[0]["report"],
+        labels: NO_LABELS,
+        groupBy: "model",
+        toolGroupBy: "client",
+      }),
+    );
+    expect(el.textContent).toContain("No usage data for this period.");
+    expect(el.textContent).toContain("Tool usage");
+    expect(el.textContent).toContain("1,240 requests");
+    expect(el.textContent).toContain("Acme Search");
+    expect(el.textContent).not.toContain("Not reported");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Run labels: one dimension per label key the report lists, in both pickers.
+// ---------------------------------------------------------------------------
+
+describe("run label dimensions", () => {
+  const range = { from: "2026-03-01", to: "2026-03-10" };
+
+  function optionTexts(el: HTMLElement, id: string): string[] {
+    const select = el.querySelector(`#${id}`) as HTMLSelectElement;
+    return [...select.options].map((o) => o.textContent ?? "");
+  }
+
+  function choose(el: HTMLElement, id: string, value: string): void {
+    const select = el.querySelector(`#${id}`) as HTMLSelectElement;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+    const WindowEvent = window.Event;
+    act(() => {
+      setValue?.call(select, value);
+      select.dispatchEvent(new WindowEvent("change", { bubbles: true }));
+    });
+  }
+
+  function filterBar(
+    labelKeys: string[],
+    onChange: (f: UsageFilterState) => void = () => {},
+  ): HTMLDivElement {
+    return render(
+      React.createElement(UsageFilterBar, {
+        filters: filterState(),
+        onChange,
+        labels: NO_LABELS,
+        models: [],
+        labelKeys,
+      }),
+    );
+  }
+
+  test("with no label keys, neither picker changes", () => {
+    expect(optionTexts(filterBar([]), "usage-filter-group")).toEqual([
+      "Model",
+      "Workspace",
+      "User",
+      "Origin",
+    ]);
+    mounted?.unmount();
+    mounted = null;
+    expect(optionTexts(toolSection({ labelKeys: [] }), "usage-tool-group")).toEqual([
+      "Server",
+      "Meter",
+      "Workspace",
+      "User",
+      "Client",
+      "Origin",
+    ]);
+  });
+
+  test("each label key is offered in the model usage picker, and choosing one reports it", () => {
+    let next: UsageFilterState | null = null;
+    const el = filterBar(["campaign", "lead"], (f) => {
+      next = f;
+    });
+    expect(optionTexts(el, "usage-filter-group").slice(4)).toEqual([
+      "Label: campaign",
+      "Label: lead",
+    ]);
+    choose(el, "usage-filter-group", "label:campaign");
+    expect((next as UsageFilterState | null)?.groupBy).toBe("label:campaign");
+  });
+
+  test("each label key is offered in the tool picker, and choosing one reports it", () => {
+    let next: string | null = null;
+    const el = toolSection({
+      labelKeys: ["campaign"],
+      onGroupByChange: (d) => {
+        next = d;
+      },
+    });
+    expect(optionTexts(el, "usage-tool-group").slice(6)).toEqual(["Label: campaign"]);
+    choose(el, "usage-tool-group", "label:campaign");
+    expect(next as string | null).toBe("label:campaign");
+  });
+
+  test("a label dimension is sent as the label dimension with its key", () => {
+    const args = reportArgs(
+      filterState({ groupBy: "label:campaign", toolGroupBy: "label:lead" }),
+      range,
+    );
+    expect(args).toMatchObject({
+      groupBy: ["label", "day", "origin"],
+      stackBy: "label",
+      labelKey: "campaign",
+      toolGroupBy: "label",
+      toolLabelKey: "lead",
+    });
+    const plain = reportArgs(filterState(), range);
+    expect(plain).not.toHaveProperty("labelKey");
+    expect(plain).not.toHaveProperty("toolLabelKey");
+  });
+
+  test("a label row reads its value, and the row without the label reads Unlabelled", () => {
+    expect(labelFor("label:campaign", "spring", NO_LABELS).name).toBe("spring");
+    expect(labelFor("label:campaign", "", NO_LABELS).name).toBe("Unlabelled");
+    const el = toolSection({
+      calls: [],
+      tools: [{ ...TOOL_ROWS[0]!, key: null }],
+      groupBy: "label:campaign",
+      selected: "label:campaign",
+    });
+    expect(el.querySelector("thead th")?.textContent).toBe("campaign");
+    expect(el.querySelector("tbody td")?.textContent).toBe("Unlabelled");
   });
 });

@@ -9,8 +9,9 @@ import { runWithRequestContext } from "../../../src/runtime/request-context.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
 import type { ModelSlots } from "../../../src/runtime/types.ts";
 import { createCoreToolDefs } from "../../../src/tools/core-source.ts";
+import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
+import { makeIdentity } from "../../helpers/identity.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../../helpers/test-workspace.ts";
 
 const testDir = join(tmpdir(), `nimblebrain-user-model-pref-${Date.now()}`);
@@ -27,7 +28,7 @@ async function start(name: string, allowlist?: string[]) {
   mkdirSync(workDir, { recursive: true });
   const runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     models: { default: CONFIGURED_DEFAULT, fast: CONFIGURED_DEFAULT },
     ...(allowlist ? { providers: { anthropic: { apiKey: "k", models: allowlist } } } : {}),
     workDir,
@@ -38,16 +39,14 @@ async function start(name: string, allowlist?: string[]) {
 
 /** Read the slots as a caller whose profile carries `model`. */
 function slotsFor(runtime: Runtime, model?: string) {
-  const identity = {
+  const identity = makeIdentity({
     id: "usr_test",
     email: "t@example.com",
     displayName: "T",
     orgRole: "member",
     preferences: model === undefined ? {} : { models: { default: model } },
-  } as unknown as UserIdentity;
-  return runWithRequestContext({ identity, workspaceId: null } as never, () =>
-    runtime.getModelSlots(),
-  );
+  });
+  return runWithRequestContext({ identity }, () => runtime.getModelSlots());
 }
 
 describe("a person's model choice applies to their turns", () => {
@@ -168,12 +167,11 @@ describe("a workspace's model overrides", () => {
 
 /** Invoke `set_preferences` through the real core tool, as the given user. */
 async function setPreference(runtime: Runtime, userId: string, model: string | null) {
-  const identity = (await runtime.getUserStore().get(userId)) as unknown as UserIdentity;
+  const identity: UserIdentity | null = await runtime.getUserStore().get(userId);
+  if (!identity) throw new Error(`user ${userId} not found`);
   const tool = createCoreToolDefs(runtime).find((d) => d.name === "set_preferences");
   if (!tool) throw new Error("set_preferences tool not found");
-  return runWithRequestContext({ identity, workspaceId: null } as never, () =>
-    tool.handler({ model }),
-  );
+  return runWithRequestContext({ identity }, () => tool.handler({ model }));
 }
 
 async function seedUser(runtime: Runtime) {
@@ -224,6 +222,33 @@ describe("saving a choice", () => {
     }
   });
 
+  // The stored choice is kept, and reported as the person's; what is in force
+  // is the default the turn runs on, as `getModelSlots` decides.
+  it("reports the default in force when policy narrowed past the stored choice", async () => {
+    const runtime = await start("save-narrowed", ["claude-sonnet-4-6"]);
+    try {
+      const userId = await seedUser(runtime);
+      await runtime.getUserStore().update(userId, { preferences: { models: { default: CHOSEN } } });
+      const identity: UserIdentity | null = await runtime.getUserStore().get(userId);
+      if (!identity) throw new Error(`user ${userId} not found`);
+      const tool = createCoreToolDefs(runtime).find((d) => d.name === "set_preferences");
+      if (!tool) throw new Error("set_preferences tool not found");
+      const res = await runWithRequestContext({ identity }, () =>
+        tool.handler({ locale: "de-DE" }),
+      );
+      expect(res.isError).toBeFalsy();
+      const out = res.structuredContent as {
+        preferences: { model?: string };
+        effective: { model: { value: string; source: string } };
+      };
+      expect(out.preferences.model).toBe(CHOSEN);
+      expect(out.effective.model).toEqual({ value: CONFIGURED_DEFAULT, source: "default" });
+      expect(slotsFor(runtime, CHOSEN).default).toBe(CONFIGURED_DEFAULT);
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
   it("clears the choice on null", async () => {
     const runtime = await start("save-clear", ["claude-sonnet-4-6", "claude-opus-4-6"]);
     try {
@@ -239,19 +264,18 @@ describe("saving a choice", () => {
 });
 
 describe("an empty model id is not a choice", () => {
-  // `get_config` reports an unset preference as `""`, so a client that reads
-  // preferences and writes them back sends `""`. Storing it would pin every
-  // conversation that user starts to a model that cannot answer, which they
-  // could not correct from chat because correcting it needs a turn.
-  it("clears rather than storing, round-tripping the unset sentinel", async () => {
-    const runtime = await start("empty-clears");
+  // `null` is the one spelling of a clear. An empty id is refused, naming it,
+  // rather than read as a second spelling or stored as a model nobody can run.
+  it("is refused, names null, and leaves the stored choice", async () => {
+    const runtime = await start("empty-refused");
     try {
       const userId = await seedUser(runtime);
       await setPreference(runtime, userId, CHOSEN);
       const res = await setPreference(runtime, userId, "");
-      expect(res.isError).toBeFalsy();
+      expect(res.isError).toBe(true);
+      expect(JSON.stringify(res.content)).toContain("null");
       const user = await runtime.getUserStore().get(userId);
-      expect(user?.preferences.models?.default).toBeUndefined();
+      expect(user?.preferences.models?.default).toBe(CHOSEN);
     } finally {
       await runtime.shutdown();
     }
@@ -292,20 +316,20 @@ describe("a caller's own choice never becomes everyone's default", () => {
     mkdirSync(workDir, { recursive: true });
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
     await provisionTestWorkspace(runtime);
     try {
-      const identity = {
+      const identity = makeIdentity({
         id: "usr_admin",
         email: "a@example.com",
         displayName: "A",
         orgRole: "admin",
         preferences: { models: { default: CHOSEN } },
-      } as unknown as UserIdentity;
+      });
 
-      runWithRequestContext({ identity, workspaceId: null } as never, () =>
+      runWithRequestContext({ identity }, () =>
         runtime.updateConfig({ models: { fast: "anthropic:claude-haiku-4-5-20251001" } }),
       );
 
@@ -327,32 +351,29 @@ describe("the settings view is the configured one", () => {
     mkdirSync(workDir, { recursive: true });
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       models: { default: CONFIGURED_DEFAULT, fast: CONFIGURED_DEFAULT },
       workDir,
     });
     await provisionTestWorkspace(runtime);
     try {
-      const identity = {
+      const identity = makeIdentity({
         id: "usr_admin",
         email: "a@example.com",
         displayName: "A",
         orgRole: "admin",
         preferences: { models: { default: CHOSEN } },
-      } as unknown as UserIdentity;
+      });
 
       const tool = createCoreToolDefs(runtime).find((d) => d.name === "get_config");
       if (!tool) throw new Error("get_config not found");
-      const { config, slots } = await runWithRequestContext(
-        { identity, workspaceId: null } as never,
-        async () => ({
-          config: (await tool.handler({})).structuredContent as {
-            models: { default: string };
-            newConversationModel: string;
-          },
-          slots: runtime.getModelSlots(),
-        }),
-      );
+      const { config, slots } = await runWithRequestContext({ identity }, async () => ({
+        config: (await tool.handler({})).structuredContent as {
+          models: { default: string };
+          newConversationModel: string;
+        },
+        slots: runtime.getModelSlots(),
+      }));
 
       // The same caller, in the same context, sees both: their own choice on
       // the turn, and the untinted configured value on the settings surface.

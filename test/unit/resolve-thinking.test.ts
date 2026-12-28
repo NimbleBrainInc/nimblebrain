@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { DEFAULT_THINKING_EFFORT } from "../../src/engine/types.ts";
 import { getModelByString } from "../../src/model/catalog.ts";
 import { log } from "../../src/observability/log.ts";
+import { DEFAULT_THINKING_EFFORT } from "../../src/run/types.ts";
 import { resolveThinking } from "../../src/runtime/resolve-thinking.ts";
 
 /** The effort source, which only the `effort` and `enabled` modes carry. */

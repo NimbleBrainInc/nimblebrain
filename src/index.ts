@@ -8,7 +8,7 @@ export {
   MAX_TOOL_RESULT_CHARS,
 } from "./limits.ts";
 
-// Engine
+// Run
 
 export { ConsoleEventSink } from "./adapters/console-events.ts";
 export { NoopEventSink } from "./adapters/noop-events.ts";
@@ -25,32 +25,16 @@ export type {
 } from "./connectors/runtime/index.ts";
 // Connectors
 export { ConnectorLifecycleManager } from "./connectors/runtime/index.ts";
-export { EventSourcedConversationStore } from "./conversation/event-sourced-store.ts";
+// Conversation
 export type {
   Conversation,
+  ConversationEventStore,
   ConversationListResult,
   ConversationPatch,
-  ConversationStore,
   ConversationSummary,
   ListOptions,
   StoredMessage,
 } from "./conversation/index.ts";
-// Conversation
-export { InMemoryConversationStore } from "./conversation/index.ts";
-export type {
-  EngineConfig,
-  EngineEvent,
-  EngineEventType,
-  EngineHooks,
-  EngineResult,
-  EventSink,
-  ToolCall,
-  ToolCallRecord,
-  ToolResult,
-  ToolRouter,
-  ToolSchema,
-} from "./engine/index.ts";
-export { AgentEngine } from "./engine/index.ts";
 export type { CatalogModel, ModelCapabilities, ModelCost, ModelLimits } from "./model/catalog.ts";
 export {
   getAvailableModels,
@@ -64,11 +48,21 @@ export {
 // Model
 export { isQualifiedModelId, ModelNotQualifiedError } from "./model/model-id.ts";
 export type { ProvidersConfig } from "./model/registry.ts";
-export { buildModelResolver, buildRegistry } from "./model/registry.ts";
-export type { StreamResult } from "./model/stream.ts";
-export { callModel } from "./model/stream.ts";
 // Prompt
 export { composeSystemPrompt } from "./prompt/index.ts";
+export type {
+  EventSink,
+  RunConfig,
+  RunEvent,
+  RunEventType,
+  RunHooks,
+  RunResult,
+  ToolCall,
+  ToolCallRecord,
+  ToolResult,
+  ToolRouter,
+  ToolSchema,
+} from "./run/types.ts";
 export type { ChatRequest, ChatResult, RuntimeConfig, TurnUsage } from "./runtime/index.ts";
 // Runtime
 export { Runtime } from "./runtime/index.ts";
@@ -79,6 +73,6 @@ export type { InProcessTool, Tool, ToolSource } from "./tools/index.ts";
 // Tools
 export { defineInProcessApp, McpSource, ToolRegistry } from "./tools/index.ts";
 // Tool surfacing (lives in tools/ layer; consumed by runtime composition root)
-export { filterTools, surfaceTools } from "./tools/surfacing.ts";
+export { filterTools } from "./tools/surfacing.ts";
 export { estimateCost } from "./usage/cost.ts";
 export type { TokenUsage } from "./usage/types.ts";

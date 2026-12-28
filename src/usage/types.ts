@@ -2,7 +2,7 @@
  * Canonical token-usage shape — used by engine, runtime, conversation
  * events, storage, and cost computation.
  *
- * Provider-aligned with AI SDK V4 (LanguageModelV4Usage):
+ * Aligned with what a model call reports (`ModelUsage`):
  *   inputTokens  = grand total of input-side tokens
  *                = noCache + cacheRead + cacheWrite
  *   outputTokens = grand total of output-side tokens
@@ -16,7 +16,7 @@
  * compiler enforces that callers supply the full struct, which is what
  * keeps cost computation from silently dropping a field.
  */
-import type { LanguageModelV4Usage } from "@ai-sdk/provider";
+import type { ModelUsage } from "../conversation/message.ts";
 
 /**
  * Who a priced LLM call was made on behalf of, as distinct from *which slot*
@@ -24,11 +24,19 @@ import type { LanguageModelV4Usage } from "@ai-sdk/provider";
  *
  * Derived from the request context, never asserted by a caller: `task` when the
  * context is unattended, `chat` when it carries a conversation, `system` for a
- * call with no request scope at all (a detached fast-slot call or a background
- * job). Lives here rather than beside the counters so `api/metrics.ts` can name
+ * call in a workspace with neither (a background job such as the briefing
+ * refresh). Lives here rather than beside the counters so `api/metrics.ts` can name
  * the label type without importing the module that derives it.
  */
 export type LlmCallOrigin = "chat" | "task" | "system";
+
+/**
+ * Who a tool call was for: a model call's origins, plus `direct` for a call a
+ * person or their client made at a door (`/mcp/<wsId>`, the REST tool-call
+ * doors, a task outcome polled at `/mcp`), inside no chat and no task run.
+ * `system` stays the platform's own work, so a model line is never `direct`.
+ */
+export type ToolCallOrigin = LlmCallOrigin | "direct";
 
 /**
  * Unit prices in USD per 1M tokens, resolved at write time and stored on the
@@ -53,6 +61,48 @@ export interface UsageRates {
   cacheWrite5m: number;
   cacheWrite1h: number;
   reasoning?: number;
+  /**
+   * Rate cards for longer prompts, ascending by `aboveInputTokens`, flattened
+   * the same way as the base rates. Stored with the line so a replay picks the
+   * card the call was billed on. Absent for a model with one rate card.
+   */
+  tiers?: UsageRateTier[];
+}
+
+/** One prompt-length rate card; see `ModelCostTier` in the model catalog. */
+export interface UsageRateTier {
+  aboveInputTokens: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite5m: number;
+  cacheWrite1h: number;
+  reasoning?: number;
+}
+
+/**
+ * One line of the durable usage ledger: a priced model call, one entry of a
+ * tool call's usage report, or one completed connector call (ADR-0084). A line
+ * with no `kind` is a model call, which is how every line written before the
+ * other kinds existed still reads.
+ *
+ * Written only by `src/usage/record.ts`; read only by `src/usage/aggregate.ts`.
+ */
+export type UsageLedgerEntry = ModelUsageLedgerEntry | ToolUsageLedgerEntry | CallLedgerEntry;
+
+/** Whether a ledger line is a tool report's entry. */
+export function isToolLedgerLine(entry: UsageLedgerEntry): entry is ToolUsageLedgerEntry {
+  return entry.kind === "tool";
+}
+
+/** Whether a ledger line is a connector call. */
+export function isCallLedgerLine(entry: UsageLedgerEntry): entry is CallLedgerEntry {
+  return entry.kind === "call";
+}
+
+/** Whether a ledger line is a model call: the only kind that carries tokens and model cost. */
+export function isModelLedgerLine(entry: UsageLedgerEntry): entry is ModelUsageLedgerEntry {
+  return entry.kind === undefined || entry.kind === "model";
 }
 
 /**
@@ -66,7 +116,9 @@ export interface UsageRates {
  *
  * Written only by `src/usage/record.ts`; read only by `src/usage/aggregate.ts`.
  */
-export interface UsageLedgerEntry {
+export interface ModelUsageLedgerEntry {
+  /** Absent on every line written before tool lines existed; read as `model`. */
+  kind?: "model";
   /** ISO-8601, the call's completion time. */
   ts: string;
   /** Which slot made the call: main loop, or a forked fast slot. */
@@ -78,30 +130,170 @@ export interface UsageLedgerEntry {
   usage: TokenUsage;
   llmMs: number;
   /** `identity.id` from the request context. */
-  userId?: string;
+  userId: string;
   /** The one workspace the call was bound to. */
-  workspaceId?: string;
+  workspaceId: string;
   /**
-   * The chat thread this call belongs to. Absent for a task run (which has no
-   * conversation) and for a detached background call.
+   * The chat thread this call belongs to. Absent for an unattended run (which
+   * has no conversation) and for a background job.
    */
   conversationId?: string;
   /**
-   * The engine run this call belongs to — one `run.start`→`run.done` span,
-   * which is one assistant turn. Present for chat and task alike; absent on
-   * the forked fast-slot calls (title, compaction), which emit no
-   * event and are not a turn of their own.
+   * The run this call belongs to — one `run.start`→`run.done` span, which is
+   * one assistant turn — and the run the model gateway charges it to
+   * (`RequestContext.credentialSubject`). Present for chat and unattended runs
+   * alike, including the calls a run forks (title, compaction); absent for a
+   * call outside any run. With no `conversationId`, it is an unattended run's
+   * id: what the run worker meters an interrupted run by.
    */
   runId?: string;
   /**
-   * The task run this call belongs to (`executeTask`'s correlation id).
-   * Absent in chat. Distinct from {@link runId}: this is the id the tasks
-   * connector persists the run result under, so it is the join key from spend back
-   * to a stored run.
+   * The agent runtime that reported this usage. Such a line is the agent's
+   * count of its model calls, not one NimbleBrain measured (ADR-0056).
    */
-  taskRunId?: string;
+  runtime?: string;
+  /**
+   * The labels of the run that produced this line (`RunSpec.labels`), as its
+   * source named them. Absent when the run carried none, and on every line
+   * outside a run (a chat, a door's call).
+   */
+  labels?: Record<string, string>;
   /** Resolved unit prices. Absent when the catalog did not know the model. */
   rates?: UsageRates;
+}
+
+/** What one of a tool usage quantity is: the closed list `schemas/usage/v1` holds. */
+export const TOOL_USAGE_UNITS = [
+  "request",
+  "result",
+  "page",
+  "token",
+  "check",
+  "second",
+  "byte",
+] as const;
+export type ToolUsageUnit = (typeof TOOL_USAGE_UNITS)[number];
+
+/** `final` when the provider said so; `estimated` when the server counted it. */
+export type ToolUsageStatus = "final" | "estimated";
+
+/**
+ * One entry of a tool call's usage report, as the host keeps it after
+ * validating the report against `schemas/usage/v1/usage.schema.json`: the
+ * schema's known fields only. Every number is a non-negative decimal string.
+ */
+export interface ToolUsageItem {
+  /** The server's dotted meter name. Its string, shown as text, never interpreted. */
+  meter: string;
+  quantity: string;
+  unit: ToolUsageUnit;
+  status: ToolUsageStatus;
+  /** What the provider said the entry cost; `unit` is an ISO 4217 code. */
+  cost?: { amount: string; unit: string };
+}
+
+/**
+ * What one run's tool calls reported using, summed per (server, meter, unit,
+ * cost currency): `quantity` and `cost.amount` are exact decimal sums of the
+ * entries' strings, never through a float, and never across a unit or a
+ * currency. A row with no `cost` sums the entries that carried none.
+ */
+export interface RunToolUsage {
+  /** The tool source the calls went to: the connector's server name. */
+  server: string;
+  meter: string;
+  unit: ToolUsageUnit;
+  /** A non-negative decimal string. */
+  quantity: string;
+  /** What the provider said the entries cost, in one ISO 4217 currency. */
+  cost?: { amount: string; unit: string };
+  /** How many report entries were summed into the row. */
+  entries: number;
+  /** How many of them carried no cost. */
+  unpricedEntries: number;
+}
+
+/**
+ * One entry of a tool call's usage report, as written to the durable ledger:
+ * the entry as the server sent it, where the call came from, and the
+ * attribution a model call's line carries. One line per entry.
+ */
+export interface ToolUsageLedgerEntry {
+  kind: "tool";
+  /** ISO-8601, when the host received the report. */
+  ts: string;
+  origin: ToolCallOrigin;
+  userId: string;
+  workspaceId: string;
+  conversationId?: string;
+  runId?: string;
+  /**
+   * The labels of the run that produced this line (`RunSpec.labels`), as its
+   * source named them. Absent when the run carried none, and on every line
+   * outside a run (a chat, a door's call).
+   */
+  labels?: Record<string, string>;
+  /** The tool source the call went to: the connector's server name. */
+  server: string;
+  /**
+   * The connector's catalog id, when it is a catalog entry's server: stamped
+   * when the line is written, since its install record may be gone by the time
+   * the line is read. Usage groups by it across installs. Absent for a custom
+   * connector.
+   */
+  connector?: string;
+  /** The tool's bare name on that server. */
+  tool: string;
+  meter: string;
+  /** A non-negative decimal string, as the server sent it. */
+  quantity: string;
+  unit: ToolUsageUnit;
+  status: ToolUsageStatus;
+  cost?: { amount: string; unit: string };
+  /** The outside client's self-reported name, for a call made at the MCP endpoint. */
+  clientName?: string;
+}
+
+/**
+ * One completed call to a connector, as the host observed it, whether or not
+ * the server reported usage (ADR-0084). A fact about the call, not a figure
+ * about usage: a server that never reports shows its calls and no usage, never
+ * a cost of zero. Its attribution is a tool line's.
+ */
+export interface CallLedgerEntry {
+  kind: "call";
+  /** ISO-8601, when the call completed. */
+  ts: string;
+  origin: ToolCallOrigin;
+  userId: string;
+  workspaceId: string;
+  conversationId?: string;
+  runId?: string;
+  /**
+   * The labels of the run that produced this line (`RunSpec.labels`), as its
+   * source named them. Absent when the run carried none, and on every line
+   * outside a run (a chat, a door's call).
+   */
+  labels?: Record<string, string>;
+  /** The tool source the call went to: the connector's server name. */
+  server: string;
+  /**
+   * The connector's catalog id, when it is a catalog entry's server: stamped
+   * when the line is written, since its install record may be gone by the time
+   * the line is read. Usage groups by it across installs. Absent for a custom
+   * connector.
+   */
+  connector?: string;
+  /** The tool's bare name on that server. */
+  tool: string;
+  /** Whether the call succeeded: false for an `isError` result or a thrown call. */
+  ok: boolean;
+  /** How long the call took, in milliseconds. */
+  ms: number;
+  /** Whether the call's result carried a valid usage report. */
+  reported: boolean;
+  /** The outside client's self-reported name, for a call made at the MCP endpoint. */
+  clientName?: string;
 }
 
 export interface TokenUsage {
@@ -135,7 +327,7 @@ export interface TokenUsage {
  * issue raw `doGenerate` with no breakpoints, so `cacheWriteTokens` is ~0); the
  * engine layers the 1h split on top of this for the main loop.
  */
-export function tokenUsageFromV4(usage: LanguageModelV4Usage): TokenUsage {
+export function tokenUsageFromV4(usage: ModelUsage): TokenUsage {
   return {
     inputTokens: usage.inputTokens.total ?? 0,
     outputTokens: usage.outputTokens.total ?? 0,

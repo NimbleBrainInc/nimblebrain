@@ -1,7 +1,7 @@
 /**
  * The notifications block on the workspace record — source ceilings and routes.
  *
- * It sits beside `hooks` for the reason `hooks` sits beside `oauthOperatorApps`:
+ * It sits beside `hooks` for the reason `hooks` sits beside `oauthClients`:
  * operator-plane, workspace-scoped, a lifecycle related to but not identical to
  * a connector install, and one read on the path that needs it. Written only by a
  * workspace admin through the settings surface; never by a connector, and never by
@@ -25,10 +25,10 @@ import {
   type NotificationRouteInput,
   type NotificationRouteMatch,
 } from "../platform/schemas/notifications.ts";
+import { PLACEHOLDER_RE } from "../util/placeholders.ts";
 import { serializePerWorkspace } from "../workspace/serialize.ts";
 import type { Workspace } from "../workspace/types.ts";
 import type { WorkspaceStore } from "../workspace/workspace-store.ts";
-import { PLACEHOLDER_RE } from "./template.ts";
 import { NOTIFICATION_LEVELS, type NotificationLevel } from "./types.ts";
 
 export { DEFAULT_SOURCE_MAX_LEVEL };

@@ -1,5 +1,5 @@
-import { render } from "@testing-library/react";
 import { describe, expect, it } from "bun:test";
+import { render } from "@testing-library/react";
 import { MessageList } from "../src/components/MessageList.tsx";
 import type { ChatMessage } from "../src/hooks/chat-store.ts";
 
@@ -39,9 +39,7 @@ describe("MessageList retry affordance", () => {
     );
     // The written explanation is the headline, not a collapsed detail, and the
     // generic "you can try again" copy is gone along with the button.
-    expect(container.textContent).toContain(
-      "This response was interrupted and never finished.",
-    );
+    expect(container.textContent).toContain("This response was interrupted and never finished.");
     expect(container.textContent).not.toContain("You can try again");
     expect(container.getElementsByTagName("details")).toHaveLength(0);
     expect(retryButton(container)).toBeNull();
@@ -51,6 +49,115 @@ describe("MessageList retry affordance", () => {
     const { container } = render(
       <MessageList
         messages={[erroredMsg]}
+        isStreaming={false}
+        streamingState={null}
+        displayDetail="balanced"
+        onRetry={() => {}}
+      />,
+    );
+    expect(retryButton(container)).not.toBeNull();
+  });
+
+  it("offers no retry for a missing or rejected model key and shows the fix as the headline", () => {
+    const authMsg: ChatMessage = {
+      role: "assistant",
+      content: "",
+      error:
+        "The model provider has no valid API key. Set one for anthropic and restart NimbleBrain.",
+      errorCode: "model_auth_failed",
+    };
+    const { container } = render(
+      <MessageList
+        messages={[authMsg]}
+        isStreaming={false}
+        streamingState={null}
+        displayDetail="balanced"
+        onRetry={() => {}}
+      />,
+    );
+    expect(container.textContent).toContain("Set one for anthropic and restart");
+    expect(container.textContent).not.toContain("You can try again");
+    expect(container.getElementsByTagName("details")).toHaveLength(0);
+    expect(retryButton(container)).toBeNull();
+  });
+
+  it("offers no retry when the agent does not offer the conversation's model", () => {
+    const { container } = render(
+      <MessageList
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            error:
+              'Claude Code does not offer model "openai:gpt-5". Start a new conversation to pick a model it offers.',
+            errorCode: "agent_model_unavailable",
+          },
+        ]}
+        isStreaming={false}
+        streamingState={null}
+        displayDetail="balanced"
+        onRetry={() => {}}
+      />,
+    );
+    expect(container.textContent).toContain("Start a new conversation");
+    expect(retryButton(container)).toBeNull();
+  });
+
+  it("offers no retry for a budget the installation has no gateway to hold", () => {
+    const { container } = render(
+      <MessageList
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            error:
+              "This run has a spend budget (spend accounts), and this installation has no model gateway to hold it. Configure execution.modelGateway, or remove the budget.",
+            errorCode: "budget_needs_gateway",
+          },
+        ]}
+        isStreaming={false}
+        streamingState={null}
+        displayDetail="balanced"
+        onRetry={() => {}}
+      />,
+    );
+    expect(container.textContent).toContain("Configure execution.modelGateway");
+    expect(retryButton(container)).toBeNull();
+  });
+
+  it("offers no retry for a request too large for the model and shows the fix as the headline", () => {
+    const { container } = render(
+      <MessageList
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            error:
+              "This request is too large for the model provider, often because of large attachments or a long conversation. Remove attachments or start a new conversation.",
+            errorCode: "model_request_too_large",
+          },
+        ]}
+        isStreaming={false}
+        streamingState={null}
+        displayDetail="balanced"
+        onRetry={() => {}}
+      />,
+    );
+    expect(container.textContent).toContain("Remove attachments or start a new conversation");
+    expect(retryButton(container)).toBeNull();
+  });
+
+  it("offers a retry for a rate-limited model call", () => {
+    const { container } = render(
+      <MessageList
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            error: "The model provider is rate-limiting requests. Try again in a moment.",
+            errorCode: "model_rate_limited",
+          },
+        ]}
         isStreaming={false}
         streamingState={null}
         displayDetail="balanced"

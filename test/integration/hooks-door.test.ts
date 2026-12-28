@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import { RequestRateLimiter } from "../../src/api/rate-limiter.ts";
@@ -9,10 +9,14 @@ import {
   hooksRoutes,
 } from "../../src/api/routes/hooks.ts";
 import type { AppContext } from "../../src/api/types.ts";
+import type { HookReconcileDeps } from "../../src/hooks/reconcile.ts";
 import { listRegistrations, registrationKey } from "../../src/hooks/registrations.ts";
 import { type HookIdentity, newDeliveryId } from "../../src/hooks/token.ts";
 import { HOOK_ROTATION_GRACE_MS, type HookRegistration } from "../../src/hooks/types.ts";
+import type { Runtime } from "../../src/runtime/runtime.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
+import { fakeFetch } from "../helpers/fake-fetch.ts";
+import { stub } from "../helpers/stub.ts";
 import { makeTestWorkDir } from "../helpers/test-workdir.ts";
 
 /**
@@ -52,6 +56,14 @@ let upstreamResponse: () => Response;
 let logLines: string[] = [];
 /** The vendors the connector's bound catalog entry declares, as the runtime would answer. */
 let declaredVendors: string[] = [VENDOR];
+/**
+ * The clock the door's buckets earn tokens against. It moves only when a test
+ * moves it: the buckets refill continuously (the anon one a token every 100ms),
+ * so on the wall clock a drive that ran slow would earn its way past the
+ * boundary it is asserting.
+ */
+let bucketClockMs = 0;
+const bucketClock = (): number => bucketClockMs;
 
 /**
  * Run `fn` with every log line the runtime writes captured.
@@ -91,6 +103,19 @@ function registration(over: Partial<HookRegistration> = {}): HookRegistration {
   };
 }
 
+/** A registration as stored before delivery ids existed: it has no `deliveryId`. */
+function staleRegistration(): HookRegistration {
+  const stored = {
+    connector: CONNECTOR,
+    vendor: VENDOR,
+    kid: KID,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    route: "/ingest/stale",
+  };
+  // The record without its deliveryId, read back as the HookRegistration the store's type says every record is.
+  return stored as HookRegistration;
+}
+
 /** The URL a vendor was handed, for a given delivery id. */
 function hookUrl(id: string = DELIVERY_ID): string {
   return `/v1/hooks/${id}`;
@@ -118,23 +143,24 @@ async function seedWorkspace(opts: {
 }
 
 /** Records the forward instead of making it, and answers as the connector would. */
-const captureFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+const captureFetch = fakeFetch(async (url, init) => {
   forwarded.push({ url: String(url), init: init ?? {} });
   return upstreamResponse();
-}) as unknown as typeof fetch;
+});
 
 function makeCtx(over: Partial<AppContext> = {}): AppContext {
-  return {
-    runtime: {
+  return stub<AppContext>({
+    runtime: stub<Runtime>({
       getWorkspaceStore: () => store,
       getAllowInsecureRemotes: () => false,
-      getHookReconcileDeps: () => ({
-        declarationsFor: async () =>
-          declaredVendors.map((vendor) => ({ vendor, route: ROUTE, register_tool: "register" })),
-      }),
-    },
+      getHookReconcileDeps: () =>
+        stub<HookReconcileDeps>({
+          declarationsFor: async () =>
+            declaredVendors.map((vendor) => ({ vendor, route: ROUTE, registerTool: "register" })),
+        }),
+    }),
     ...over,
-  } as unknown as AppContext;
+  });
 }
 
 function makeApp(identity: HookIdentity = IDENTITY): Hono {
@@ -143,8 +169,12 @@ function makeApp(identity: HookIdentity = IDENTITY): Hono {
     // Fresh buckets per app so one test's traffic never counts against
     // another's, sized from the door's own constants so a deliberate resize
     // moves the fixture and the boundary tests together.
-    anonLimiter: new RequestRateLimiter(HOOK_ANON_BUCKET_MAX, HOOK_BUCKET_WINDOW_MS),
-    workspaceLimiter: new RequestRateLimiter(HOOK_WORKSPACE_BUCKET_MAX, HOOK_BUCKET_WINDOW_MS),
+    anonLimiter: new RequestRateLimiter(HOOK_ANON_BUCKET_MAX, HOOK_BUCKET_WINDOW_MS, bucketClock),
+    workspaceLimiter: new RequestRateLimiter(
+      HOOK_WORKSPACE_BUCKET_MAX,
+      HOOK_BUCKET_WINDOW_MS,
+      bucketClock,
+    ),
     fetchImpl: captureFetch,
   });
   if (!routes) throw new Error("hooks routes should mount when an identity is supplied");
@@ -255,7 +285,7 @@ describe("a legitimate delivery", () => {
 
   test("does not forward the browser's session cookie", async () => {
     await deliver(makeApp(), hookUrl(), {
-      headers: { cookie: "nb_session=user-session; nb_oauth_state=abc" },
+      headers: { cookie: "__Host-nb_session=user-session; nb_oauth_state=abc" },
     });
     expect(forwarded).toHaveLength(1);
     const [call] = forwarded;
@@ -328,13 +358,7 @@ describe("a registration written before delivery ids existed", () => {
     await seedWorkspace({
       id: stale.id,
       hooks: {
-        [registrationKey(CONNECTOR, VENDOR)]: {
-          connector: CONNECTOR,
-          vendor: VENDOR,
-          kid: KID,
-          createdAt: "2026-01-01T00:00:00.000Z",
-          route: "/ingest/stale",
-        } as unknown as ReturnType<typeof registration>,
+        [registrationKey(CONNECTOR, VENDOR)]: staleRegistration(),
       },
     });
     await seedWorkspace({});
@@ -350,13 +374,7 @@ describe("a registration written before delivery ids existed", () => {
     await seedWorkspace({
       id: stale.id,
       hooks: {
-        [registrationKey(CONNECTOR, VENDOR)]: {
-          connector: CONNECTOR,
-          vendor: VENDOR,
-          kid: KID,
-          createdAt: "2026-01-01T00:00:00.000Z",
-          route: "/ingest/stale",
-        } as unknown as ReturnType<typeof registration>,
+        [registrationKey(CONNECTOR, VENDOR)]: staleRegistration(),
       },
     });
     await expectIndistinguishable404(await deliver(makeApp(), hookUrl(newDeliveryId())));
@@ -569,12 +587,6 @@ describe("the two rate-limit buckets", () => {
     expect(await res.text()).toBe("");
   }
 
-  afterEach(() => {
-    // Only the recovery tests move it, but a leaked fake clock would be a
-    // confusing failure two files away.
-    setSystemTime();
-  });
-
   describe("the pre-token bucket, per source address", () => {
     test("admits exactly its size from one source and 429s the next", async () => {
       const app = makeApp();
@@ -604,13 +616,11 @@ describe("the two rate-limit buckets", () => {
 
     test("admits again once its window has passed", async () => {
       const app = makeApp();
-      const openedAt = Date.now();
       await drive(app, SOURCE_A, BAD_TOKEN_PATH, HOOK_ANON_BUCKET_MAX + 1);
       expect((await deliverFrom(app, SOURCE_A, BAD_TOKEN_PATH)).status).toBe(429);
 
-      // The limiter reads the wall clock and takes no clock of its own, so the
-      // clock is what moves. A real wait would be a minute per bucket.
-      setSystemTime(new Date(openedAt + HOOK_BUCKET_WINDOW_MS + 1_000));
+      // The buckets' clock is what moves. A real wait would be a minute per bucket.
+      bucketClockMs += HOOK_BUCKET_WINDOW_MS;
 
       const res = await deliverFrom(app, SOURCE_A, goodPath());
       expect(res.status).toBe(202);
@@ -669,11 +679,10 @@ describe("the two rate-limit buckets", () => {
 
     test("admits again once its window has passed", async () => {
       const app = makeApp();
-      const openedAt = Date.now();
       await drive(app, SOURCE_A, goodPath(), HOOK_WORKSPACE_BUCKET_MAX + 1);
       expect((await deliverFrom(app, SOURCE_A, goodPath())).status).toBe(429);
 
-      setSystemTime(new Date(openedAt + HOOK_BUCKET_WINDOW_MS + 1_000));
+      bucketClockMs += HOOK_BUCKET_WINDOW_MS;
 
       const res = await deliverFrom(app, SOURCE_A, goodPath());
       expect(res.status).toBe(202);

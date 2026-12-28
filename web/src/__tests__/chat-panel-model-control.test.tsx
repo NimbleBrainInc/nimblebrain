@@ -33,8 +33,6 @@ mock.module("../api/client", () => ({
         structuredContent: {
           metadata: {
             id: args?.id ?? "conv_existing",
-            ownerId: "u1",
-            workspaceId: "ws_00079598e311c160",
             title: null,
             ...(mockConversationModel ? { model: mockConversationModel } : {}),
           },
@@ -62,6 +60,7 @@ const { ChatPanel } = await import("../components/ChatPanel");
 const { chatStore } = await import("../hooks/chat-store");
 
 import type { WorkspaceInfo } from "../context/WorkspaceContext";
+import type { RunsOnInfo } from "../types";
 
 const WS_A: WorkspaceInfo = {
   id: "ws_00079598e311c160",
@@ -82,7 +81,7 @@ const AVAILABLE = {
 let container: HTMLDivElement;
 let root: ReturnType<typeof ReactDOMClient.createRoot>;
 
-async function mountPanel(convId?: string): Promise<void> {
+async function mountPanel(convId?: string, runsOn?: RunsOnInfo): Promise<void> {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = ReactDOMClient.createRoot(container);
@@ -101,6 +100,7 @@ async function mountPanel(convId?: string): Promise<void> {
               configuredProviders: ["anthropic"],
               newConversationModel: "anthropic:claude-sonnet-5",
               availableModels: AVAILABLE,
+              ...(runsOn ? { runsOn } : {}),
             },
             children: React.createElement(ChatPanel, {
               messages: [],
@@ -150,5 +150,57 @@ describe("the composer's model control", () => {
     mockConversationModel = "anthropic:claude-haiku-4-5";
     await mountPanel("conv_existing");
     expect(modelControl()?.textContent).toContain("Haiku 4.5");
+  });
+});
+
+describe("ChatPanel model control on a runtime that brings its own model", () => {
+  const CLAUDE = { id: "claude-code", title: "Claude Code", plan: "Claude Max", reachable: true };
+
+  test("names the runtime and its plan and offers no model, before and after a binding", async () => {
+    await mountPanel(undefined, CLAUDE);
+    expect(modelControl()).toBeNull();
+    expect(container.textContent).toContain("Claude Code · Claude Max");
+    act(() => root.unmount());
+    container.remove();
+
+    mockConversationModel = "anthropic:claude-sonnet-5";
+    await mountPanel("conv_existing", CLAUDE);
+    expect(modelControl()).toBeNull();
+    expect(container.textContent).toContain("Claude Code · Claude Max");
+  });
+
+  const CHOOSING = { ...CLAUDE, model: "Opus", choosesModel: true as const };
+
+  test("offers the models a conversation may choose there, and states a binding to one", async () => {
+    await mountPanel(undefined, CHOOSING);
+    expect(modelControl()?.textContent).toContain("Sonnet 5");
+    expect(container.textContent).toContain("Claude Code · Claude Max");
+    expect(container.textContent).not.toContain("(Opus)");
+    act(() => root.unmount());
+    container.remove();
+
+    mockConversationModel = "anthropic:claude-haiku-4-5";
+    await mountPanel("conv_existing", CHOOSING);
+    expect(modelControl()?.textContent).toContain("Haiku 4.5");
+  });
+
+  test("offers nothing for a conversation bound to a model none of its choices names", async () => {
+    mockConversationModel = "openai:gpt-5";
+    await mountPanel("conv_existing", CHOOSING);
+    expect(modelControl()).toBeNull();
+    expect(container.textContent).toContain("Claude Code · Claude Max");
+  });
+
+  test("says the runtime is not running, with the fix on hover, when its agent did not answer", async () => {
+    await mountPanel(undefined, {
+      id: "claude-code",
+      title: "Claude Code",
+      reachable: false,
+      problem: "Claude Code isn't answering. Start it on this machine with `npx nimblebrain up`.",
+    });
+    expect(modelControl()).toBeNull();
+    const status = container.querySelector('[role="status"]');
+    expect(status?.textContent).toBe("Claude Code isn't running");
+    expect(status?.getAttribute("title")).toContain("npx nimblebrain up");
   });
 });

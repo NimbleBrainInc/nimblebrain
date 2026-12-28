@@ -1,12 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import type { LanguageModelV4Message } from "@ai-sdk/provider";
-import { applyReasoningReplayPolicy, windowMessages } from "../../src/conversation/window.ts";
+import type { Message } from "../../src/conversation/message.ts";
+import { applyReasoningReplayPolicy, windowMessages } from "../../src/history/window.ts";
 
 /** Helper: create an assistant message with reasoning + text blocks. */
-function assistantWithReasoning(
-  reasoningText: string,
-  visibleText: string,
-): LanguageModelV4Message {
+function assistantWithReasoning(reasoningText: string, visibleText: string): Message {
   return {
     role: "assistant",
     content: [
@@ -17,12 +14,12 @@ function assistantWithReasoning(
 }
 
 /** Helper: create a simple text message. */
-function textMsg(role: "user" | "assistant", text: string): LanguageModelV4Message {
+function textMsg(role: "user" | "assistant", text: string): Message {
   return { role, content: [{ type: "text" as const, text }] };
 }
 
 /** Helper: create an assistant message with one or more tool-call blocks. */
-function toolCallMsg(...toolCallIds: string[]): LanguageModelV4Message {
+function toolCallMsg(...toolCallIds: string[]): Message {
   return {
     role: "assistant",
     content: toolCallIds.map((id) => ({
@@ -35,7 +32,7 @@ function toolCallMsg(...toolCallIds: string[]): LanguageModelV4Message {
 }
 
 /** Helper: create a tool message with a tool-result block. */
-function toolResultMsg(toolCallId: string, result = "ok"): LanguageModelV4Message {
+function toolResultMsg(toolCallId: string, result = "ok"): Message {
   return {
     role: "tool",
     content: [
@@ -54,7 +51,7 @@ function toolResultMsg(toolCallId: string, result = "ok"): LanguageModelV4Messag
  * assistant message containing the corresponding tool-call.
  * This is the invariant that the Claude API enforces.
  */
-function assertNoOrphanedToolResults(msgs: LanguageModelV4Message[]) {
+function assertNoOrphanedToolResults(msgs: Message[]) {
   for (let i = 0; i < msgs.length; i++) {
     const msg = msgs[i]!;
     if (msg.role !== "tool") continue;
@@ -85,23 +82,24 @@ function assertNoOrphanedToolResults(msgs: LanguageModelV4Message[]) {
 
 describe("windowMessages", () => {
   it("returns empty for empty history", () => {
-    expect(windowMessages([], 100_000)).toEqual([]);
+    expect(windowMessages([], 100_000)).toEqual({ messages: [], mandatoryOverBudget: false });
   });
 
   it("returns messages unchanged when within budget", () => {
-    const msgs: LanguageModelV4Message[] = [
+    const msgs: Message[] = [
       textMsg("user", "Hello"),
       textMsg("assistant", "Hi there"),
       textMsg("user", "How are you?"),
     ];
     // These messages are tiny, well within 100k tokens
-    const result = windowMessages(msgs, 100_000);
+    const { messages: result, mandatoryOverBudget } = windowMessages(msgs, 100_000);
     expect(result).toEqual(msgs);
+    expect(mandatoryOverBudget).toBe(false);
   });
 
   it("preserves first message and keeps recent messages that fit", () => {
     // Create 100 messages with predictable sizes
-    const msgs: LanguageModelV4Message[] = [];
+    const msgs: Message[] = [];
     for (let i = 0; i < 100; i++) {
       const role = i % 2 === 0 ? "user" : "assistant";
       // Each message ~100 chars = ~25 tokens
@@ -110,7 +108,7 @@ describe("windowMessages", () => {
 
     // Budget: first message (~25 tokens) + workspace for ~10 more messages (~250 tokens)
     const budget = 300;
-    const result = windowMessages(msgs, budget);
+    const { messages: result, mandatoryOverBudget } = windowMessages(msgs, budget);
 
     // First message is always preserved
     expect(result[0]).toEqual(msgs[0]);
@@ -121,10 +119,11 @@ describe("windowMessages", () => {
 
     // Last message of result should be the last message of input
     expect(result[result.length - 1]).toEqual(msgs[msgs.length - 1]);
+    expect(mandatoryOverBudget).toBe(false);
   });
 
   it("keeps tool-call/tool-result pairs atomic — never splits them", () => {
-    const msgs: LanguageModelV4Message[] = [
+    const msgs: Message[] = [
       textMsg("user", "Do something"), // 0 - first, always kept
       textMsg("assistant", "Sure, let me use a tool"), // 1
       toolCallMsg("call_1"), // 2 - tool-call
@@ -138,7 +137,7 @@ describe("windowMessages", () => {
 
     // Set budget tight enough that not everything fits but the last few do
     const budget = 120;
-    const result = windowMessages(msgs, budget);
+    const { messages: result } = windowMessages(msgs, budget);
 
     // First message preserved
     expect(result[0]).toEqual(msgs[0]);
@@ -149,7 +148,7 @@ describe("windowMessages", () => {
 
   it("windowed history has valid message sequence (no orphaned tool results)", () => {
     // Build a long conversation with interleaved tool calls
-    const msgs: LanguageModelV4Message[] = [textMsg("user", "Start")];
+    const msgs: Message[] = [textMsg("user", "Start")];
     for (let i = 0; i < 20; i++) {
       const callId = `call_${i}`;
       msgs.push(toolCallMsg(callId));
@@ -159,7 +158,7 @@ describe("windowMessages", () => {
 
     // Small budget forces heavy windowing
     const budget = 200;
-    const result = windowMessages(msgs, budget);
+    const { messages: result } = windowMessages(msgs, budget);
 
     assertNoOrphanedToolResults(result);
 
@@ -172,7 +171,7 @@ describe("windowMessages", () => {
     // reconstructor emits 1 assistant + 4 separate tool messages.
     // Without proper grouping, windowing can drop the assistant but keep
     // orphaned tool results, causing Claude API "unexpected tool_use_id" errors.
-    const msgs: LanguageModelV4Message[] = [
+    const msgs: Message[] = [
       textMsg("user", "Read all the files"),
       // First round: 4 parallel tool calls
       toolCallMsg("call_a", "call_b", "call_c", "call_d"),
@@ -194,7 +193,7 @@ describe("windowMessages", () => {
 
     // Budget tight enough to force dropping the first batch
     const budget = 800;
-    const result = windowMessages(msgs, budget);
+    const { messages: result } = windowMessages(msgs, budget);
 
     // First message always preserved
     expect(result[0]).toEqual(msgs[0]);
@@ -204,7 +203,7 @@ describe("windowMessages", () => {
   });
 
   it("handles structured content token estimation correctly", () => {
-    const structuredMsg: LanguageModelV4Message = {
+    const structuredMsg: Message = {
       role: "tool",
       content: [
         {
@@ -219,7 +218,7 @@ describe("windowMessages", () => {
     // With a budget smaller than this message, windowing should drop it
     // Note: the tool-result is paired with a tool-call assistant message
     const assistantMsg = toolCallMsg("call_1");
-    const msgs: LanguageModelV4Message[] = [
+    const msgs: Message[] = [
       textMsg("user", "Hi"),
       assistantMsg,
       structuredMsg,
@@ -228,7 +227,7 @@ describe("windowMessages", () => {
 
     // Budget that fits first + last but not the big tool call pair
     const budget = 30;
-    const result = windowMessages(msgs, budget);
+    const { messages: result } = windowMessages(msgs, budget);
     expect(result[0]).toEqual(msgs[0]);
     // The structured message should be dropped (too large)
     const hasStructured = result.some((m) => m === structuredMsg);
@@ -239,52 +238,55 @@ describe("windowMessages", () => {
   });
 
   it("returns all messages when exactly at budget", () => {
-    const msgs: LanguageModelV4Message[] = [
+    const msgs: Message[] = [
       textMsg("user", "Hello"), // 5 chars / 4 = 2 tokens
       textMsg("assistant", "World"), // 5 chars / 4 = 2 tokens
     ];
     // Total: ceil(5/4) + ceil(5/4) = 2 + 2 = 4 tokens
-    const result = windowMessages(msgs, 4);
+    const { messages: result, mandatoryOverBudget } = windowMessages(msgs, 4);
     expect(result).toEqual(msgs);
+    expect(mandatoryOverBudget).toBe(false);
   });
 
   it("returns all messages for 2 or fewer messages even if over budget", () => {
-    const msgs: LanguageModelV4Message[] = [
+    const msgs: Message[] = [
       textMsg("user", "x".repeat(1000)),
       textMsg("assistant", "y".repeat(1000)),
     ];
     // Budget way too small, but <= 2 messages returns as-is
-    const result = windowMessages(msgs, 1);
+    const { messages: result, mandatoryOverBudget } = windowMessages(msgs, 1);
     expect(result).toEqual(msgs);
+    expect(mandatoryOverBudget).toBe(true);
   });
 
   it("keeps the anchor + recent turn, not just the oldest, when the anchor alone exhausts the budget (#688)", () => {
     // A huge anchor plus small later turns, with a budget below the anchor's
     // size. Previously windowMessages returned only the oldest message here,
     // so the model answered without ever seeing the recent turn.
-    const msgs: LanguageModelV4Message[] = [
+    const msgs: Message[] = [
       textMsg("user", "x".repeat(2000)), // huge anchor
       textMsg("assistant", "ok"),
       textMsg("user", "what is my name?"), // the recent turn
     ];
-    const result = windowMessages(msgs, 5);
+    const { messages: result, mandatoryOverBudget } = windowMessages(msgs, 5);
     // The anchor still leads (user role — Anthropic requires it)...
     expect(result[0]).toEqual(msgs[0]!);
     // ...and the recent turn survives as the tail (not the stale oldest alone).
     expect(result[result.length - 1]).toEqual(msgs[2]!);
+    expect(mandatoryOverBudget).toBe(true);
   });
 
   it("keeps anchor-then-tool-pair (never an assistant-first list) at a tiny budget (#688)", () => {
     // Mid-tool-loop the last atomic group is [assistant(tool-call), tool].
     // Dropping the anchor here would emit an assistant-first message list,
     // which Anthropic 400s on. The anchor must lead.
-    const msgs: LanguageModelV4Message[] = [
+    const msgs: Message[] = [
       textMsg("user", "x".repeat(1200)), // huge anchor
       textMsg("user", "kick off work"),
       toolCallMsg("call_z"), // last group: tool-call...
       toolResultMsg("call_z", "the answer"), // ...and its result (atomic)
     ];
-    const result = windowMessages(msgs, 6);
+    const { messages: result, mandatoryOverBudget } = windowMessages(msgs, 6);
     // First message is the user anchor — not an orphaned assistant tool-call.
     expect(result[0]!.role).toBe("user");
     expect(result[0]).toEqual(msgs[0]!);
@@ -292,11 +294,72 @@ describe("windowMessages", () => {
     assertNoOrphanedToolResults(result);
     expect(result.some((m) => m === msgs[2])).toBe(true);
     expect(result.some((m) => m === msgs[3])).toBe(true);
+    expect(mandatoryOverBudget).toBe(true);
+  });
+
+  it("keeps a later turn's request through its tool loop at a tight budget", () => {
+    // Turn 2 asks for a change; the loop has made two calls on it. A large
+    // request (it carries injected context) must not be windowed away, or the
+    // model sees only turn 1's request and redoes it.
+    const request = textMsg("user", `move it to 9am ${"x".repeat(400)}`);
+    const msgs: Message[] = [
+      textMsg("user", "set up a task at 8am"),
+      textMsg("assistant", `done ${"y".repeat(400)}`),
+      request,
+      toolCallMsg("c1"),
+      toolResultMsg("c1", "status"),
+      toolCallMsg("c2"),
+      toolResultMsg("c2", "updated"),
+    ];
+    const { messages: result } = windowMessages(msgs, 150);
+    expect(result[0]).toEqual(msgs[0]!);
+    expect(result).toContain(request);
+    expect(result.slice(-2)).toEqual(msgs.slice(5));
+    // The older turn's reply is what goes.
+    expect(result).not.toContain(msgs[1]);
+    assertNoOrphanedToolResults(result);
+  });
+
+  it("drops older turns before any part of the current one", () => {
+    const msgs: Message[] = [
+      textMsg("user", "first"),
+      textMsg("assistant", "a".repeat(200)),
+      textMsg("user", "second"),
+      textMsg("assistant", "b".repeat(200)),
+      textMsg("user", "third"),
+      toolCallMsg("c1"),
+      toolResultMsg("c1", "ok"),
+    ];
+    const { messages: result } = windowMessages(msgs, 40);
+    expect(result).toEqual([msgs[0]!, ...msgs.slice(4)]);
+  });
+
+  it("reports an oversized mandatory anchor and parallel tool-result group", () => {
+    const msgs: Message[] = [
+      textMsg("user", "start"),
+      textMsg("assistant", "older context"),
+      toolCallMsg("a", "b"),
+      toolResultMsg("a", "x".repeat(1000)),
+      toolResultMsg("b", "y".repeat(1000)),
+    ];
+
+    const result = windowMessages(msgs, 100);
+
+    expect(result.mandatoryOverBudget).toBe(true);
+    expect(result.messages).toEqual([msgs[0], ...msgs.slice(2)]);
+    assertNoOrphanedToolResults(result.messages);
+    expect(windowMessages(msgs, 50).messages).toEqual(result.messages);
+  });
+
+  it("reports a single mandatory message over budget", () => {
+    const msgs = [textMsg("user", "x".repeat(1000))];
+
+    expect(windowMessages(msgs, 1)).toEqual({ messages: msgs, mandatoryOverBudget: true });
   });
 });
 
 describe("applyReasoningReplayPolicy", () => {
-  const replayHistoryWithToolCall = (): LanguageModelV4Message[] => [
+  const replayHistoryWithToolCall = (): Message[] => [
     textMsg("user", "do something"),
     {
       role: "assistant",
@@ -340,7 +403,7 @@ describe("applyReasoningReplayPolicy", () => {
     // Simulate the engine appending a new step: the previously-latest
     // assistant must NOT change bytes when a newer assistant arrives, or the
     // rolling cache anchor just behind it misses every turn.
-    const turnK: LanguageModelV4Message[] = [
+    const turnK: Message[] = [
       textMsg("user", "go"),
       assistantWithReasoning("thinking A", "answer A"),
       toolResultMsg("call_a"),

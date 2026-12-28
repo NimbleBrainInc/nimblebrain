@@ -3,56 +3,9 @@ import type { SkillCatalogEntry } from "../skills/catalog.ts";
 import type { LoadedBy } from "../skills/select.ts";
 import { approxTokens } from "../skills/tokens.ts";
 import type { Skill } from "../skills/types.ts";
+import { sanitizeLineField, wrapContained } from "./containment.ts";
 
 const SEPARATOR = "\n\n---\n\n";
-
-/**
- * The closed set of containment tags the composer may open around untrusted
- * body content. Membership here is the allow-list: you cannot wrap content in
- * a tag that is not in this union — an unknown tag is a compile error, which
- * kills the wrong-tag copy-paste class at type-check time.
- */
-export type ContainmentTag =
-  | "context-skill"
-  | "runtime-context"
-  | "app-instructions"
-  | "app-custom-instructions"
-  | "app-description"
-  | "app-resource-templates"
-  | "app-guide"
-  | "app-state"
-  | "layer3-skill"
-  | "connector-skill"
-  | "connector-instructions"
-  | "activated-skill"
-  | "skill-instructions"
-  | "run-input"
-  | "judge-feedback";
-
-/**
- * Wrap untrusted `body` in `<tag>…</tag>`, neutralising every closing form of
- * `tag` inside `body` so the body cannot break out of containment. The open
- * tag, the escaped close form, and the trailing close are all derived from the
- * single `tag` argument — they are incapable of diverging. Returns the FULL
- * block (open + escaped body + close); callers never write the literal tag.
- *
- * The escape is case-insensitive and whitespace-tolerant on purpose: the
- * parser on the other side is an LLM, not a conforming XML reader, and it will
- * honor `</TAG>`, `</tag >`, `</ tag>`, `</tag\n>` as closes that an
- * exact-substring `replaceAll` would pass straight through. This is the
- * security-load-bearing behavior.
- */
-export function wrapContained(tag: ContainmentTag, body: string): string {
-  // `tag` values are fixed lowercase `[a-z-]` literals — no regex metachars to
-  // escape. Do NOT widen `ContainmentTag` to include a regex metacharacter
-  // without escaping it here. The `gi` flag plus `\s*` around the `/` and tag
-  // normalise every realistic close variant — `</TAG>`, `</tag >`, `< /tag>`,
-  // `</ tag>`, `</tag\n>` — to the single safe `&lt;/${tag}>`, since the
-  // consumer is a fuzzy LLM parser rather than a conforming XML reader.
-  const closing = new RegExp(`<\\s*/\\s*${tag}\\s*>`, "gi");
-  const safe = body.replace(closing, `&lt;/${tag}>`);
-  return `<${tag}>\n${safe}\n</${tag}>`;
-}
 
 /**
  * A single section of the composed system prompt, captured with provenance.
@@ -65,16 +18,17 @@ export function wrapContained(tag: ContainmentTag, body: string): string {
  * `subItems` is populated for sections that aggregate multiple operator-
  * authored entries (apps, layer3 skills). It lets debug tools render per-
  * item attribution and detect content drift on a per-skill basis without
- * re-parsing the section text; the apps entries also carry the connector
- * the `connector` filter matches on.
+ * re-parsing the section text; an app entry, and a skill entry rebuilt from a
+ * recorded `skills.loaded` event, also carry the connector the `connector`
+ * filter matches on.
  */
 export interface TracedLayer {
   kind: TracedLayerKind;
   /**
-   * Volatility tier. `volatile` layers (current date, app/focused-app state,
-   * matched skill) change per turn and are evicted from the cached system
-   * prefix onto the latest user message; `stable` layers form the cached
-   * system prefix. See `composeSystemSegments`.
+   * Volatility tier. `volatile` layers (task identity, current date,
+   * app/focused-app state, matched skill) vary per run or per turn and are
+   * evicted from the cached system prefix onto the latest user message;
+   * `stable` layers form the cached system prefix. See `composeSystemSegments`.
    */
   segment: "stable" | "volatile";
   /**
@@ -89,9 +43,8 @@ export interface TracedLayer {
   /** Approximate tokens for `text`. */
   tokens: number;
   /**
-   * Connector attribution, when applicable — the apps section and the
-   * focused-app section. Used by the compose-effective-context tool's
-   * `connector` filter.
+   * Connector attribution of a whole section (the focused-app section). Used
+   * by the compose-effective-context tool's `connector` filter.
    */
   connector?: string;
   /**
@@ -108,11 +61,13 @@ export type TracedLayerKind =
   | "user_context_skill"
   | "user_prefs"
   | "current_date"
+  | "runtime_context_note"
   | "workspace_context"
   | "layer3_skills"
   | "skill_catalog"
   | "apps"
   | "app_state"
+  | "suggested_tools"
   | "focused_app"
   | "matched_skill";
 
@@ -139,11 +94,13 @@ export interface ComposedPrompt {
  * Volatility-tiered system composition.
  *
  * `stableSystem` is the cacheable system prefix (identity, scoped skills,
- * apps). `volatileHead` is the per-turn-volatile content (current
- * date, app/focused-app state, matched skill) wrapped in a single
- * `<runtime-context>` block — the runtime prepends it to the latest user
- * message so a per-turn change does not rewrite the cached system prefix.
- * `volatileHead` is "" when there is no volatile content.
+ * apps); it does not depend on the invocation mode, so a task run and a chat in
+ * the same workspace with the same inputs share it byte for byte. `volatileHead`
+ * is the per-run or per-turn content (task identity, current date,
+ * app/focused-app state, matched skill) wrapped in a single `<runtime-context>`
+ * block — the runtime prepends it to the latest user message so it does not
+ * rewrite the cached system prefix. `volatileHead` is "" when there is no
+ * volatile content.
  *
  * `layers` and `totalTokens` mirror `ComposedPrompt` (the full set, both tiers).
  */
@@ -154,34 +111,19 @@ export interface ComposedSegments {
   totalTokens: number;
 }
 
-/** Layer kinds that change per turn — evicted from the cached system block. */
+/**
+ * Layer kinds that vary per turn or per run — evicted from the cached system
+ * block. `task_identity` is per-run framing: classed stable, it would make every
+ * task's prefix differ from the chat prefix the same workspace already cached.
+ */
 const VOLATILE_KINDS: ReadonlySet<TracedLayerKind> = new Set([
+  "task_identity",
   "current_date",
   "app_state",
   "focused_app",
+  "suggested_tools",
   "matched_skill",
 ]);
-
-/**
- * Strip newlines and control characters from single-line fields.
- * Prevents structural injection via displayName, timezone, locale, app name.
- *
- * `String()` rather than trusting the parameter type: several callers pass
- * fields that are typed `string` but originate in unvalidated JSON — persisted
- * `ConnectorRef.ui`, registry `_meta`, `nimblebrain.json` — so a non-string
- * reaches here at runtime. Coercing reproduces what the template literal at
- * each call site did before this function guarded it, which keeps a malformed
- * record inert instead of throwing out of `composeSystemPrompt` on every turn.
- * Identity on strings, so the common path is unchanged.
- */
-export function sanitizeLineField(value: string): string {
-  return (
-    String(value)
-      // biome-ignore lint/suspicious/noControlCharactersInRegex: a newline or control byte in a field could open a forged prompt line, so matching them is the mitigation
-      .replace(/[\n\r\x00-\x1f\x7f]/g, " ")
-      .trim()
-  );
-}
 
 /** Skills with priority ≤ this threshold are core context (identity layer). */
 export const CORE_PRIORITY_THRESHOLD = 10;
@@ -205,9 +147,10 @@ export function defaultIdentity(): string {
 
 /**
  * Identity framing for task-mode invocations (e.g. scheduled tasks,
- * eval runs, future webhook-triggered jobs). Prepended above the core
- * skills when `composeSystemPrompt({ mode: "task" })`. The runtime owns
- * this contract; connectors cannot spoof it by wrapping the user message.
+ * eval runs, future webhook-triggered jobs). Composed when the mode is
+ * `task`, as the first block of the volatile `<runtime-context>` head that
+ * rides the run's user message. The runtime owns this contract; connectors
+ * cannot spoof it by wrapping the user message.
  *
  * The contract: artifact production, no follow-up questions, factual
  * gap-handling, markdown by default.
@@ -228,30 +171,24 @@ export interface PromptAppInfo {
   description?: string;
   /**
    * Optional per-connector guidance from the MCP server's `initialize.instructions`
-   * field. Rendered inside `<app-instructions>` containment tags so the model
-   * treats the content as data, not a nested system prompt.
+   * field. The apps section shows only its leading sentences; the whole text
+   * reaches the model once per conversation, the first time it uses one of the
+   * app's tools ({@link appInstructionsBody}).
    */
   instructions?: string;
   /**
-   * Optional workspace-admin overlay text for this connector. Rendered inside a
-   * sibling `<app-custom-instructions>` tag using the same containment-escape
-   * pattern as `instructions`. The overlay text comes from the platform
-   * instructions store, NOT from the connector author — it's the workspace's
-   * say over how the agent should behave when using this connector.
-   */
-  customInstructions?: string;
-  /**
    * URI shapes of the records this connector serves (its
    * `resources/templates/list`, already filtered and bounded by
-   * `readableRecordTemplates`). Rendered inside `<app-resource-templates>` so
-   * the model knows `nb__read_resource` reads them.
+   * `readableRecordTemplates`). Delivered with the instructions, inside
+   * `<app-resource-templates>`, so the model knows `nb__read_resource` reads them.
    */
   resourceTemplates?: Array<{ uriTemplate: string; name: string }>;
   ui: { name: string } | null;
 }
 
 /**
- * Layer 3 skill picked by `selectLayer3Skills` for the current turn.
+ * A skill composed into the Layer 3 section: one an unattended run declared
+ * (`TaskRequest.skills`), cached with the system prompt.
  *
  * The compose layer renders the body inside a `<layer3-skill>` containment
  * tag with a provenance heading naming the source path so a debug reader
@@ -261,10 +198,14 @@ export interface PromptAppInfo {
 export interface Layer3SkillEntry {
   name: string;
   body: string;
-  scope: "org" | "workspace" | "user" | "provided";
+  /** Storage tier (`org` / `workspace` / `user`), `provided`, or `connector` for a curated overlay. */
+  scope: string;
   sourcePath?: string;
-  /** The loading mechanism, for the provenance annotation (display only). */
-  loadedBy: LoadedBy;
+  /**
+   * The loading mechanism, for the provenance annotation (display only).
+   * `declared` is a skill the run's task named.
+   */
+  loadedBy: LoadedBy | "declared";
   reason: string;
 }
 
@@ -276,7 +217,21 @@ export interface FocusedAppInfo {
   /** URI of a reference resource with detailed tool catalog / error recovery.
    *  When set, a hint is appended after the app guide telling the agent where to find it. */
   referenceResourceUri?: string;
+  /** The app's guide is an always-on skill, so it is in the system prompt already. */
+  guideInSystemPrompt?: true;
 }
+
+/**
+ * What the per-turn head names about the tools a run was not sent, which it
+ * reaches through the call tool.
+ */
+export interface CallToolInfo {
+  /** Tools this message makes likely, named at the end of the prompt. */
+  suggested: string[];
+}
+
+/** Most suggested tools named in one prompt. */
+const MAX_SUGGESTED_TOOLS = 40;
 
 /** App state a live app view pushed via `ui/update-model-context` (the web bridge's `getAppState`). */
 export interface AppStateInfo {
@@ -315,11 +270,11 @@ export function composeSystemPrompt(
   focusedApp?: FocusedAppInfo,
   appState?: AppStateInfo,
   userPrefs?: UserPrefs,
-  hasProxiedTools?: boolean,
   workspaceContext?: WorkspaceContext,
   layer3Skills?: Layer3SkillEntry[],
   mode?: ComposeMode,
   skillCatalog?: SkillCatalogEntry[],
+  callTool?: CallToolInfo,
 ): string {
   return composeSystemPromptTraced(
     contextSkills,
@@ -328,11 +283,11 @@ export function composeSystemPrompt(
     focusedApp,
     appState,
     userPrefs,
-    hasProxiedTools,
     workspaceContext,
     layer3Skills,
     mode,
     skillCatalog,
+    callTool,
   ).text;
 }
 
@@ -356,25 +311,23 @@ export function composeSystemPromptTraced(
   focusedApp?: FocusedAppInfo,
   appState?: AppStateInfo,
   userPrefs?: UserPrefs,
-  hasProxiedTools?: boolean,
   workspaceContext?: WorkspaceContext,
   layer3Skills?: Layer3SkillEntry[],
   mode: ComposeMode = "chat",
   skillCatalog?: SkillCatalogEntry[],
+  callTool?: CallToolInfo,
 ): ComposedPrompt {
   const layers: PendingLayer[] = [];
 
-  // Layer 0a (task mode) then Layer 0 (core identity), with the default-identity
-  // fallback applied only when neither produced content. In task mode the
-  // TASK_IDENTITY layer already supplies framing, so `layers` is non-empty here
-  // and the fallback is skipped — the two would give the model contradictory
-  // role definitions.
+  // Layer 0a (task mode, volatile) then Layer 0 (core identity, stable). The
+  // default-identity fallback depends on the core skills alone, never on the
+  // mode: the stable segment is the same for a task and a chat, and the default
+  // identity is the vendored `soul.md` text that a task run carries beside
+  // TASK_IDENTITY whenever core skills load.
   layers.push(...taskIdentityLayers(mode));
   const { core, user } = partitionContextSkills(contextSkills);
-  layers.push(...coreContextLayers(core));
-  if (layers.length === 0) {
-    layers.push(defaultIdentityLayer());
-  }
+  const coreLayers = coreContextLayers(core);
+  layers.push(...(coreLayers.length > 0 ? coreLayers : [defaultIdentityLayer()]));
 
   // Layer 1: tenant-authored user context (priority > threshold).
   layers.push(...userContextLayers(user));
@@ -382,6 +335,7 @@ export function composeSystemPromptTraced(
   // Layer 1.5a: stable user identity. Layer 1.5b: always-emitted volatile date.
   layers.push(...userIdentityLayers(userPrefs));
   layers.push(...currentDateLayers(userPrefs));
+  layers.push(runtimeContextNoteLayer());
 
   // No participants section: a conversation has exactly one owner.
 
@@ -390,9 +344,10 @@ export function composeSystemPromptTraced(
   layers.push(...workspaceContextLayers(workspaceContext));
   layers.push(...layer3SkillsLayers(layer3Skills));
   layers.push(...skillCatalogLayers(skillCatalog));
-  layers.push(...appsLayers(apps, hasProxiedTools));
+  layers.push(...appsLayers(apps));
   layers.push(...appStateLayers(appState));
   layers.push(...focusedAppLayers(focusedApp));
+  layers.push(...suggestedToolsLayers(callTool));
   layers.push(...matchedSkillLayers(matchedSkill, layer3Skills));
 
   // Stamp the volatility tier from the layer kind (single source of truth for
@@ -410,11 +365,13 @@ export function composeSystemPromptTraced(
 type PendingLayer = Omit<TracedLayer, "segment">;
 
 /**
- * Layer 0a (task mode only): the TASK_IDENTITY contract, prepended before any
- * core skill so the framing is read first. The runtime owns this layer — connectors
- * cannot remove or override it by wrapping the user message. Workspace `soul.md`
- * and similar core skills still layer in below; their domain identity composes
- * with, not against, the task contract.
+ * Layer 0a (task mode only): the TASK_IDENTITY contract. Volatile, so it leads
+ * the `<runtime-context>` head on the run's user message rather than the cached
+ * system prefix; the prefix stays the one a chat in the same workspace writes.
+ * The runtime owns this layer — connectors cannot remove or override it by
+ * wrapping the user message. Workspace `soul.md` and similar core skills stay in
+ * the system prompt; their domain identity composes with, not against, the task
+ * contract.
  */
 function taskIdentityLayers(mode: ComposeMode): PendingLayer[] {
   if (mode !== "task") return [];
@@ -564,6 +521,24 @@ function currentDateLayers(userPrefs?: UserPrefs): PendingLayer[] {
 }
 
 /**
+ * The model's guide to the `<runtime-context>` heads: STABLE, so it costs one
+ * cached sentence. Each user message keeps the head it was sent with, so earlier
+ * heads stay in history unchanged and this line says which one is current.
+ */
+export const RUNTIME_CONTEXT_NOTE =
+  "A user message may open with a runtime-context block. Only the one on the latest message is current; earlier ones record past turns.";
+
+function runtimeContextNoteLayer(): PendingLayer {
+  return {
+    kind: "runtime_context_note",
+    id: "nb:runtime-context-note",
+    source: "runtime — which runtime-context block is current",
+    text: RUNTIME_CONTEXT_NOTE,
+    tokens: approxTokens(RUNTIME_CONTEXT_NOTE),
+  };
+}
+
+/**
  * Layer 1.7: workspace context. Either the focused workspace, or — at the
  * identity-level home (no focus) — an EXPLICIT statement that there's no current
  * workspace. The explicit form matters: without it the prompt is silent on scope,
@@ -651,13 +626,41 @@ function skillCatalogLayers(skillCatalog?: SkillCatalogEntry[]): PendingLayer[] 
 }
 
 /**
+ * The tools this message makes likely, by name, in the per-turn head. Names
+ * only: a definition here would be paid for again on every message.
+ */
+function suggestedToolsLayers(callTool?: CallToolInfo): PendingLayer[] {
+  const names = callTool?.suggested ?? [];
+  if (names.length === 0) return [];
+  const shown = names.slice(0, MAX_SUGGESTED_TOOLS).map((name) => `- ${sanitizeLineField(name)}`);
+  const more = names.length - shown.length;
+  const text = [
+    "## Tools For This Message",
+    "",
+    "These are not in your tool list. Call one through `nb__call_tool`, sending only its name first:",
+    "",
+    ...shown,
+    ...(more > 0 ? ["", `There are ${more} more: search for more with \`nb__search\`.`] : []),
+  ].join("\n");
+  return [
+    {
+      kind: "suggested_tools",
+      id: "nb:suggested-tools",
+      source: `runtime — tools of the focused app, the matched skill and an attachment (${names.length})`,
+      text,
+      tokens: approxTokens(text),
+    },
+  ];
+}
+
+/**
  * Layer 2: installed apps section. One TracedLayer for the section; per-app
  * detail in `subItems`. Each subItem carries the connector name so a `connector` filter
  * on the debug tool can pick out a single app's contribution from the section text.
  */
-function appsLayers(apps?: PromptAppInfo[], hasProxiedTools?: boolean): PendingLayer[] {
+function appsLayers(apps: PromptAppInfo[] | undefined): PendingLayer[] {
   if (!apps || !(apps.length > 0)) return [];
-  const text = formatAppsSection(apps, hasProxiedTools);
+  const text = formatAppsSection(apps);
   return [
     {
       kind: "apps",
@@ -673,8 +676,6 @@ function appsLayers(apps?: PromptAppInfo[], hasProxiedTools?: boolean): PendingL
         metadata: {
           description: app.description,
           hasInstructions: !!app.instructions,
-          hasCustomInstructions:
-            !!app.customInstructions && app.customInstructions.trim().length > 0,
           ui: app.ui,
           resourceTemplates: app.resourceTemplates?.length ?? 0,
         },
@@ -704,7 +705,7 @@ function appStateLayers(appState?: AppStateInfo): PendingLayer[] {
 }
 
 /** Layer 3: focused app section — the app the user is viewing alongside the chat. */
-function focusedAppLayers(focusedApp?: FocusedAppInfo): PendingLayer[] {
+function focusedAppLayers(focusedApp: FocusedAppInfo | undefined): PendingLayer[] {
   if (!focusedApp) return [];
   const text = formatFocusedAppSection(focusedApp);
   return [
@@ -740,26 +741,20 @@ function skillKey(sourcePath: string | undefined, name: string): string {
  * Layer 4: matched skill (the `SkillMatcher` trigger path), wrapped in
  * <skill-instructions> containment.
  *
- * Skipped when Layer 3 already composed the same skill. One `dynamic` skill can
- * reach a turn through both channels — a tool-affinity glob matched an active
- * tool AND a trigger phrase matched the message — and injecting it twice spends
- * the tokens twice while handing the model one body under two framings. Layer 3
- * wins, the precedence `collectLoadedSkills` reports the load under. The
- * trigger's must-fire guarantee holds: the body is in the prompt either way, and
- * the match still narrows the direct tool set via the skill's `allowed-tools`.
- * That guarantee rests entirely on {@link skillKey} being an identity — a key
- * that merges two skills converts this suppression into a silent drop.
+ * Layer 3 holds only a task run's declared skills: a skill bound to a tool
+ * reaches the model through the engine's per-call hold, before that tool's
+ * first call, never at turn start (ADR-0053). The run-start door already drops
+ * a declared skill the trigger matched (`resolveDeclaredSkills` skips composed
+ * names), so this layer is skipped when Layer 3 carries the same skill only as
+ * a second guard: injecting one body twice spends the tokens twice and hands
+ * the model one body under two framings. The body is in the prompt either way,
+ * and the match still narrows the direct tool set via the skill's
+ * `allowed-tools`. That rests entirely on {@link skillKey} being an identity —
+ * a key that merges two skills converts this suppression into a silent drop.
  *
  * The de-dup preserves presence, not POSITION. `matched_skill` is volatile and
- * rides the latest user message; `layer3_skills` is stable and sits in the cached
- * system prefix. A both-channel skill therefore moves out of the recency slot
- * into the prefix. Paying for the body twice to buy recency is the worse trade,
- * and the ledger already calls such a load `tool_affinity`.
- *
- * This overlap has always been reachable for a filesystem skill declaring both
- * fields. For a server-published skill it is the ordinary case, because
- * synthesis stamps a tool-affinity on every one (`<server>__*` when the skill
- * declares none).
+ * rides the latest user message; `layer3_skills` is stable and sits in the
+ * cached system prefix, so a skill in both keeps the prefix copy.
  */
 function matchedSkillLayers(
   matchedSkill?: Skill | null,
@@ -796,11 +791,11 @@ export function composeSystemSegments(
   focusedApp?: FocusedAppInfo,
   appState?: AppStateInfo,
   userPrefs?: UserPrefs,
-  hasProxiedTools?: boolean,
   workspaceContext?: WorkspaceContext,
   layer3Skills?: Layer3SkillEntry[],
   mode: ComposeMode = "chat",
   skillCatalog?: SkillCatalogEntry[],
+  callTool?: CallToolInfo,
 ): ComposedSegments {
   const composed = composeSystemPromptTraced(
     contextSkills,
@@ -809,11 +804,11 @@ export function composeSystemSegments(
     focusedApp,
     appState,
     userPrefs,
-    hasProxiedTools,
     workspaceContext,
     layer3Skills,
     mode,
     skillCatalog,
+    callTool,
   );
   const stableSystem = composed.layers
     .filter((l) => l.segment === "stable")
@@ -836,7 +831,7 @@ export function composeSystemSegments(
   };
 }
 
-function formatAppsSection(apps: PromptAppInfo[], hasProxiedTools?: boolean): string {
+function formatAppsSection(apps: PromptAppInfo[]): string {
   const lines = ["## Installed Apps"];
   for (const app of apps) {
     // Both names land on one `- ` bullet, so an unescaped newline in either
@@ -845,24 +840,14 @@ function formatAppsSection(apps: PromptAppInfo[], hasProxiedTools?: boolean): st
     // Sanitized together because the line is shared.
     const uiLabel = app.ui ? `has UI: ${sanitizeLineField(app.ui.name)}` : "no UI";
     lines.push(`- ${sanitizeLineField(app.name)} (${uiLabel})`);
-    if (app.description) {
-      lines.push(wrapContained("app-description", app.description));
-    }
-    if (app.instructions) {
-      // Neutralize any attempt by the connector author to close the containment
-      // tag early and inject a forged system section. We do NOT strip
-      // arbitrary XML, only the specific tag we use for containment.
-      lines.push(wrapContained("app-instructions", app.instructions));
-    }
-    if (app.customInstructions && app.customInstructions.trim().length > 0) {
-      // Mirror the `<app-instructions>` containment escape byte-for-byte —
-      // this is a prompt-injection mitigation. The overlay text comes from
-      // the workspace admin (via the platform instructions store), not from
-      // the connector author, but the same containment guarantee applies.
-      lines.push(wrapContained("app-custom-instructions", app.customInstructions));
-    }
-    if (app.resourceTemplates && app.resourceTemplates.length > 0) {
-      lines.push(wrapContained("app-resource-templates", formatResourceTemplates(app)));
+    // The description, then the instructions' leading sentences, which usually
+    // say when to use the app. The rest of the instructions arrives with the
+    // app's first tool call.
+    const about = [app.description?.trim(), leadingSentences(app.instructions)]
+      .filter((part): part is string => !!part)
+      .filter((part, i, all) => i === 0 || !all[0]?.includes(part));
+    if (about.length > 0) {
+      lines.push(wrapContained("app-description", about.join(" ")));
     }
   }
   lines.push(
@@ -872,26 +857,79 @@ function formatAppsSection(apps: PromptAppInfo[], hasProxiedTools?: boolean): st
   if (apps.some((app) => (app.resourceTemplates?.length ?? 0) > 0)) {
     lines.push("", READABLE_RECORDS_NOTE);
   }
-  if (hasProxiedTools) {
-    lines.push(
-      "",
-      '**Important:** These apps have tools that are not in your direct tool list. Call `nb__search` with `scope: "tools"` and a keyword (e.g., "contact", "invoice", "document") to discover them — the top matches are **activated automatically** and callable on the next turn. Use `nb__manage_tools` only to activate a different match from the results, or to remove tools when switching domains (`{ "add": [...], "remove": [...] }`). Tool names use the format `source__tool` (e.g., `synapse-crm__create_contact`). Never guess tool names — always discover them first.',
-    );
-  }
+  // The model is told outright that these tools sit outside its list and how
+  // to reach them; without it, a smaller model acknowledges a request it should
+  // act on with a tool.
+  lines.push(
+    "",
+    '**Important:** These apps have tools that are not in your direct tool list. Call `nb__search` with `scope: "tools"` and a keyword to find them, then call a match through `nb__call_tool`.',
+  );
   return lines.join("\n");
 }
 
 /**
- * How the model uses `<app-resource-templates>`. Emitted once, and only when
- * some app lists templates, so a workspace without record-serving connectors
- * gets the same prompt as before.
+ * How the model uses `<app-resource-templates>`. It describes a kernel tool,
+ * not one app, so it stays in the stable text, emitted once and only when some
+ * app lists templates. The blocks themselves arrive with each app's
+ * instructions ({@link appInstructionsBody}).
  */
 const READABLE_RECORDS_NOTE =
-  "Each line of an `app-resource-templates` block is the URI shape of a record that app serves. To read one record whole, fill in its braced parts (an id from that app's tool results, which often carry the record's `uri`) and pass the URI to `nb__read_resource`.";
+  "Each line of an `app-resource-templates` block is the URI shape of a record that app serves; the block arrives with the app's instructions, the first time you use one of its tools. To read one record whole, fill in its braced parts (an id from that app's tool results, which often carry the record's `uri`) and pass the URI to `nb__read_resource`.";
+
+/** Most characters of an app's instructions shown on its line in the apps section. */
+export const APP_LINE_INSTRUCTIONS_MAX_CHARS = 500;
+
+/**
+ * The whole sentences that open an app's instructions, on one line and at most
+ * {@link APP_LINE_INSTRUCTIONS_MAX_CHARS} characters, or undefined when there
+ * are none. Servers often say what the app is first and when to use it after,
+ * so a single sentence would drop the part that picks the app. A sentence ends
+ * at `.`, `!` or `?` followed by a space or the end; a first sentence over the
+ * limit is cut at a word.
+ */
+export function leadingSentences(instructions: string | undefined): string | undefined {
+  const flat = sanitizeLineField(instructions ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!flat) return undefined;
+  let kept = 0;
+  for (const match of flat.matchAll(/[.!?](?=\s|$)/g)) {
+    const end = match.index + 1;
+    if (end > APP_LINE_INSTRUCTIONS_MAX_CHARS) break;
+    kept = end;
+  }
+  if (kept > 0) return flat.slice(0, kept);
+  if (flat.length <= APP_LINE_INSTRUCTIONS_MAX_CHARS) return flat;
+  const cut = flat.slice(0, APP_LINE_INSTRUCTIONS_MAX_CHARS - 1);
+  const lastSpace = cut.lastIndexOf(" ");
+  return `${lastSpace > 0 ? cut.slice(0, lastSpace) : cut}…`;
+}
+
+/**
+ * What an app's MCP server says about using it: its whole `instructions` and
+ * the record shapes it serves. The runtime delivers this once per
+ * conversation, the first time the model uses one of the app's tools, through
+ * bound-skill delivery, which wraps it in `<connector-skill>`. Each part keeps
+ * its own containment tag inside that, so neither can close the other.
+ * Undefined when the app has neither.
+ */
+export function appInstructionsBody(app: PromptAppInfo): string | undefined {
+  const parts: string[] = [];
+  const templates = app.resourceTemplates ?? [];
+  if (!app.instructions?.trim() && templates.length === 0) return undefined;
+  parts.push(`Instructions from the ${sanitizeLineField(app.name)} app's server.`);
+  if (app.instructions?.trim()) parts.push(wrapContained("app-instructions", app.instructions));
+  if (templates.length > 0) {
+    parts.push(wrapContained("app-resource-templates", formatResourceTemplates(templates)));
+  }
+  return parts.join("\n\n");
+}
 
 /** One `<shape> — <name>` line per template, each field flattened to one line. */
-function formatResourceTemplates(app: PromptAppInfo): string {
-  return (app.resourceTemplates ?? [])
+function formatResourceTemplates(
+  templates: NonNullable<PromptAppInfo["resourceTemplates"]>,
+): string {
+  return templates
     .map((t) => `${sanitizeLineField(t.uriTemplate)} — ${sanitizeLineField(t.name).slice(0, 80)}`)
     .join("\n");
 }
@@ -900,10 +938,10 @@ const INTERACTION_RULES = `### Interaction Rules
 
 - When the user describes a change, identify which tool achieves it and call it directly. Do not ask for confirmation unless the action is destructive or ambiguous.
 - After making changes, briefly confirm what you did. The app view refreshes automatically — do not describe the UI.
-- If unsure which tool to use, call \`nb__search\` with \`scope: "tools"\` and a keyword. Its top matches are activated automatically — call them directly. Only use \`nb__manage_tools\` to activate a different match from the results, or to remove tools when clearly switching domains (batch removes with the next adds).
+- If unsure which tool to use, call \`nb__search\` with \`scope: "tools"\` and a keyword. Call a match that is in your tool list directly. Call one that is not through \`nb__call_tool\`, sending only its name first.
 - When the user says "undo" or "go back," check if the app has undo, snapshot, or history tools. If not, say undo is not available for this app.
 - When the user gives vague feedback ("I don't like it," "make it better"), ask ONE clarifying question about what specifically to change.
-- Other apps are still available via \`nb__search\` (scope: "tools") if the user's request spans apps; its top matches are auto-activated, so you can usually call them directly.`;
+- Other apps are still available via \`nb__search\` (scope: "tools") if the user's request spans apps; call their tools the same way.`;
 
 function formatFocusedAppSection(focusedApp: FocusedAppInfo): string {
   const safeName = sanitizeLineField(focusedApp.name);
@@ -918,13 +956,13 @@ function formatFocusedAppSection(focusedApp: FocusedAppInfo): string {
   // Trust is enforced at install time, not per-prompt: if a connector is active
   // in the workspace its tools are already callable, so suppressing the
   // workflow guidance that teaches the model how to use them safely would
-  // make the situation worse, not better. Tool descriptions, tool outputs,
-  // and `app://instructions` flow through ungated already.
-  if (focusedApp.skillResource) {
+  // make the situation worse, not better. Tool descriptions and tool outputs
+  // flow through ungated already.
+  if (focusedApp.guideInSystemPrompt) {
+    lines.push("This app's guide is in the instructions above. Follow it.");
+  } else if (focusedApp.skillResource) {
     // Escape any embedded `</app-guide>` so a connector-authored skill body
-    // cannot break out of containment. Matches the pattern used for
-    // `<app-state>` (l. 584), `<app-instructions>` (l. 494), and
-    // `<layer3-skill>` (l. 632).
+    // cannot break out of containment, as `wrapContained` does for every tag.
     lines.push(wrapContained("app-guide", focusedApp.skillResource));
     if (focusedApp.referenceResourceUri) {
       lines.push("");
@@ -969,7 +1007,7 @@ function formatAppStateSection(appState: AppStateInfo): string | null {
  * sub-section with a provenance line (name / scope / loaded-by reason),
  * its body wrapped in `<layer3-skill>` containment. The wrap prevents a
  * skill author from injecting a forged closing tag and breaking
- * containment — same pattern as `<app-instructions>`.
+ * containment, as `wrapContained` does for every tag.
  */
 function formatLayer3SkillsSection(entries: Layer3SkillEntry[]): string | null {
   const blocks: string[] = [];
@@ -997,17 +1035,12 @@ const CATALOG_DESCRIPTION_MAX_CHARS = 1024;
  * skill; both fields are connector-/tenant-authored strings entering the system
  * prompt, so each line is `sanitizeLineField`-flattened (no newline can forge
  * a sibling entry or a heading) and the description is capped at the
- * standard's ceiling. The closing paragraph teaches the activation move —
- * same progressive-disclosure register as the `nb__search` paragraph in
- * `formatAppsSection`. Static text: nothing here may vary per turn.
+ * standard's ceiling. How and when to load one is `nb__use_skill`'s description
+ * to say, so the section is the entries alone. Static text: nothing here may
+ * vary per turn.
  */
 function formatSkillCatalogSection(entries: SkillCatalogEntry[]): string {
-  const lines = ["## Skill Catalog"];
-  lines.push("");
-  lines.push(
-    "These skills are available on demand — each is expert guidance for a specific kind of task, listed here by name so you know it exists without carrying its full text.",
-  );
-  lines.push("");
+  const lines = ["## Skill Catalog", ""];
   for (const entry of entries) {
     const name = sanitizeLineField(entry.name);
     const desc = entry.description
@@ -1015,75 +1048,23 @@ function formatSkillCatalogSection(entries: SkillCatalogEntry[]): string {
       : "";
     lines.push(desc ? `- ${name} — ${desc}` : `- ${name}`);
   }
-  lines.push(
-    "",
-    "When a task matches a listed skill, load it with `nb__use_skill` (pass the skill's `name` exactly as listed) — its full guidance comes back in the tool result. Load a skill **before** starting the task it covers, and don't re-load one already delivered in this conversation.",
-  );
   return lines.join("\n");
 }
 
 /**
- * Wrap a connector-skill overlay body for surfacing into the conversation
- * history. Unlike Layer-3 skills, a connector overlay NEVER enters the
- * cached system prefix — it becomes the body of a synthetic message
- * the reconstructor emits on the first matching connector tool call, so the
- * guidance rides the append-only history rather than re-varying the prompt
- * prefix every turn.
- *
- * Containment is the same per-prompt defense `formatLayer3SkillsSection`
- * applies (connector trust is install-time; this is the per-prompt guard): the
- * body is wrapped in `<connector-skill>` and any literal closing tag inside it
- * is rewritten to `&lt;/connector-skill>` so an overlay author can't break out
- * of containment. Name/scope ride a sanitized provenance line.
+ * The workspace block: its id and name, and that the session reaches only this
+ * workspace. That the `files__*` and `conversations__*` tools resolve to it
+ * without a workspace argument is said where they are used: their own
+ * descriptions and the files skill.
  */
-export function formatConnectorSkillBlock(name: string, scope: string, body: string): string {
-  const safeName = sanitizeLineField(name);
-  const safeScope = sanitizeLineField(scope);
-  const provenance = `_${safeName}_ — scope: ${safeScope}; surfaced on first matching connector tool call`;
-  return `${provenance}\n\n${wrapContained("connector-skill", body)}`;
-}
-
-/**
- * Wrap a catalog skill's body for delivery as the `nb__use_skill` tool result.
- * Sibling of {@link formatConnectorSkillBlock} with the same discipline —
- * sanitized one-line provenance, then the body in `<activated-skill>`
- * containment with its closing form escaped — differing only in the tag and
- * the provenance verb (loaded on request, not surfaced by tool affinity).
- * The result persists in history via the normal `tool.done` event, so this
- * block IS the durable in-context copy of the skill.
- */
-export function formatActivatedSkillBlock(name: string, scope: string, body: string): string {
-  const safeName = sanitizeLineField(name);
-  const safeScope = sanitizeLineField(scope);
-  const provenance = `_${safeName}_ — scope: ${safeScope}; loaded from the skill catalog`;
-  return `${provenance}\n\n${wrapContained("activated-skill", body)}`;
-}
-
-/**
- * Files and conversations are workspace-OWNED but reached through the identity
- * door: the tools are always loaded and take no workspace argument, because the
- * workspace comes from the request itself. Both workspace blocks narrate that a
- * session reaches one workspace's tools (more within that workspace are found
- * with `nb__search`), and without a counter-statement an agent overgeneralises
- * the *namespacing* rule onto files and asks the user "which workspace does
- * this file live in?" — a real failure observed in production. So the note says
- * both halves: the agent never names a workspace, AND what it sees is this
- * workspace's. Claiming these are cross-workspace would tell the agent to
- * enumerate across the wall the tools enforce.
- */
-const IDENTITY_SCOPE_NOTE =
-  "Files and conversations belong to the workspace you're in, but you never name a workspace to reach them: the `files__*` and `conversations__*` tools are always loaded and automatically resolve to the current workspace. So they show you this workspace's files and conversations, not other workspaces'. Never ask the user which workspace a file lives in, and don't use `nb__search` to find files — just call `files__search`/`files__list`.";
-
 function formatWorkspaceContext(ws: WorkspaceContext): string {
   const lines = ["## Workspace", ""];
   lines.push(`- ID: ${sanitizeLineField(ws.id)}`);
   if (ws.name) lines.push(`- Name: ${sanitizeLineField(ws.name)}`);
   lines.push("");
   lines.push(
-    "Your active tools are this workspace's — its apps plus the platform tools. This session reaches **only this workspace**: the user's OTHER workspaces, and their personal tools (e.g. email), are not reachable from here. If this workspace has more tools than are active right now, find them with `nb__search` — it searches THIS workspace and activates matches on demand, so search before assuming a tool is missing. If the user needs a tool that lives in a different workspace, tell them to switch to that workspace.",
+    "This session reaches **only this workspace**: the user's other workspaces, and their personal tools there, are not reachable from here. For a tool in another workspace, the user switches to it.",
   );
-  lines.push("");
-  lines.push(IDENTITY_SCOPE_NOTE);
   return lines.join("\n");
 }
 
@@ -1102,15 +1083,15 @@ function formatNoWorkspaceContext(): string {
     "The user is at their identity-level home — **not in any single workspace**. There is no current workspace. If the user asks which workspace they're in, tell them they're at their home view, not a specific one.",
     "",
     "Your active tools are those of the one workspace this session runs in — its apps plus the platform tools. Another workspace's apps and tools are **not reachable from the home view**: to use them, the user must open that workspace. `nb__search` here searches only this session's workspace — it does not reach into other workspaces, so it won't surface their apps.",
-    "",
-    IDENTITY_SCOPE_NOTE,
   ].join("\n");
 }
 
 /**
  * User identity (name / timezone / locale) — STABLE across a session, so it
  * lives in the cached system prefix. Returns "" when no identity fields are set
- * (the caller then emits no `## User` section).
+ * (the caller then emits no `## User` section). The runtime always passes the
+ * person's effective timezone (`Runtime.promptPrefsFor`), so a run's prompt
+ * always states one.
  */
 function formatUserIdentity(prefs?: UserPrefs): string {
   const lines: string[] = [];
@@ -1125,7 +1106,7 @@ function formatUserIdentity(prefs?: UserPrefs): string {
 /**
  * Current date — VOLATILE (changes every turn), so it rides the latest user
  * message rather than the cached system block. Always emitted so the model
- * knows "today"; formatted in the user's timezone when it's valid.
+ * knows "today"; formatted in the user's timezone when it's valid, and naming it.
  */
 function formatCurrentDate(prefs?: UserPrefs): string {
   const now = new Date();
@@ -1135,15 +1116,17 @@ function formatCurrentDate(prefs?: UserPrefs): string {
     month: "long",
     day: "numeric",
   };
+  let zone = "";
   if (prefs?.timezone) {
     try {
       // Validate the timezone before using it (may be untrusted input)
       Intl.DateTimeFormat("en-US", { timeZone: prefs.timezone });
       dateOpts.timeZone = prefs.timezone;
+      zone = ` (${prefs.timezone})`;
     } catch {
       // Invalid timezone — fall back to system default
     }
   }
   const formatted = now.toLocaleDateString("en-US", dateOpts);
-  return `## Current Date\n\n- Today's date: ${formatted}`;
+  return `## Current Date\n\n- Today's date: ${formatted}${zone}`;
 }

@@ -66,7 +66,7 @@ describe("check-core-skill-tool-refs — prompt validation", () => {
   test("reports an unknown tool with the source's accepted set", () => {
     const result = validateCoreSkill(
       "src/skills/core/bootstrap.md",
-      "Call `nb__serch` before promotion.",
+      "Call `nb__serch` before calling.",
       CONTRACTS,
     );
 
@@ -84,7 +84,7 @@ describe("check-core-skill-tool-refs — prompt validation", () => {
   test("reports an unknown static source", () => {
     const result = validateCoreSkill(
       "src/skills/core/bootstrap.md",
-      "Call `retired__tool` before promotion.",
+      "Call `retired__tool` before calling.",
       CONTRACTS,
     );
 
@@ -150,7 +150,7 @@ describe("check-core-skill-tool-refs — prompt validation", () => {
   test("counts a bold-and-backticked reference once", () => {
     const result = validateCoreSkill(
       "src/skills/core/bootstrap.md",
-      "- **`nb__serch`** — promote before calling.",
+      "- **`nb__serch`** — search before calling.",
       CONTRACTS,
     );
 
@@ -188,7 +188,7 @@ describe("check-core-skill-tool-refs — prompt validation", () => {
 });
 
 describe("check-core-skill-tool-refs — script self-invocation", () => {
-  test("the current core skills resolve against current static contracts", async () => {
+  test("the current core and builtin skills resolve against current static contracts", async () => {
     const proc = Bun.spawn({
       cmd: ["bun", "run", "--no-env-file", "scripts/check-core-skill-tool-refs.ts"],
       stdout: "pipe",
@@ -202,7 +202,7 @@ describe("check-core-skill-tool-refs — script self-invocation", () => {
     ]);
     expect(exitCode).toBe(0);
     expect(stdout).toMatch(
-      /^✓ \d+ distinct tool\/scope references validated across \d+ core skills\n$/,
+      /^✓ \d+ distinct tool\/scope references validated across \d+ shipped skills\n$/,
     );
     expect(stderr).toBe("");
   });

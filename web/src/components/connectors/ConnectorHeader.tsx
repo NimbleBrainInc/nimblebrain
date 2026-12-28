@@ -11,7 +11,7 @@ import { Button } from "../ui/button";
 import { ConfirmDialog } from "../ui/confirm-dialog";
 import { ComposioApiKeyModal } from "./ComposioApiKeyModal";
 import { ConnectorIcon } from "./ConnectorIcon";
-import { OperatorSetupModal, type OperatorSetupTarget } from "./OperatorSetupModal";
+import { OAuthClientSetupModal, type OAuthClientSetupTarget } from "./OAuthClientSetupModal";
 
 /**
  * The header of every connector's settings page. One structure for all of them:
@@ -21,10 +21,10 @@ import { OperatorSetupModal, type OperatorSetupTarget } from "./OperatorSetupMod
  *   [ status banner + primary action — only when something needs doing ]
  *
  * - **Identity and state on one line.** The status badge says what is true now
- *   ("Connected", "Connected as <account>", "Not connected"), so a connection
+ *   ("Connected", "Connected as <account>", "Not signed in"), so a connection
  *   needs no row of its own.
- * - **Secondary and destructive actions behind ⋯.** Documentation, Disconnect and
- *   Uninstall are rare and, for the last two, costly to click by accident, so they
+ * - **Secondary and destructive actions behind ⋯.** Documentation, Sign out and
+ *   Remove are rare and, for the last two, costly to click by accident, so they
  *   do not sit on the page. Each of those two confirms in its own dialog.
  * - **Technical detail in the menu's footer**, not under the name: the version,
  *   the tool count and whether the connector has an interface.
@@ -36,13 +36,13 @@ import { OperatorSetupModal, type OperatorSetupTarget } from "./OperatorSetupMod
  * tone: nothing is wrong, but Connect is still the one thing to do here.
  *
  * Owns the primary CTA dispatch:
- *   - needs_setup + missing operator OAuth → OperatorSetupModal
+ *   - needs_setup + missing OAuth client → OAuthClientSetupModal
  *   - not_connected                         → initiateMcpOAuth (Connect)
  *   - needs_auth                            → initiateMcpOAuth (Reconnect)
  *   - failed                                → initiateMcpOAuth (same as Reconnect)
  *   - connecting/starting                   → Cancel (reset a wedged OAuth)
  *
- * The banner carries forward-motion CTAs only; disconnecting an established
+ * The banner carries forward-motion CTAs only; signing out an established
  * connection is in the menu. The one exception is Cancel on a connector wedged
  * mid-connect: it resets a connection that never completed (no live session to
  * tear down), turning a dead-end "Connecting…" back into an actionable Connect.
@@ -52,27 +52,33 @@ export function ConnectorHeader({
   canManage,
   onChanged,
   onUninstall,
+  removable = true,
+  meta,
 }: {
   installed: InstalledConnector;
   canManage: boolean;
   onChanged: () => void;
-  /** Opens the page's uninstall confirmation. Offered to a workspace admin only. */
+  /** Opens the page's Remove confirmation. Offered to a workspace admin only. */
   onUninstall: () => void;
+  /** False when its plugin is required in every workspace, so Remove is not offered. */
+  removable?: boolean;
+  /** What the page adds about the connector under its description (whose account it uses, its apps). */
+  meta?: ReactNode;
 }) {
   const [acting, setActing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [operatorModalOpen, setOperatorModalOpen] = useState(false);
+  const [oauthClientModalOpen, setOAuthClientModalOpen] = useState(false);
   const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
   const [confirmingDisconnect, setConfirmingDisconnect] = useState(false);
 
   const cat = installed.catalog;
   const name = installed.displayName;
 
-  // The OAuth-app target for OperatorSetupModal, present only for a static-auth
+  // The OAuth-app target for OAuthClientSetupModal, present only for a static-auth
   // entry that declares one. Null is also the "no Set up CTA" signal below.
-  const operatorTarget = useMemo<OperatorSetupTarget | null>(() => {
-    if (cat?.auth !== "static" || !cat.operatorSetup) return null;
-    return { id: cat.id, name: cat.name, operatorSetup: cat.operatorSetup };
+  const oauthClientTarget = useMemo<OAuthClientSetupTarget | null>(() => {
+    if (cat?.auth !== "static" || !cat.oauthClientSetup) return null;
+    return { id: cat.id, name: cat.name, oauthClientSetup: cat.oauthClientSetup };
   }, [cat]);
 
   // A composio API-key connector has no redirect: its auth CTA opens the key
@@ -93,7 +99,7 @@ export function ConnectorHeader({
     cat?.auth === "composio" &&
     cat.composio?.authScheme === "API_KEY" &&
     (installed.state === "reauth_required" || installed.status === "failed");
-  const action = resolveAction(installed, !!operatorTarget, authRotatesSharedCredential);
+  const action = resolveAction(installed, !!oauthClientTarget, authRotatesSharedCredential);
 
   /** Surface an unknown error's message on the hero. */
   const reportError = (err: unknown) => setError(err instanceof Error ? err.message : String(err));
@@ -149,8 +155,8 @@ export function ConnectorHeader({
     if (!action) return;
     setError(null);
     switch (action.kind) {
-      case "open-operator-modal":
-        setOperatorModalOpen(true);
+      case "open-oauth-client-modal":
+        setOAuthClientModalOpen(true);
         return;
       case "cancel":
         await cancelConnect();
@@ -173,10 +179,12 @@ export function ConnectorHeader({
       <IdentityRow
         installed={installed}
         name={name}
+        meta={meta}
         menu={
           <ConnectorMenu
             installed={installed}
             canManage={canManage}
+            removable={removable}
             acting={acting}
             onDisconnect={() => setConfirmingDisconnect(true)}
             onUninstall={onUninstall}
@@ -202,13 +210,13 @@ export function ConnectorHeader({
           onDisconnected={onChanged}
         />
       )}
-      {operatorModalOpen && operatorTarget && (
-        <OperatorSetupModal
-          entry={operatorTarget}
-          open={operatorModalOpen}
-          onClose={() => setOperatorModalOpen(false)}
+      {oauthClientModalOpen && oauthClientTarget && (
+        <OAuthClientSetupModal
+          entry={oauthClientTarget}
+          open={oauthClientModalOpen}
+          onClose={() => setOAuthClientModalOpen(false)}
           onSaved={() => {
-            setOperatorModalOpen(false);
+            setOAuthClientModalOpen(false);
             onChanged();
           }}
         />
@@ -237,10 +245,12 @@ export function ConnectorHeader({
 function IdentityRow({
   installed,
   name,
+  meta,
   menu,
 }: {
   installed: InstalledConnector;
   name: string;
+  meta?: ReactNode;
   menu: ReactNode;
 }) {
   return (
@@ -262,6 +272,7 @@ function IdentityRow({
         {installed.catalog?.description && (
           <p className="text-sm text-muted-foreground mt-1">{installed.catalog.description}</p>
         )}
+        {meta}
       </div>
       <div className="shrink-0">{menu}</div>
     </div>
@@ -287,9 +298,9 @@ function StatusBadge({ installed }: { installed: InstalledConnector }) {
 }
 
 /**
- * Disconnect asks first, and says what it leaves: the connection is shared, so it
+ * Sign out asks first, and says what it leaves: the account is shared, so it
  * goes for everyone, while the install, its tool permissions and its settings stay,
- * and Uninstall is what removes them. Without that, a disconnected connector reads
+ * and Remove is what removes them. Without that, a signed-out connector reads
  * as something to clean up rather than a connector at rest. A failure stays in the
  * dialog with its error.
  */
@@ -309,10 +320,10 @@ export function DisconnectDialog({
     <ConfirmDialog
       open={open}
       onOpenChange={onOpenChange}
-      title={`Disconnect ${name}?`}
-      description="Disconnects it for everyone in this workspace. Its tools stop working in chats and tasks until someone connects it again."
-      confirmLabel="Disconnect"
-      pendingLabel="Disconnecting…"
+      title={`Sign out of ${name}?`}
+      description="Signs it out for everyone in this workspace. Its tools stop working in chats and scheduled tasks until someone signs in again."
+      confirmLabel="Sign out"
+      pendingLabel="Signing out…"
       onConfirm={async () => {
         await disconnectConnector(installed.serverName, installed.scope);
         onOpenChange(false);
@@ -320,7 +331,7 @@ export function DisconnectDialog({
       }}
     >
       <p className="text-muted-foreground">
-        {name} stays installed, with its tool permissions and settings. To remove it, use Uninstall.
+        {name} stays installed, with its tool permissions and settings. To remove it, use Remove.
       </p>
     </ConfirmDialog>
   );
@@ -336,12 +347,14 @@ export type ConnectorMenuItem =
 /**
  * What the ⋯ menu offers, decided here and only rendered by the component.
  * A member gets the documentation link and the details; a workspace admin also
- * gets Disconnect — only for an established connection whose credential a person
- * authorized (`disconnectable`); a fleet connector has none — and Uninstall.
+ * gets Sign out — only for an established connection whose credential a person
+ * authorized (`disconnectable`); a fleet connector has none — and Remove,
+ * unless its plugin is required in every workspace (`removable: false`).
  */
 export function connectorMenuItems(
   installed: InstalledConnector,
   canManage: boolean,
+  opts: { removable?: boolean } = {},
 ): ConnectorMenuItem[] {
   const items: ConnectorMenuItem[] = [];
   const docsUrl = installed.catalog?.docsUrl;
@@ -349,7 +362,7 @@ export function connectorMenuItems(
   if (canManage && installed.disconnectable && installed.state === "running") {
     items.push({ kind: "disconnect" });
   }
-  if (canManage) items.push({ kind: "uninstall" });
+  if (canManage && opts.removable !== false) items.push({ kind: "uninstall" });
   const details = connectorDetails(installed);
   if (details) items.push({ kind: "details", text: details });
   return items;
@@ -360,17 +373,19 @@ export function connectorMenuItems(
 function ConnectorMenu({
   installed,
   canManage,
+  removable,
   acting,
   onDisconnect,
   onUninstall,
 }: {
   installed: InstalledConnector;
   canManage: boolean;
+  removable: boolean;
   acting: boolean;
   onDisconnect: () => void;
   onUninstall: () => void;
 }) {
-  const items = connectorMenuItems(installed, canManage);
+  const items = connectorMenuItems(installed, canManage, { removable });
   if (items.length === 0) return null;
   const itemClass =
     "flex w-full cursor-default items-center px-3 py-1.5 text-sm outline-none data-[highlighted]:bg-foreground/10 data-[disabled]:opacity-50";
@@ -435,7 +450,7 @@ function renderMenuItem(
     case "disconnect":
       return (
         <Menu.Item key="disconnect" className={itemClass} disabled={acting} onClick={onDisconnect}>
-          Disconnect
+          Sign out
         </Menu.Item>
       );
     case "uninstall":
@@ -445,7 +460,7 @@ function renderMenuItem(
           className={`${itemClass} text-destructive`}
           onClick={onUninstall}
         >
-          Uninstall…
+          Remove…
         </Menu.Item>
       );
     case "details":
@@ -532,8 +547,8 @@ function StatusBlock({
        * shows in the same situation. */}
       {blocked && (
         <span className="shrink-0 text-xs text-muted-foreground">
-          {action?.kind === "open-operator-modal"
-            ? "Operator setup required"
+          {action?.kind === "open-oauth-client-modal"
+            ? "Needs an OAuth client"
             : "Workspace admin required"}
         </span>
       )}
@@ -592,7 +607,7 @@ export function statusLabel(status: InstalledConnector["status"]): string {
     case "needs_setup":
       return "Configuration required";
     case "not_connected":
-      return "Not connected";
+      return "Not signed in";
     case "needs_auth":
       return "Reconnection needed";
     case "connecting":
@@ -607,7 +622,7 @@ export function statusLabel(status: InstalledConnector["status"]): string {
 // ── Primary CTA resolution ──────────────────────────────────────────
 
 type PrimaryAction =
-  | { kind: "open-operator-modal"; label: string; adminOnly: true }
+  | { kind: "open-oauth-client-modal"; label: string; adminOnly: true }
   // `oauth` is admin-only when it rotates a shared credential and ungated
   // otherwise — conditional rather than fixed by kind.
   //
@@ -637,13 +652,13 @@ type PrimaryAction =
  * mechanism ("save credentials", "initiate OAuth flow").
  *
  * Returns null when no CTA applies — `ready` (nothing to do), or
- * `needs_setup` with no operator catalog entry to configure. A connector
+ * `needs_setup` with no static-auth catalog entry to configure. A connector
  * that's `connecting` / `starting` gets a Cancel CTA so a wedged OAuth
  * isn't a dead end.
  */
 function resolveAction(
   installed: InstalledConnector,
-  hasOperatorEntry: boolean,
+  hasOAuthClientEntry: boolean,
   /** True when the auth CTA rotates a credential the server admin-gates —
    *  `handleConnectApiKey`, once a connected account exists. See the `oauth`
    *  note on `PrimaryAction` for why the other auth paths stay ungated. */
@@ -662,18 +677,18 @@ function resolveAction(
       // `not_authenticated`), after which the normal Connect CTA reappears.
       //
       // Admin-only: cancelling calls `disconnectConnector`, and `handleDisconnect`
-      // refuses a non-admin outright ("Workspace admin role required to disconnect
-      // shared connectors"). The OAuth runs as `WORKSPACE_PRINCIPAL_ID`, so there
+      // refuses a non-admin outright ("Workspace admin role required to sign out a
+      // shared connector"). The OAuth runs as `WORKSPACE_PRINCIPAL_ID`, so there
       // is no per-member session for a member to cancel — the server is right to
       // refuse, and offering the button only wedges them with a red error.
       return { kind: "cancel", label: "Cancel", adminOnly: true };
 
     case "needs_setup": {
       // The only setup gate left: a static-auth catalog match without a
-      // configured operator OAuth client can't proceed until an admin
+      // configured OAuth client can't proceed until an admin
       // registers one.
-      if (installed.missingOperatorSetup && hasOperatorEntry) {
-        return { kind: "open-operator-modal", label: "Set up OAuth", adminOnly: true };
+      if (installed.missingOAuthClient && hasOAuthClientEntry) {
+        return { kind: "open-oauth-client-modal", label: "Set up OAuth", adminOnly: true };
       }
       return null;
     }

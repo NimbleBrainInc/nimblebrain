@@ -1,4 +1,4 @@
-import type { LanguageModelV4Message } from "@ai-sdk/provider";
+import type { Message } from "../../src/conversation/message.ts";
 import type { RecordedCall } from "./recording-model.ts";
 
 /**
@@ -14,7 +14,7 @@ import type { RecordedCall } from "./recording-model.ts";
  * actually honor the cache) is a separate, real-API concern — not this file.
  *
  * Token counts here are a stable proxy (~4 chars/token, matching the repo's own
- * estimate in `conversation/compaction.ts`), used to compare shapes across
+ * estimate in `history/compaction.ts`), used to compare shapes across
  * steps, NOT to predict a bill. Absolute billed tokens are a real-provider
  * concern.
  */
@@ -38,14 +38,14 @@ function ttlOf(x: { providerOptions?: Record<string, unknown> } | undefined): st
 }
 
 /** Underlying message content, stripped of cache markers (so we compare bytes, not breakpoints). */
-function contentOnly(m: LanguageModelV4Message): string {
-  const { providerOptions: _drop, ...rest } = m as LanguageModelV4Message & {
+function contentOnly(m: Message): string {
+  const { providerOptions: _drop, ...rest } = m as Message & {
     providerOptions?: unknown;
   };
   return JSON.stringify(rest);
 }
 
-function systemTextOf(prompt: LanguageModelV4Message[]): string {
+function systemTextOf(prompt: Message[]): string {
   const head = prompt[0];
   if (head && head.role === "system") {
     return typeof head.content === "string" ? head.content : JSON.stringify(head.content);

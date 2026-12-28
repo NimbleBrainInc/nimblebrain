@@ -1,6 +1,6 @@
 import { createMiddleware } from "hono/factory";
-import type { HttpErrorPayload } from "../../engine/schemas/events.ts";
-import type { EventSink } from "../../engine/types.ts";
+import type { HttpErrorPayload } from "../../run/events.ts";
+import type { EventSink } from "../../run/types.ts";
 import type { AppEnv } from "../types.ts";
 
 interface ErrorLogDeps {

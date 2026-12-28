@@ -14,8 +14,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEV_IDENTITY } from "../../../src/identity/providers/dev.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { devProvider, devWorkspace } from "../../helpers/dev-provider.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
 
 const testDirs: string[] = [];
 
@@ -59,7 +59,7 @@ describe("runtime.chat() with auth configured", () => {
 
     const runtime = await Runtime.start({
       workDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
     });
 
     try {
@@ -75,7 +75,7 @@ describe("runtime.chat() with auth configured", () => {
 
     const runtime = await Runtime.start({
       workDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
     });
 
     try {
@@ -107,7 +107,7 @@ describe("runtime.chat() under the dev identity provider", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
     });
 
     try {
@@ -124,7 +124,7 @@ describe("runtime.chat() under the dev identity provider", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
     });
 
     try {

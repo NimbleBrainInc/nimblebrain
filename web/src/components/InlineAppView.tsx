@@ -11,6 +11,7 @@ import { useWorkspaceContext } from "../context/WorkspaceContext";
 import type { ToolResultForUI } from "../hooks/chat-store";
 import { useAppDisplayName } from "../hooks/useAppDisplayName";
 import { useHostContextSync } from "../hooks/useHostContextSync";
+import { shellOpenCallbacks } from "../lib/open-app";
 import { buildSizedHtml, DEFAULT_CONTENT_HEIGHT, RUNAWAY_HEIGHT_GUARD } from "./content-height";
 import { useNotice } from "./notices";
 
@@ -18,6 +19,8 @@ export interface InlineAppViewProps {
   appName: string;
   resourceUri: string;
   toolResult?: { tool: string; result?: ToolResultForUI };
+  /** `false` for a frame that loads no remote image (`CreateIframeOptions.remoteImages`). */
+  remoteImages?: boolean;
 }
 
 /**
@@ -41,7 +44,12 @@ function attachLoadHandler(
   );
 }
 
-export function InlineAppView({ appName, resourceUri, toolResult }: InlineAppViewProps) {
+export function InlineAppView({
+  appName,
+  resourceUri,
+  toolResult,
+  remoteImages,
+}: InlineAppViewProps) {
   // Separate ref for iframe DOM — never let React manage this node's children
   const iframeContainerRef = useRef<HTMLDivElement>(null);
   const bridgeRef = useRef<BridgeHandle | null>(null);
@@ -102,6 +110,7 @@ export function InlineAppView({ appName, resourceUri, toolResult }: InlineAppVie
           baseUriDomains: metaUi?.csp?.baseUriDomains,
           permissions: metaUi?.permissions,
           prefersBorder: metaUi?.prefersBorder,
+          remoteImages,
         });
         iframe.style.width = "100%";
         iframe.style.height = `${DEFAULT_CONTENT_HEIGHT}px`;
@@ -137,6 +146,7 @@ export function InlineAppView({ appName, resourceUri, toolResult }: InlineAppVie
             buildHostExtensions(workspaceRef.current, undefined, uploadLimitsRef.current),
           getUploadLimits: () => uploadLimitsRef.current,
           onNotify: (notice) => notifyRef.current({ ...notice, source: nameApp(appName) }),
+          ...shellOpenCallbacks,
         });
         bridgeRef.current = bridge;
 
@@ -164,7 +174,7 @@ export function InlineAppView({ appName, resourceUri, toolResult }: InlineAppVie
         container.innerHTML = "";
       }
     };
-  }, [appName, resourceUri, nameApp]);
+  }, [appName, resourceUri, nameApp, remoteImages]);
 
   return (
     <div className="w-full max-w-full my-2 rounded-sm overflow-hidden border border-border bg-card">

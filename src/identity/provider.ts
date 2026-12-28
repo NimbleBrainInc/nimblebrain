@@ -58,6 +58,13 @@ export interface ProviderCapabilities {
    * the provider signs the user in by them. Absent means none.
    */
   providerOwnedUserFields?: readonly UserEditField[];
+  /**
+   * Admits every request as one identity with no credential checked (the `dev`
+   * adapter). The HTTP server then answers only requests addressed to a
+   * loopback or configured host (`rejectUnlistedHost`). Absent means the
+   * provider checks a credential.
+   */
+  checksNoCredential?: boolean;
 }
 
 /** The fields of an existing user that `manage_users` can change. */
@@ -209,6 +216,16 @@ export interface IdentityProvider {
    */
   refreshToken?(refreshToken: string): Promise<TokenResult>;
 
+  /**
+   * End the provider's own session behind the request's credential, so the
+   * next sign-in asks for credentials instead of resuming it. Clearing this
+   * instance's cookies ends only the local session. Called on sign-out, often
+   * with an access token that has expired. A provider that keeps no session of
+   * its own omits it. Throws on failure; the caller signs the browser out
+   * either way.
+   */
+  endSession?(req: Request): Promise<void>;
+
   // ── User management ──────────────────────────────────────────────
 
   /** List all users known to this provider. */
@@ -255,4 +272,22 @@ export function createIdentityProvider(
     default:
       throw new Error(`Unknown identity provider: "${adapter as string}"`);
   }
+}
+
+/**
+ * Edit a user and drop their cached identity. A provider with its own
+ * directory writes it as well as the local profile, or its next sync would put
+ * the old value back. Every edit of a `UserEditField` goes through here.
+ */
+export async function updateUserRecord(
+  provider: IdentityProvider,
+  userStore: UserStore,
+  userId: string,
+  patch: UpdateUserInput,
+): Promise<User | null> {
+  const updated = provider.updateUser
+    ? await provider.updateUser(userId, patch)
+    : await userStore.update(userId, patch);
+  provider.invalidateUser?.(userId);
+  return updated;
 }

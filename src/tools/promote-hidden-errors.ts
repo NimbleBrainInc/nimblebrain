@@ -1,4 +1,4 @@
-import type { ContentBlock, ToolResult } from "../engine/types.ts";
+import type { ContentBlock, ToolResult } from "../run/types.ts";
 
 /**
  * Detect upstream MCP errors that the server failed to flag via

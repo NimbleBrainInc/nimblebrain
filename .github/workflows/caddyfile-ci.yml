@@ -2,16 +2,18 @@ name: Caddyfile CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'next/**']
     paths:
       - "web/Caddyfile"
       - "web/Dockerfile"
+      - "web/public/app-frame.html"
       - ".github/workflows/caddyfile-ci.yml"
   push:
     branches: [main]
     paths:
       - "web/Caddyfile"
       - "web/Dockerfile"
+      - "web/public/app-frame.html"
       - ".github/workflows/caddyfile-ci.yml"
 
 concurrency:
@@ -92,4 +94,93 @@ jobs:
             docker logs caddy-cors; exit 1
           fi
 
+          echo "--- the shell document must not leak its URL or be framed ---"
+          shell=$(curl -sI http://localhost:8080/w/acme/app/crm)
+          echo "$shell"
+          echo "$shell" | grep -iq '^referrer-policy: strict-origin-when-cross-origin' || {
+            echo "FAIL: shell document lacks Referrer-Policy"; exit 1; }
+          echo "$shell" | grep -iq '^x-frame-options: DENY' || {
+            echo "FAIL: shell document lacks X-Frame-Options"; exit 1; }
+          echo "$shell" | grep -iq "^content-security-policy: frame-ancestors 'none'" || {
+            echo "FAIL: shell document lacks frame-ancestors"; exit 1; }
+          # Images load from this origin and the listed hosts only; a bare
+          # `https:` source would admit every host.
+          echo "$shell" | grep -iq "^content-security-policy: .*img-src 'self' data: blob: https://static\.nimblebrain\.ai" || {
+            echo "FAIL: shell document lacks img-src"; exit 1; }
+          if echo "$shell" | tr -d '\r' | grep -i '^content-security-policy:' | grep -Eq "img-src[^;]* https:( |;|$)"; then
+            echo "FAIL: shell img-src admits every https host"; exit 1
+          fi
+
+          # App frames nest each app in this page so the app's base URL never
+          # names the shell's URL. It must be the page itself (never the SPA
+          # fallback, which would boot the shell inside a frame), and framable
+          # by this origin only.
+          echo "--- the app frame page ---"
+          cp web/public/app-frame.html srv/app-frame.html
+          frame=$(curl -sI http://localhost:8080/app-frame.html)
+          echo "$frame"
+          echo "$frame" | grep -iq "^content-security-policy: frame-ancestors 'self'" || {
+            echo "FAIL: app frame page is not framable by this origin only"; exit 1; }
+          echo "$frame" | grep -iq '^x-frame-options: SAMEORIGIN' || {
+            echo "FAIL: app frame page lacks X-Frame-Options"; exit 1; }
+          curl -fsS http://localhost:8080/app-frame.html | grep -q 'data-app-frame' || {
+            echo "FAIL: app frame path does not serve the frame page"; exit 1; }
+          rm srv/app-frame.html
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/app-frame.html)
+          if [ "$code" != "404" ]; then
+            echo "FAIL: a missing app frame page returned $code, not 404 — the SPA"
+            echo "      fallback would boot the shell inside an app frame."
+            exit 1
+          fi
+
           docker rm -f caddy-cors
+
+      # NB_NOINDEX is substituted at config load, so only a running server shows
+      # whether the header reaches each kind of response: static, the generated
+      # config, and proxied (the matcher sits at site scope, above every handler).
+      - name: NB_NOINDEX sends X-Robots-Tag on every response, and only when true
+        run: |
+          set -euo pipefail
+          mkdir -p srv/assets
+          echo '<html></html>' > srv/index.html
+          head -c 64 /dev/urandom > srv/assets/probe.woff2
+          docker network create noindex
+          docker run -d --name upstream --network noindex "$CADDY_IMAGE" \
+            caddy respond --listen :9000 upstream
+          paths="/ /w/acme /config.js /assets/probe.woff2 /v1/probe /mcp /.well-known/probe"
+          run_with() {
+            docker rm -f caddy-noindex >/dev/null 2>&1 || true
+            docker run -d --name caddy-noindex --network noindex "$@" \
+              -e PLATFORM_URL=http://upstream:9000 \
+              -v "$PWD/web/Caddyfile:/etc/caddy/Caddyfile:ro" \
+              -v "$PWD/srv:/srv:ro" \
+              -p 8081:8080 "$CADDY_IMAGE" >/dev/null
+            for i in $(seq 1 30); do
+              curl -fsS -o /dev/null "http://localhost:8081/" && break || sleep 1
+            done
+            curl -fsS -o /dev/null "http://localhost:8081/" || {
+              echo "FAIL: caddy never became ready"; docker logs caddy-noindex; exit 1; }
+            curl -fsS http://localhost:8081/v1/probe | grep -q upstream || {
+              echo "FAIL: /v1 did not reach the upstream"; docker logs caddy-noindex; exit 1; }
+          }
+
+          echo "--- NB_NOINDEX=true: every response carries noindex ---"
+          run_with -e NB_NOINDEX=true
+          for p in $paths; do
+            curl -sI "http://localhost:8081$p" \
+              | grep -iq '^x-robots-tag: noindex, nofollow' || {
+              echo "FAIL: $p lacks X-Robots-Tag with NB_NOINDEX=true"; exit 1; }
+          done
+
+          for setting in unset false; do
+            echo "--- NB_NOINDEX $setting: no response carries it ---"
+            if [ "$setting" = unset ]; then run_with; else run_with -e NB_NOINDEX=false; fi
+            for p in $paths; do
+              if curl -sI "http://localhost:8081$p" | grep -iq '^x-robots-tag'; then
+                echo "FAIL: $p sends X-Robots-Tag with NB_NOINDEX $setting"; exit 1
+              fi
+            done
+          done
+
+          docker rm -f caddy-noindex upstream
+          docker network rm noindex

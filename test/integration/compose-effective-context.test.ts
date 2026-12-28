@@ -17,12 +17,13 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
-import { EventSourcedConversationStore } from "../../src/conversation/event-sourced-store.ts";
-import { extractText } from "../../src/engine/content-helpers.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
+import type { ComposeAssembledContextOutput } from "../../src/platform/schemas/compose.ts";
+import { extractText } from "../../src/run/content-helpers.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { hashSkillBody } from "../../src/runtime/skills-loaded-payload.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
@@ -82,8 +83,12 @@ async function getLatestRunId(runtime: Runtime, convId: string): Promise<string 
       workspaceId: TEST_WORKSPACE_ID,
     },
     async () => {
-      const store = await runtime.resolveConversationStore(convId);
-      if (!(store instanceof EventSourcedConversationStore)) return null;
+      const store = await runtime.resolveConversationStore(
+        TEST_WORKSPACE_ID,
+        convId,
+        DEV_IDENTITY.id,
+      );
+      if (!store) return null;
       const events = await store.readEvents(convId);
       for (let i = events.length - 1; i >= 0; i--) {
         const ev = events[i];
@@ -131,13 +136,7 @@ async function callAssembled(
   runtime: Runtime,
   args: Record<string, unknown>,
   ctxConvId?: string,
-): Promise<{
-  structured: {
-    sources: Array<{ kind: string; tokens: number }>;
-    totalTokens: number;
-    windowTokens: number;
-  } | null;
-}> {
+): Promise<{ structured: ComposeAssembledContextOutput | null }> {
   const registry = runtime.getRegistryForWorkspace(TEST_WORKSPACE_ID);
   const result = await runWithRequestContext(
     {
@@ -153,7 +152,7 @@ async function callAssembled(
       }),
   );
   const sc = (result as { structuredContent?: unknown }).structuredContent;
-  return { structured: sc ? (sc as never) : null };
+  return { structured: sc ? (sc as ComposeAssembledContextOutput) : null };
 }
 
 describe("compose_effective_context — live mode", () => {
@@ -161,7 +160,7 @@ describe("compose_effective_context — live mode", () => {
     const workDir = join(testDir, "live-basic");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -219,7 +218,7 @@ describe("compose_effective_context — live mode", () => {
     const workDir = join(testDir, "live-ws");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -239,7 +238,7 @@ describe("compose_effective_context — live mode", () => {
     const workDir = join(testDir, "no-conv");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -260,7 +259,7 @@ describe("compose_effective_context — historical mode", () => {
     const workDir = join(testDir, "historical-match");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -270,13 +269,11 @@ describe("compose_effective_context — historical mode", () => {
     mkdirSync(join(workDir, "skills"), { recursive: true });
     const skillBody = "Use patch_source for all revisions.";
     const skillPath = join(workDir, "skills", "collateral-rules.md");
-    // dynamic + tool-affinity (capability role) so it lands in Layer 3, where
-    // this tool audits skill hashes — `loading-strategy: always` would route to
-    // the always-on Layer 0/1 channel instead. `nb__*` always matches a surfaced
-    // tool, so the skill is selected deterministically in the test.
+    // `always`, so every turn records it in `skills.loaded`, the event
+    // historical mode audits skill hashes from.
     writeFileSync(
       skillPath,
-      `---\nname: collateral-rules\ndescription: Routing\nmetadata:\n  nimblebrain:\n    loading-strategy: dynamic\n    priority: 30\n    tool-affinity: ['nb__*']\n---\n\n${skillBody}\n`,
+      `---\nname: collateral-rules\ndescription: Routing\nmetadata:\n  nimblebrain:\n    loading-strategy: always\n    priority: 30\n---\n\n${skillBody}\n`,
     );
     await runtime.reloadSkills();
 
@@ -325,7 +322,7 @@ describe("compose_effective_context — historical mode", () => {
     const workDir = join(testDir, "historical-escape");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -337,7 +334,7 @@ describe("compose_effective_context — historical mode", () => {
     const skillPath = join(workDir, "skills", "breakout-rules.md");
     writeFileSync(
       skillPath,
-      `---\nname: breakout-rules\ndescription: Routing\nmetadata:\n  nimblebrain:\n    loading-strategy: dynamic\n    priority: 30\n    tool-affinity: ['nb__*']\n---\n\n${skillBody}\n`,
+      `---\nname: breakout-rules\ndescription: Routing\nmetadata:\n  nimblebrain:\n    loading-strategy: always\n    priority: 30\n---\n\n${skillBody}\n`,
     );
     await runtime.reloadSkills();
 
@@ -366,7 +363,7 @@ describe("compose_effective_context — historical mode", () => {
     const workDir = join(testDir, "historical-drift");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -378,7 +375,7 @@ describe("compose_effective_context — historical mode", () => {
     const skillPath = join(workDir, "skills", "drift-rules.md");
     writeFileSync(
       skillPath,
-      `---\nname: drift-rules\ndescription: Test\nmetadata:\n  nimblebrain:\n    loading-strategy: dynamic\n    priority: 30\n    tool-affinity: ['nb__*']\n---\n\n${originalBody}\n`,
+      `---\nname: drift-rules\ndescription: Test\nmetadata:\n  nimblebrain:\n    loading-strategy: always\n    priority: 30\n---\n\n${originalBody}\n`,
     );
     await runtime.reloadSkills();
 
@@ -396,7 +393,7 @@ describe("compose_effective_context — historical mode", () => {
     const editedBody = "Edited rule: use set_source instead.";
     writeFileSync(
       skillPath,
-      `---\nname: drift-rules\ndescription: Test\nmetadata:\n  nimblebrain:\n    loading-strategy: dynamic\n    priority: 30\n    tool-affinity: ['nb__*']\n---\n\n${editedBody}\n`,
+      `---\nname: drift-rules\ndescription: Test\nmetadata:\n  nimblebrain:\n    loading-strategy: always\n    priority: 30\n---\n\n${editedBody}\n`,
     );
     await runtime.reloadSkills();
 
@@ -420,7 +417,7 @@ describe("compose_effective_context — historical mode", () => {
     const workDir = join(testDir, "historical-recovered");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -431,7 +428,7 @@ describe("compose_effective_context — historical mode", () => {
     const originalBody = "Recoverable rule: vintage instruction.";
     const skillPath = join(workDir, "skills", "recoverable.md");
     const frontmatter =
-      "---\nname: recoverable\ndescription: Test\nmetadata:\n  nimblebrain:\n    loading-strategy: dynamic\n    priority: 30\n    tool-affinity: ['nb__*']\n---\n";
+      "---\nname: recoverable\ndescription: Test\nmetadata:\n  nimblebrain:\n    loading-strategy: always\n    priority: 30\n---\n";
     writeFileSync(skillPath, `${frontmatter}\n${originalBody}\n`);
     await runtime.reloadSkills();
 
@@ -482,7 +479,7 @@ describe("compose_effective_context — conversation_id resolution", () => {
     const workDir = join(testDir, "ctx-fallback");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -500,7 +497,7 @@ describe("compose_effective_context — conversation_id resolution", () => {
     const workDir = join(testDir, "explicit-wins");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },

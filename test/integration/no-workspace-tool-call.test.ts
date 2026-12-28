@@ -9,6 +9,7 @@
  *      an action that needs a workspace.
  *   4. The skills listing reads org and user skills with no workspace tier, so
  *      a workspace skill of the same name never hides an org skill there.
+ *   5. It is the shell's door, so it writes an always-on skill.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -20,7 +21,7 @@ import type { ServerHandle } from "../../src/api/server.ts";
 import { startServer } from "../../src/api/server.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { WORKSPACE_OPTIONAL_META } from "../../src/tools/workspace-optional.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { readJson } from "../helpers/http.ts";
 import { TEST_IDENTITY, testAuthAdapter } from "../helpers/test-auth-adapter.ts";
 
@@ -36,7 +37,7 @@ beforeAll(async () => {
   mkdirSync(testDir, { recursive: true });
   runtime = await Runtime.start({
     identityProvider: testAuthAdapter(API_KEY),
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: testDir,
   });
@@ -207,5 +208,26 @@ describe("skills listing with no workspace", () => {
       body: "Body.",
     });
     expect((await readJson<ToolCallResponse>(res)).isError).toBe(true);
+  });
+
+  it("writes an always-on org or user skill, as the org and profile settings do", async () => {
+    for (const scope of ["org", "user"] as const) {
+      const name = `${scope}-standing-rule`;
+      const created = await noWorkspace("skills", "create", {
+        scope,
+        manifest: { name, description: "Standing rule", loadingStrategy: "always" },
+        body: "Cite a source.",
+      });
+      const body = await readJson<ToolCallResponse>(created);
+      expect({ scope, isError: body.isError }).toEqual({ scope, isError: false });
+      const id = (body.structuredContent as { id: string }).id;
+
+      const updated = await noWorkspace("skills", "update", {
+        id,
+        body: "Never invent a number.",
+        body_mode: "append",
+      });
+      expect((await readJson<ToolCallResponse>(updated)).isError).toBe(false);
+    }
   });
 });

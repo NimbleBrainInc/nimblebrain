@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { GUTTER_NARROW_BREAKPOINT } from "@nimblebrain/synapse/host";
 import { getSpecThemeTokens } from "../../bridge/theme.ts";
-import { colors, pick } from "../palette.ts";
+import { colors, pick, spacing } from "../palette.ts";
 import { paletteToExtAppsTokens, paletteToRootCss } from "../projections.ts";
 
 /**
@@ -35,11 +36,11 @@ const ANCHORS = {
     "--nb-font-heading": "'Hanken Grotesk', system-ui, sans-serif",
   },
   dark: {
-    "--color-background-primary": "#000000",
-    "--color-text-primary": "#fafafa",
-    "--color-text-accent": "#6a8fe4",
-    "--color-ring-primary": "#6a8fe4",
-    "--color-border-primary": "#232326",
+    "--color-background-primary": "#141414",
+    "--color-text-primary": "#ededed",
+    "--color-text-accent": "#799ff5",
+    "--color-ring-primary": "#799ff5",
+    "--color-border-primary": "#2b2b2b",
     "--font-sans": "'Hanken Grotesk', system-ui, sans-serif",
     "--nb-font-heading": "'Hanken Grotesk', system-ui, sans-serif",
   },
@@ -104,7 +105,13 @@ describe("getSpecThemeTokens — protocol boundary", () => {
  * spec has no key for, so the host sends exactly this set and no `--nb-*` twin
  * of a spec key.
  */
-const NB_EXTENSIONS = ["--nb-color-processing", "--nb-color-processing-light", "--nb-font-heading"];
+const NB_EXTENSIONS = [
+  "--nb-color-processing",
+  "--nb-color-processing-light",
+  "--nb-font-heading",
+  "--nb-gutter-narrow",
+  "--nb-gutter-wide",
+];
 
 /** The spec keys that carry the status colours, the info ground and on-fill text. */
 const SPEC_STATUS_KEYS: Record<string, keyof typeof colors> = {
@@ -163,9 +170,9 @@ describe("paletteToRootCss — shell :root/.dark match current values", () => {
   });
 
   test("dark block redefines colors but not radius/layout (those cascade)", () => {
-    expect(darkBlock).toContain("--background: #000000;");
-    expect(darkBlock).toContain("--primary: #6a8fe4;");
-    expect(darkBlock).toContain("--processing: #a68bfa;");
+    expect(darkBlock).toContain("--background: #141414;");
+    expect(darkBlock).toContain("--primary: #799ff5;");
+    expect(darkBlock).toContain("--processing: #ab90ff;");
     expect(darkBlock).not.toContain("--radius:");
     expect(darkBlock).not.toContain("--sidebar-width:");
   });
@@ -211,5 +218,31 @@ describe("paletteToRootCss — shell :root/.dark match current values", () => {
 
   test("no --radius base is emitted", () => {
     expect(rootBlock).not.toContain("--radius:");
+  });
+});
+
+describe("the page gutter narrows at the kit's breakpoint", () => {
+  // The kit decides when an app's frame is narrow and the host cannot send that
+  // threshold, so the shell narrows at the same width to keep the two in step.
+  test("the host's breakpoint is the kit's", () => {
+    expect(spacing.narrowBreakpointPx).toBe(GUTTER_NARROW_BREAKPOINT);
+  });
+
+  test("the shell's gutter narrows in the main column at that breakpoint", () => {
+    expect(paletteToRootCss()).toContain(
+      `@container main (max-width: ${GUTTER_NARROW_BREAKPOINT}px) {\n  * {\n    --page-gutter: var(--page-gutter-narrow);`,
+    );
+  });
+});
+
+describe("the gutter widths keep apps on older kits aligned", () => {
+  // The widths are the host's to choose: it sends them as `--nb-gutter-wide` and
+  // `--nb-gutter-narrow`. Apps built on synapse 0.37 or earlier read neither and
+  // have 1.5rem and 1rem baked in, so the host keeps those values and its pages
+  // line up with those apps too. Compared against literals on purpose: this is
+  // the host's policy, not a copy of the current kit's defaults.
+  test("the gutter is 1.5rem wide and 1rem narrow", () => {
+    expect(spacing.gutter).toBe("1.5rem");
+    expect(spacing.gutterNarrow).toBe("1rem");
   });
 });

@@ -12,9 +12,10 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
-import type { EngineEvent, EventSink } from "../engine/types.ts";
 import { IdentityContext } from "../identity/context.ts";
 import { log } from "../observability/log.ts";
+import type { SealFailureReason } from "../run/event-fields.ts";
+import type { EventSink, RunEvent } from "../run/types.ts";
 import { assertWorkspaceRootExists, WorkspaceContext } from "../workspace/context.ts";
 import { type CredentialValue, isCredentialRef } from "./credential-ref.ts";
 import {
@@ -25,6 +26,8 @@ import {
   parseSealedValue,
 } from "./credential-seal.ts";
 import { Redacted } from "./redacted.ts";
+
+export type { SealFailureReason } from "../run/event-fields.ts";
 
 /**
  * The scope a secret belongs to — which is to say, who owns it.
@@ -163,7 +166,7 @@ function assertValidKey(key: string): void {
 /**
  * Where the person reading this error goes to set the missing key.
  *
- * A workspace secret has a UI: the connector's page under Settings → Connectors
+ * A workspace secret has a UI: the plugin's page under Plugins
  * collects it and writes it through the same door. Naming that instead of a tool
  * call matters more than the wording suggests — the tool call is reachable only
  * by typing the value into a conversation, which puts a plaintext credential in
@@ -177,7 +180,7 @@ function assertValidKey(key: string): void {
 function remedyFor(scope: CredentialScope): string {
   switch (scope.kind) {
     case "workspace":
-      return "Set it on the connector's page under Settings → Connectors";
+      return "Set it on the plugin's page under Plugins";
     case "instance":
       return "Set it in the deployment's credential store";
     case "user":
@@ -204,14 +207,14 @@ export class CredentialNotFoundError extends Error {
  * Read a file that is not sealed.
  *
  * The trailing-newline trim is an affordance for `echo "secret" > file`, which
- * is how the docs and every hand-seeded instance key have always written one.
+ * is how the docs and a hand-seeded instance key write one.
  * It is also lossy: a secret that genuinely ends in a newline comes back
  * without it, and there is no way for this path to tell the two apart. That is
  * the cost of accepting bytes a text editor produced, and it is why it belongs
- * to the legacy path alone — a sealed value carries its own length and
+ * to the unsealed path alone — a sealed value carries its own length and
  * round-trips exactly.
  */
-function legacyPlaintext(raw: string): string {
+function readUnsealed(raw: string): string {
   return raw.replace(/\n$/, "");
 }
 
@@ -254,18 +257,6 @@ function isMissingDirectory(err: unknown): boolean {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
   return code === "ENOENT" || code === "ENOTDIR";
 }
-
-/**
- * Every way a stored secret can fail to become a usable value, as one closed
- * set — the codec's three, plus the two only the store can see. It is what the
- * audit line carries, so a query over the log can group by cause without
- * parsing prose.
- */
-export type SealFailureReason =
-  | CredentialSealFailure
-  | "no_sealer"
-  | "plaintext_refused"
-  | "reseal_skipped";
 
 /**
  * The closed set above as values, for a consumer that must reject anything
@@ -466,16 +457,17 @@ export class FileCredentialStore implements CredentialStore {
       ? () => this.#open(scope, key, raw)
       : this.#strictPlaintextRefusal
         ? () => this.#refusePlaintext(scope, key)
-        : legacyPlaintext(raw);
+        : readUnsealed(raw);
     return new AuditedSecret(value, () => this.#auditReveal(scope, key, read));
   }
 
   async put(scope: CredentialScope, key: string, value: string): Promise<void> {
     const dir = this.#dir(scope);
     // `workspace` scope resolves under the workspace tree, so a put racing a
-    // delete would resurrect it carrying secret material. The `instance` and
-    // `user` arms address no workspace and pass. Keeps its own `mkdir` for the
-    // 0o700 mode. See `assertWorkspaceRootExists`.
+    // delete would write secret material into a deleted workspace, or resurrect
+    // a purged one. The `instance` and `user` arms address no workspace and
+    // pass. Keeps its own `mkdir` for the 0o700 mode. See
+    // `assertWorkspaceRootExists`.
     assertWorkspaceRootExists(dir);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     try {
@@ -484,6 +476,19 @@ export class FileCredentialStore implements CredentialStore {
       // mkdir succeeded; chmod failure is non-fatal — file mode 0o600 below
       // still protects the contents.
     }
+    await this.#write(scope, key, value);
+  }
+
+  /**
+   * Write one value into its scope's existing directory, sealed when a sealer
+   * is set. `put` admits the workspace and creates the directory first; the
+   * reconcile's re-seal comes here directly, because it rewrites a value
+   * already on disk: it adds nothing to a deleted workspace, a restore must
+   * find that value under the current key, and a directory removed meanwhile
+   * fails the write instead of coming back.
+   */
+  async #write(scope: CredentialScope, key: string, value: string): Promise<void> {
+    const dir = this.#dir(scope);
     const path = this.#filePath(scope, key);
     // Leading dot, so the temp name falls OUTSIDE the key grammar: a `put` that
     // dies between write and rename leaves this file behind, and `list` filters
@@ -592,7 +597,7 @@ export class FileCredentialStore implements CredentialStore {
     wantedKid: string | undefined,
     reason: SealFailureReason,
   ): void {
-    const event: EngineEvent = {
+    const event: RunEvent = {
       type: "audit.credential_seal_failure",
       data: {
         scope: credentialScopeLabel(scope),
@@ -625,7 +630,7 @@ export class FileCredentialStore implements CredentialStore {
   /**
    * Re-seal everything on disk under the current sealing key, once, at boot.
    *
-   * Walks the three scope roots and rewrites any secret that is legacy
+   * Walks the three scope roots and rewrites any secret that is unsealed
    * plaintext or sealed under a key that is no longer `keys[0]`, through the
    * same atomic temp+rename `put` uses, with a fresh salt and IV each time.
    * Rotation is then three steps with nothing to schedule: put the new key at
@@ -636,9 +641,9 @@ export class FileCredentialStore implements CredentialStore {
    * would stay plaintext forever, and the rarely-read key is exactly the one an
    * operator forgets they have.
    *
-   * `archived/<wsId>/` is deliberately NOT walked. A deleted workspace's
-   * secrets are a retention problem, not an encryption one — they should be
-   * gone, and sealing them would make them look handled instead.
+   * A deleted workspace's secrets stay under `workspaces/<wsId>/` until its
+   * purge, so they are walked and sealed like any live workspace's: a restore
+   * must find them readable.
    */
   async reconcile(): Promise<void> {
     const sealer = this.#sealer;
@@ -832,10 +837,10 @@ export class FileCredentialStore implements CredentialStore {
         value = sealer.open(label, key, raw);
       } else {
         plaintext = true;
-        value = legacyPlaintext(raw);
+        value = readUnsealed(raw);
       }
 
-      await this.put(scope, key, value);
+      await this.#write(scope, key, value);
     } catch (err) {
       this.#auditSealFailure(scope, key, undefined, "reseal_skipped");
       log.warn("[credential-store] could not re-seal a secret; leaving it as it is", {
@@ -905,7 +910,7 @@ export class FileCredentialStore implements CredentialStore {
   }
 
   #auditReveal(scope: CredentialScope, key: string, read: CredentialRead): void {
-    const event: EngineEvent = {
+    const event: RunEvent = {
       type: "audit.credential_read",
       data: {
         scope: credentialScopeLabel(scope),

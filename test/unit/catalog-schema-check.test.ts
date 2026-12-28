@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readCatalogServers, validateCatalog } from "../../src/connectors/catalog/read.ts";
 import { CONNECTOR_FIXTURE_DIR } from "../helpers/connector-fixtures.ts";
+import { connectorListCatalog } from "../helpers/connector-list-catalog.ts";
 
 /**
  * `validateCatalog` is what a pre-merge gate runs over a catalog
@@ -159,6 +160,37 @@ describe("validateCatalog", () => {
     expect(diagnostics[0]?.message).toContain("directory boundary");
   });
 
+  test("a static entry without a complete oauthClientSetup is a directory-boundary drop", async () => {
+    const setup = {
+      portalUrl: "https://portal.example.com",
+      hint: "Create a client",
+      clientSecretKey: "k",
+    };
+    const withSetup = (name: string, oauthClientSetup?: unknown) => ({
+      ...VALID_ENTRY,
+      name,
+      _meta: {
+        "ai.nimblebrain/connector": {
+          auth: "static",
+          ...(oauthClientSetup ? { oauthClientSetup } : {}),
+        },
+      },
+    });
+    writeCatalog("catalog.json", [
+      withSetup("com.example/none"),
+      withSetup("com.example/partial", { portalUrl: setup.portalUrl, hint: setup.hint }),
+      withSetup("com.example/complete", setup),
+    ]);
+
+    const diagnostics = validateCatalog(dir);
+    expect(diagnostics.map((d) => d.message.includes("requires oauthClientSetup"))).toEqual([
+      true,
+      true,
+    ]);
+    const browse = await connectorListCatalog(dir).catalogEntries();
+    expect(browse.map((e) => e.id)).toEqual(["com.example/complete"]);
+  });
+
   test("safety runs over survivors only — a schema failure is not double-reported", () => {
     writeCatalog("catalog.json", [
       {
@@ -175,17 +207,17 @@ describe("validateCatalog", () => {
 
   test("a host block of another major is reported as a directory-boundary drop", () => {
     // A host that predates major 2 would read its blocks as major 1 and
-    // ignore what it does not know — for admin_tools, widening access.
-    const withHost = (host_version: unknown) => ({
+    // ignore what it does not know — for adminTools, widening access.
+    const withHost = (v: unknown) => ({
       ...VALID_ENTRY,
-      _meta: { "ai.nimblebrain/host": { host_version, admin_tools: ["configure"] } },
+      _meta: { "ai.nimblebrain/host": { hostVersion: v, adminTools: ["configure"] } },
     });
     writeCatalog("catalog.json", [withHost("2.0")]);
 
     const diagnostics = validateCatalog(dir);
     expect(diagnostics).toHaveLength(1);
     expect(diagnostics[0]?.message).toContain("directory boundary");
-    expect(diagnostics[0]?.message).toContain("host_version must be major 1");
+    expect(diagnostics[0]?.message).toContain("hostVersion must be major 1");
 
     // A null block is no block, as every host-block parser reads it.
     writeCatalog("catalog.json", [{ ...VALID_ENTRY, _meta: { "ai.nimblebrain/host": null } }]);
@@ -195,27 +227,32 @@ describe("validateCatalog", () => {
       writeCatalog("catalog.json", [withHost(v)]);
       expect(validateCatalog(dir)).toEqual([]);
     }
-    for (const v of [undefined, 1, "2", "1.0.0", "v1", ""]) {
+    for (const v of [undefined, null, 1, "2", "1.0.0", "v1", ""]) {
       writeCatalog("catalog.json", [withHost(v)]);
       expect(validateCatalog(dir)).toHaveLength(1);
     }
   });
 
-  test("a malformed admin_tools is reported, though the entry is kept", () => {
+  test("a malformed adminTools is reported, though the entry is kept", () => {
     // The runtime keeps the entry and makes every tool on it admin-only, so
     // members lose the connector; the gate is where that typo is caught.
-    const withAdmin = (admin_tools: unknown) => ({
+    const withAdmin = (v: unknown) => ({
       ...VALID_ENTRY,
-      _meta: { "ai.nimblebrain/host": { host_version: "1.0", admin_tools } },
+      _meta: { "ai.nimblebrain/host": { hostVersion: "1.0", adminTools: v } },
     });
     writeCatalog("catalog.json", [withAdmin("configure")]);
     const diagnostics = validateCatalog(dir);
     expect(diagnostics).toHaveLength(1);
     expect(diagnostics[0]?.message).toContain("every tool is admin-only");
-    expect(diagnostics[0]?.message).toContain("admin_tools is not a list");
+    expect(diagnostics[0]?.message).toContain("adminTools is not a list");
 
     writeCatalog("catalog.json", [withAdmin(["configure", "configure"])]);
     expect(validateCatalog(dir)).toEqual([]);
+  });
+
+  test("a host block that is not an object is a directory-boundary drop", () => {
+    writeCatalog("catalog.json", [{ ...VALID_ENTRY, _meta: { "ai.nimblebrain/host": "1.0" } }]);
+    expect(validateCatalog(dir)[0]?.message).toContain("not an object");
   });
 
   test("an entry with neither packages nor remotes is reported as not installable", () => {
@@ -279,11 +316,57 @@ describe("validateCatalog", () => {
     expect(diagnostics[0]?.message).toContain("icon src must be http(s)");
   });
 
-  test("the shipped example catalog and the test fixtures both pass the gate", () => {
-    // `check:catalog-schema` runs the gate over src/connectors/catalog/curated in
+  test("the plugins demo catalog and the test fixtures both pass the gate", () => {
+    // `check:catalog-schema` runs the gate over the plugins demo catalog in
     // `verify:static`; this keeps the fixture catalog honest too, so a
     // fixture edit cannot quietly start relying on a dropped entry.
-    expect(validateCatalog("src/connectors/catalog/curated")).toEqual([]);
+    expect(validateCatalog(".environments/plugins-demo/catalog")).toEqual([]);
     expect(validateCatalog(CONNECTOR_FIXTURE_DIR)).toEqual([]);
+  });
+});
+
+describe("snake_case host keys", () => {
+  test("an entry that carries one is reported once, naming every key", () => {
+    writeCatalog("catalog.json", [
+      {
+        ...VALID_ENTRY,
+        _meta: {
+          "ai.nimblebrain/host": {
+            host_version: "1.0",
+            admin_tools: ["configure"],
+            record_arguments: true,
+            hooks: [{ vendor: "acme", route: "/in", register_tool: "set", header_renames: {} }],
+          },
+        },
+      },
+      {
+        ...VALID_ENTRY,
+        name: "com.example/camel",
+        _meta: { "ai.nimblebrain/host": { hostVersion: "1.0", adminTools: ["configure"] } },
+      },
+    ]);
+    const diagnostics = validateCatalog(dir);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.name).toBe("com.example/mcp");
+    for (const key of [
+      "host_version",
+      "admin_tools",
+      "record_arguments",
+      "hooks[].register_tool",
+      "hooks[].header_renames",
+    ]) {
+      expect(diagnostics[0]?.message).toContain(key);
+    }
+  });
+
+  test("one snake key beside a valid camel block still fails the gate", () => {
+    for (const host of [
+      { hostVersion: "1.0", host_version: "1.0" },
+      { hostVersion: "1.0", admin_tools: [] },
+      { hostVersion: "1.0", record_arguments: false },
+    ]) {
+      writeCatalog("catalog.json", [{ ...VALID_ENTRY, _meta: { "ai.nimblebrain/host": host } }]);
+      expect(validateCatalog(dir)).toHaveLength(1);
+    }
   });
 });

@@ -166,6 +166,49 @@ describe("ResourceLinkView — non-PDF binary fallback", () => {
   });
 });
 
+describe("ResourceLinkView — a blob URL never carries a type that runs script", () => {
+  /** The Blob each object URL was minted from, in order. */
+  function captureBlobs(): Blob[] {
+    const blobs: Blob[] = [];
+    URL.createObjectURL = ((obj: Blob) => {
+      blobs.push(obj);
+      return `blob:http://localhost/fake-${blobs.length}`;
+    }) as typeof URL.createObjectURL;
+    return blobs;
+  }
+
+  for (const [mimeType, body] of [
+    ["text/html", { text: "<script>alert(1)</script>" }],
+    ["text/html; charset=utf-8", { text: "<script>alert(1)</script>" }],
+    ["image/svg+xml", { blob: btoa("<svg onload='alert(1)'/>") }],
+    ["application/xhtml+xml", { blob: btoa("<html/>") }],
+  ] as const) {
+    test(`a ${mimeType} resource's blob URL is application/octet-stream`, async () => {
+      const blobs = captureBlobs();
+      readResourceMock.mockImplementation(async () => ({
+        contents: [{ uri: "files://fl_x", mimeType, ...body }],
+      }));
+      mounted = await mount({ appName: "files", uri: "files://fl_x", name: "x", mimeType });
+      expect(blobs).toHaveLength(1);
+      expect(blobs[0]?.type).toBe("application/octet-stream");
+      expect(mounted.container.getElementsByTagName("img").length).toBe(0);
+      expect(mounted.container.getElementsByTagName("iframe").length).toBe(0);
+    });
+  }
+
+  test("a raster image and a PDF keep their type, for the <img> and the viewer", async () => {
+    for (const mimeType of ["image/png", "application/pdf"]) {
+      const blobs = captureBlobs();
+      readResourceMock.mockImplementation(async () => ({
+        contents: [{ uri: "files://fl_y", mimeType, blob: FAKE_BYTES_B64 }],
+      }));
+      mounted?.unmount();
+      mounted = await mount({ appName: "files", uri: "files://fl_y", mimeType });
+      expect(blobs[0]?.type).toBe(mimeType);
+    }
+  });
+});
+
 describe("ResourceLinkView — image rendering", () => {
   test("image/* result renders an <img>, never an iframe", async () => {
     readResourceMock.mockImplementation(async () => ({
@@ -191,4 +234,32 @@ describe("ResourceLinkView — image rendering", () => {
     expect(mounted.container.getElementsByTagName("iframe").length).toBe(0);
     expect(img.getAttribute("src")).toMatch(/^blob:/);
   });
+});
+
+describe("ResourceLinkView — a files:// link offers a download", () => {
+  /** The header's Download anchor: a blob URL saved under the link's name. */
+  function downloadAnchor(container: HTMLElement): HTMLAnchorElement {
+    const anchor = Array.from(container.getElementsByTagName("a")).find((a) =>
+      a.hasAttribute("download"),
+    );
+    if (!anchor) throw new Error(`download anchor missing. html=${container.innerHTML}`);
+    return anchor;
+  }
+
+  for (const [name, mimeType, content] of [
+    ["red.png", "image/png", { blob: FAKE_BYTES_B64 }],
+    ["report.pdf", "application/pdf", { blob: FAKE_BYTES_B64 }],
+    ["data.csv", "text/csv", { text: "a,b\n1,2\n" }],
+  ] as const) {
+    test(`${mimeType} is read through the host and downloads as ${name}`, async () => {
+      readResourceMock.mockImplementation(async () => ({
+        contents: [{ uri: "files://fl_abc", mimeType, ...content }],
+      }));
+      mounted = await mount({ appName: "files", uri: "files://fl_abc", name, mimeType });
+      expect(readResourceMock.mock.calls[0]).toEqual(["files", "files://fl_abc"]);
+      const anchor = downloadAnchor(mounted.container);
+      expect(anchor.getAttribute("href")).toMatch(/^blob:/);
+      expect(anchor.getAttribute("download")).toBe(name);
+    });
+  }
 });

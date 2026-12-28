@@ -60,7 +60,7 @@ export const httpRequestDurationSeconds = new Histogram({
 });
 
 // ---------------------------------------------------------------------------
-// Domain metrics — LLM tokens, calls, tool execution, and tool promotion.
+// Domain metrics — LLM tokens, calls, and tool execution.
 //
 // All labels are bounded: `direction` (input/output), `kind` (fresh/cache_read/
 // cache_write/text), `ttl` (none/1h/5m — the cache-write TTL tier; `none` for
@@ -80,7 +80,7 @@ export const httpRequestDurationSeconds = new Histogram({
  * (the cache-cost story: a large `cache_read` next to small `fresh` is the
  * cheap-re-read pattern; a spike in `cache_write` is a prefix re-write). For
  * `cache_write`, `ttl` tiers the write by breakpoint stability: `1h` = the stable
- * prefix (system + tools), `5m` = the rolling history (see `model/cache-policy.ts`).
+ * prefix (system + tools), `5m` = the rolling history.
  * A high `cache_write{ttl="1h"}` rate is the smoking gun for a system-prompt prefix
  * rewritten every turn. `ttl="none"` on
  * non-write kinds. `sum`ing `kind="cache_write"` without grouping by `ttl` still
@@ -90,45 +90,6 @@ export const llmTokensTotal = new Counter({
   name: "nb_llm_tokens_total",
   help: "LLM tokens processed, by direction, cache kind, cache-write TTL tier, call source, origin, and model.",
   labelNames: ["direction", "kind", "ttl", "source", "origin", "model"] as const,
-  registers: [metricsRegistry],
-});
-
-/**
- * The engine's PRE-FLIGHT estimate of input tokens, counted the same way and
- * over the same calls as `nb_llm_tokens_total{direction="input"}` — so the two
- * divide into the estimator's error:
- *
- *   sum(rate(nb_llm_tokens_total{direction="input",source="main"}[1h]))
- *     / sum(rate(nb_llm_input_tokens_estimated_total{source="main"}[1h]))
- *
- * A ratio of 1.0 means the estimate matches what the provider billed. Above
- * 1.0 the engine is under-counting, which matters because an estimate of this
- * kind — not the provider's count — is what `windowMessages` compares the
- * message budget against. An under-count is therefore a prompt larger than
- * `maxInputTokens` was meant to permit, with nothing in the system aware of it.
- *
- * The two are counted over different spans, and comparing them directly is a
- * mistake: this counter covers the WHOLE prompt (system + tools + messages),
- * because that is what `usage.inputTokens` bills and therefore the only basis
- * on which the ratio above is meaningful. `resolveMessageBudget` yields tokens
- * available for MESSAGE HISTORY alone, and that is what `windowMessages`
- * enforces. Subtract the system+tools prefix before reading this figure
- * against a configured `maxInputTokens`.
- *
- * A counter rather than a per-call ratio histogram: ratios do not aggregate
- * (averaging per-call ratios weights a 2k-token call like a 500k one), whereas
- * summing both sides and dividing is token-weighted and correct over any
- * window.
- *
- * Labels mirror the latency histograms (`source`, `origin`, `model`) rather
- * than the token counter's full set — `direction`/`kind`/`ttl` describe how the
- * provider billed a prompt, which a pre-flight estimate has no view of. Sum
- * those away on the numerator before dividing.
- */
-export const llmInputTokensEstimatedTotal = new Counter({
-  name: "nb_llm_input_tokens_estimated_total",
-  help: "Engine pre-flight estimate of LLM input tokens, by call source, origin, and model. Divide the actual input-token counter by this to get estimator drift.",
-  labelNames: ["source", "origin", "model"] as const,
   registers: [metricsRegistry],
 });
 
@@ -174,34 +135,10 @@ export const llmRequestDurationSeconds = new Histogram({
 });
 
 /**
- * LLM time-to-first-token in seconds — from stream start (pre-`doStream`) to the
- * first output part. Isolates the connect + provider-queue + prefill slice that
- * `nb_llm_request_duration_seconds` buries under decode: a long reasoning answer
- * makes the round-trip histogram fire even when prefill is a fast cache hit, so
- * TTFT is the discriminator between the actionable pathology (a large context
- * re-prefilled cold — prefix cache thrash) and expected decode (nothing to fix).
- *
- * Buckets top out at 60s: a TTFT past that is already pathological — the whole
- * point is that healthy prefill, even on a very large cached context, is single-
- * digit seconds. Same completed-calls SLI as the round-trip histogram (only
- * `llm.done` is sampled; terminal failures bump `nb_llm_errors_total`).
- *
- * A call that emits no output part (empty completion, or a provider that streams
- * a tool-call with no preceding `tool-input-start`) records no sample — TTFT is
- * undefined there rather than a misleading 0 or full-duration reading.
- */
-export const llmTtftSeconds = new Histogram({
-  name: "nb_llm_ttft_seconds",
-  help: "LLM time-to-first-token in seconds (connect + prefill), by call source, origin, and model.",
-  labelNames: ["source", "model", "origin"] as const,
-  buckets: [0.25, 0.5, 1, 2, 5, 10, 20, 30, 45, 60],
-  registers: [metricsRegistry],
-});
-
-/**
- * LLM calls that failed terminally — the provider call threw and the engine's
- * in-call retry (3 attempts with backoff) was exhausted, or a context overflow
- * could not be recovered. User-initiated cancellations (abort signal) are NOT
+ * LLM calls that failed terminally — the provider call threw and the agent's
+ * in-call retry was exhausted, or a context overflow could not be recovered,
+ * counted from the `llm.error` the run recorder emits for a turn its agent
+ * reports failed on a model call. User-initiated cancellations (abort signal) are NOT
  * counted — they aren't provider failures. Pairs with `nb_llm_calls_total`
  * (which counts successes) to form the error rate `errors / (errors + calls)`
  * the alert thresholds on. No error dimension, to keep cardinality bounded; a
@@ -215,26 +152,24 @@ export const llmErrorsTotal = new Counter({
   registers: [metricsRegistry],
 });
 
-/** Tool executions, by outcome. */
+/** Tool executions, by outcome and door: `run` (an agent run), `mcp` (an outside client) or `app` (an app view). */
 export const toolCallsTotal = new Counter({
   name: "nb_tool_calls_total",
-  help: "Tool executions, by outcome.",
-  labelNames: ["ok"] as const,
+  help: "Tool executions, by outcome and door (run, mcp, app).",
+  labelNames: ["ok", "door"] as const,
   registers: [metricsRegistry],
 });
 
 /**
- * Tools promoted into the active set via nb__manage_tools (the model
- * activating a tool it intends to call), labeled by whether the promoted tool
- * was actually called later in the same run. `used="false"` is the
- * wasted-promotion signal — a cache-prefix re-write for a tool the model never
- * used — so `used="false" / total` is the promoted-but-never-called rate.
- * Counted at run end (not at promote time) so the correlation is known.
+ * Usage report entries received from tool calls (ADR-0084), one per entry, by
+ * the server that sent them and whether its figure is `final` or `estimated`.
+ * Never labeled by meter or unit: a meter is the server's own string, so as a
+ * label it would let any connected server mint series.
  */
-export const toolPromotionsTotal = new Counter({
-  name: "nb_tool_promotions_total",
-  help: "Tools promoted into the active set, by whether the tool was used in the run.",
-  labelNames: ["used"] as const,
+export const toolUsageReportsTotal = new Counter({
+  name: "nb_tool_usage_reports_total",
+  help: "Tool usage report entries received, by server and status (final, estimated).",
+  labelNames: ["server", "status"] as const,
   registers: [metricsRegistry],
 });
 
@@ -316,6 +251,81 @@ export const taskRunsTotal = new Counter({
   registers: [metricsRegistry],
 });
 
+// ---------------------------------------------------------------------------
+// Agent runtimes (`src/execution/`) — the runtime a run executes on, and how
+// it fails. No runtime, workspace or model
+// label: one pod per tenant attributes the scrape, and `execution.default` is
+// one runtime per installation.
+// ---------------------------------------------------------------------------
+
+/**
+ * The `code` values `nb_agent_runtime_failures_total` keeps as they are. Every
+ * other code (an `agent_<code>` the agent classified, which its worker names)
+ * counts as `agent_other`, so a worker cannot mint a series.
+ */
+export const AGENT_RUNTIME_FAILURE_CODES = [
+  "agent_busy",
+  "agent_unreachable",
+  "agent_contract_mismatch",
+  "agent_model_unavailable",
+  "agent_connection_lost",
+  "agent_other",
+] as const;
+export type AgentRuntimeFailureCode = (typeof AGENT_RUNTIME_FAILURE_CODES)[number];
+
+/**
+ * What a failed run was for, the `source` of `nb_agent_runtime_failures_total`:
+ * a turn (a chat turn or a task run), or the door's own model work run as an
+ * internal run (a conversation's title, a history fold's summary), which emits
+ * no `run.error` into any turn's sink.
+ */
+export const AGENT_RUNTIME_FAILURE_SOURCES = ["turn", "title", "compaction"] as const;
+export type AgentRuntimeFailureSource = (typeof AGENT_RUNTIME_FAILURE_SOURCES)[number];
+
+/**
+ * Runs (a chat turn or a task run, from any door, and the door's own internal
+ * runs) that ended because their agent runtime failed, by `code` and `source`:
+ *
+ *   `agent_busy`              — every agent worker stayed at its session cap
+ *                               for the whole wait (an internal run does not
+ *                               wait). The contention alert: a sustained rate
+ *                               means the worker pool is too small for the load.
+ *   `agent_unreachable`       — the worker never answered `initialize`.
+ *   `agent_contract_mismatch` — the agent answered, and its driver refused it
+ *                               (an agent release the runtime was not tested with).
+ *   `agent_model_unavailable` — the agent refused the run's model.
+ *   `agent_connection_lost`   — the worker went away mid-turn (a rollout, a crash).
+ *   `agent_other`             — a failure the agent classified itself
+ *                               (`agent_signed_out`, `agent_plan_limit`, ...).
+ *
+ * Counted once per run, from the run's `run.error`, which every run on an agent
+ * runtime emits when it fails: a turn's reaches the metrics sink (`source`
+ * `turn`), an internal run's is counted by the door (`src/runtime/aux-run.ts`)
+ * under its work. A run its own signal ended (a cancel, its deadline) records
+ * no failure, so it is not counted. Every series starts at 0, so the first
+ * failure after boot moves `increase()`.
+ */
+export const agentRuntimeFailuresTotal = new Counter({
+  name: "nb_agent_runtime_failures_total",
+  help: "Runs that ended because their agent runtime failed, by code (agent_busy, agent_unreachable, agent_contract_mismatch, agent_model_unavailable, agent_connection_lost, agent_other) and source (turn, title, compaction).",
+  labelNames: ["code", "source"] as const,
+  registers: [metricsRegistry],
+});
+for (const code of AGENT_RUNTIME_FAILURE_CODES) {
+  for (const source of AGENT_RUNTIME_FAILURE_SOURCES) {
+    agentRuntimeFailuresTotal.inc({ code, source }, 0);
+  }
+}
+
+/** Count one run its agent runtime failed, its `code` bounded to the closed set. */
+export function recordAgentRuntimeFailure(
+  code: string,
+  source: AgentRuntimeFailureSource = "turn",
+): void {
+  const known = (AGENT_RUNTIME_FAILURE_CODES as readonly string[]).includes(code);
+  agentRuntimeFailuresTotal.inc({ code: known ? code : "agent_other", source });
+}
+
 /**
  * App-server notifications relayed to the server's own views, by outcome.
  * `outcome` is a closed set: `forwarded` counts deliveries sent to views;
@@ -352,7 +362,7 @@ export const serverNotificationsRelayedTotal = new Counter({
  *
  * `source` is the MCP source name, sanitized to a bounded charset (see
  * recordConnectorCrash) so a malformed/unbounded name can't explode cardinality.
- * `remote` separates remote (HTTP/SSE) connectors from local stdio connectors.
+ * `remote` separates remote (HTTP/SSE) connectors from in-process sources.
  * No tenant/workspace label — one pod per tenant, so the scrape namespace
  * attributes it (same rationale as nb_artifact_resolutions_total).
  *
@@ -381,7 +391,7 @@ const SAFE_SOURCE = /^[a-z0-9_.-]+$/;
 /**
  * Record one health-monitor-detected connector crash. `source` is the MCP source
  * name (sanitized to a bounded label); `remote` is true for HTTP/SSE connectors
- * and false for local stdio connectors. Defensive: a missing/empty/odd name
+ * and false for in-process sources. Defensive: a missing/empty/odd name
  * buckets to "other".
  */
 export function recordConnectorCrash(source: string | undefined, remote: boolean): void {
@@ -402,10 +412,12 @@ export function recordConnectorCrash(source: string | undefined, remote: boolean
  * the `for:` timer would reset every cycle and a genuine multi-day outage would
  * never page — the exact incident the alert exists to catch.
  *
- * Excludes `healthy` (up) and `dead` (a DELIBERATE teardown — disconnect /
- * uninstall — not an outage to page on). A genuine transient blip that recovers
- * within the first burst asserts for only ~1-2 min and is de-flapped by the
- * alert's `for: 10m` — no false page.
+ * Excludes `healthy` (up), `dead` (a DELIBERATE teardown — disconnect /
+ * uninstall — not an outage to page on), and `awaiting_reconnect` (a rejected
+ * credential, which `nb_connector_reauth_required` reports). So this gauge is a
+ * transport outage only. A genuine transient blip that recovers within the
+ * first burst asserts for only ~1-2 min and is de-flapped by the alert's
+ * `for: 10m` — no false page.
  *
  * Why a gauge, not the `nb_connector_crashed_total` counter: the counter is a
  * crash RATE (a burst per cooldown), so an `increase()`-based alert would
@@ -418,7 +430,7 @@ export function recordConnectorCrash(source: string | undefined, remote: boolean
  */
 export const connectorUnhealthy = new Gauge({
   name: "nb_connector_unhealthy",
-  help: 'MCP connectors currently down involuntarily (HealthMonitor state "restarting" or "cooldown"), by source. 1 = down.',
+  help: 'MCP connectors whose transport is down involuntarily (HealthMonitor state "restarting" or "cooldown"), by source. 1 = down. A connection that needs Reconnect is nb_connector_reauth_required, not this.',
   labelNames: ["source"] as const,
   registers: [metricsRegistry],
   collect() {
@@ -432,7 +444,8 @@ export const connectorUnhealthy = new Gauge({
       // across the whole burst→cooldown→burst cycle (the `for: 10m` alert needs
       // that continuity): `restarting` (active backoff burst) and `cooldown`
       // (slow re-probe between bursts). `healthy` is up; `dead` is a DELIBERATE
-      // teardown, not an outage.
+      // teardown, not an outage; `awaiting_reconnect` is a credential, not a
+      // transport, and is the reauth gauge's.
       if (connector.state !== "restarting" && connector.state !== "cooldown") continue;
       const safe = connector.name && SAFE_SOURCE.test(connector.name) ? connector.name : "other";
       this.set({ source: safe }, 1);
@@ -455,6 +468,52 @@ let healthStatusProvider: (() => ConnectorHealth[]) | null = null;
  */
 export function registerConnectorHealthGauge(getStatus: () => ConnectorHealth[]): void {
   healthStatusProvider = getStatus;
+}
+
+/**
+ * Gauge: how many connections of each connector need the user's Reconnect
+ * (lifecycle state `reauth_required`), by source. Absent when none do.
+ *
+ * Read from the lifecycle's connection records, not the HealthMonitor. A
+ * rejected credential is credential state, which the lifecycle owns and keeps
+ * across a restart (the `auth_lost` flag the boot seed reads), while the
+ * HealthMonitor sees only transport liveness of a registered source. After a
+ * restart such a connection has no source to monitor, so a liveness signal
+ * resolves while the connection still needs a person. This one stays asserted
+ * until the user reconnects or disconnects.
+ *
+ * `source` is the server name, through the same `SAFE_SOURCE` guard as
+ * `nb_connector_unhealthy`, so the two join on it. No tenant/workspace label —
+ * one pod per tenant, scrape namespace attributes it; two workspaces with the
+ * same connector both waiting count 2.
+ */
+export const connectorReauthRequired = new Gauge({
+  name: "nb_connector_reauth_required",
+  help: "Connector connections that need the user to Reconnect (lifecycle state reauth_required), by source.",
+  labelNames: ["source"] as const,
+  registers: [metricsRegistry],
+  collect() {
+    // Reset so a reconnected connection's series disappears and the alert resolves.
+    this.reset();
+    for (const name of reauthRequiredProvider?.() ?? []) {
+      this.inc({ source: name && SAFE_SOURCE.test(name) ? name : "other" });
+    }
+  },
+});
+
+/**
+ * Server names of the connections in `reauth_required`, one entry per
+ * connection, read by the `nb_connector_reauth_required` gauge at scrape time.
+ * `null` until wired, in which case the gauge reports nothing.
+ */
+let reauthRequiredProvider: (() => readonly string[]) | null = null;
+
+/**
+ * Wire the `nb_connector_reauth_required` gauge to the lifecycle. Call once at
+ * server start. Last registration wins (so tests can swap in a stub).
+ */
+export function registerConnectorReauthGauge(getReauthRequired: () => readonly string[]): void {
+  reauthRequiredProvider = getReauthRequired;
 }
 
 // ---------------------------------------------------------------------------
@@ -532,6 +591,16 @@ interface UsageForMetrics {
  * error rather than a silently-minted new series.
  */
 export type LlmUsageSource = "main" | "title" | "compaction";
+
+/**
+ * Count one entry of a tool call's usage report. Reached only from
+ * `src/usage/record.ts` (`recordToolUsage`), which also writes the ledger line,
+ * so the counter and the ledger cannot disagree about which entries arrived;
+ * `scripts/check-usage-record.ts` enforces it.
+ */
+export function recordToolUsageReport(server: string, status: "final" | "estimated"): void {
+  toolUsageReportsTotal.inc({ server, status });
+}
 
 /**
  * Record one LLM call's usage: a call increment plus token counts split into
@@ -722,3 +791,143 @@ export const notificationsTemplateMissesTotal = new Counter({
 export function notificationSourceLabel(source: string | undefined): string {
   return source && SAFE_SOURCE.test(source) ? source : "other";
 }
+
+/**
+ * Whether the model gateway has said which providers it serves, read through
+ * this provider at scrape time. `null` without a gateway (the gauge then reports
+ * nothing).
+ */
+let gatewayProvidersStatus: (() => { known: boolean }) | null = null;
+
+/** Wire `nb_model_gateway_providers_unknown` to the runtime's gateway provider watch. */
+export function registerGatewayProvidersGauge(status: (() => { known: boolean }) | null): void {
+  gatewayProvidersStatus = status;
+}
+
+/**
+ * Gauge: 1 while the runtime has a model gateway that has not yet said which
+ * providers it serves (`GET <gateway>/providers`), 0 once it has. Until then the
+ * runtime offers every provider it knows, so a model the gateway does not serve
+ * stays selectable and fails when called; a steady 1 means the runtime cannot
+ * reach or authenticate to its gateway. Absent without a gateway.
+ */
+export const modelGatewayProvidersUnknown = new Gauge({
+  name: "nb_model_gateway_providers_unknown",
+  help: "1 while the model gateway has not answered which providers it serves (every provider is offered meanwhile); 0 once it has. Absent without a gateway.",
+  registers: [metricsRegistry],
+  collect() {
+    this.reset();
+    const status = gatewayProvidersStatus?.();
+    if (status) this.set(status.known ? 0 : 1);
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Kernel scheduler jobs (`src/scheduling/`). `job` is the job's registered
+// name, a fixed set the kernel declares; a keyed job's key is never a label,
+// since keys (workspace ids) are unbounded.
+// ---------------------------------------------------------------------------
+
+/**
+ * Runs of each scheduler job, by how they ended: `ok` (returned), `error`
+ * (threw), `deadline` (overran `deadlineMs`), `not_owner` (an exclusive job
+ * another process owns).
+ */
+export const jobRunsTotal = new Counter({
+  name: "nb_job_runs_total",
+  help: "Scheduler job runs, by job and outcome (ok, error, deadline, not_owner).",
+  labelNames: ["job", "outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+/** How long each scheduler job's runs took, start to settle, in seconds. */
+export const jobDurationSeconds = new Histogram({
+  name: "nb_job_duration_seconds",
+  help: "Scheduler job run duration in seconds, by job.",
+  labelNames: ["job"] as const,
+  buckets: [0.01, 0.05, 0.1, 0.5, 1, 5, 15, 30, 60, 300, 900],
+  registers: [metricsRegistry],
+});
+
+/**
+ * When each scheduler job last returned, epoch seconds. `time() - this` past
+ * a job's backstop means it has stopped succeeding.
+ */
+export const jobLastSuccessTimestamp = new Gauge({
+  name: "nb_job_last_success_timestamp",
+  help: "Epoch seconds of each scheduler job's last run that returned.",
+  labelNames: ["job"] as const,
+  registers: [metricsRegistry],
+});
+
+/** One slot's planned next run, as the next-run gauge reads it from the scheduler. */
+export interface JobNextRun {
+  name: string;
+  nextAt: number | null;
+}
+
+/** The scheduler's live slots, read at every scrape; `null` until a scheduler is wired. */
+let jobNextRunProvider: (() => readonly JobNextRun[]) | null = null;
+
+/**
+ * When each scheduler job next runs, epoch seconds: the earliest planned run
+ * among the job's slots (one, or one per key). Read from the live scheduler at
+ * scrape time, reset first, so a job with no planned run (running now, or a
+ * keyed job with no keys) has no series. `this - time()` far past a job's
+ * backstop means it is no longer being planned.
+ */
+export const jobNextRunTimestamp = new Gauge({
+  name: "nb_job_next_run_timestamp",
+  help: "Epoch seconds of each scheduler job's earliest planned run.",
+  labelNames: ["job"] as const,
+  registers: [metricsRegistry],
+  collect() {
+    this.reset();
+    const earliest = new Map<string, number>();
+    for (const slot of jobNextRunProvider?.() ?? []) {
+      if (slot.nextAt === null) continue;
+      const known = earliest.get(slot.name);
+      if (known === undefined || slot.nextAt < known) earliest.set(slot.name, slot.nextAt);
+    }
+    for (const [job, at] of earliest) this.set({ job }, at / 1000);
+  },
+});
+
+/**
+ * Wire the `nb_job_next_run_timestamp` gauge to the process's scheduler, with
+ * `() => scheduler.status()`. Last registration wins; the gauge reads through it
+ * at every scrape.
+ */
+export function registerJobNextRunGauge(getSlots: () => readonly JobNextRun[]): void {
+  jobNextRunProvider = getSlots;
+}
+
+// ---------------------------------------------------------------------------
+// The kernel's own calls to the servers bound to contracts (`BoundServer.call`,
+// `src/plugins/contract-calls.ts`). `contract` is a contract id and `tool` one of
+// its tools, both fixed by the contract documents the runtime binds; never a
+// plugin, workspace or owner.
+// ---------------------------------------------------------------------------
+
+/**
+ * The kernel's contract calls, by how each ended: `ok`, `tool_error` (the server
+ * answered a contract error), `answer_invalid` (an answer outside the contract),
+ * `refused` (the host refused it before sending), `timeout` (past its deadline),
+ * `aborted` (its caller cancelled it), `unavailable` (the server was not running)
+ * or `error`.
+ */
+export const contractCallsTotal = new Counter({
+  name: "nb_contract_calls_total",
+  help: "The kernel's calls to contract servers, by contract, tool and outcome.",
+  labelNames: ["contract", "tool", "outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+/** How long each kernel contract call took, whatever its outcome, in seconds. */
+export const contractCallDurationSeconds = new Histogram({
+  name: "nb_contract_call_duration_seconds",
+  help: "Duration of the kernel's calls to contract servers in seconds, by contract and tool.",
+  labelNames: ["contract", "tool"] as const,
+  buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 15, 60, 300],
+  registers: [metricsRegistry],
+});

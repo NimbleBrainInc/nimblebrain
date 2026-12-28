@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { textContent } from "../../../src/engine/content-helpers.ts";
-import { NON_ADVANCING_META_KEY } from "../../../src/engine/types.ts";
+import { textContent } from "../../../src/run/content-helpers.ts";
+import { NON_ADVANCING_META_KEY } from "../../../src/run/types.ts";
 import { makeInProcessSource } from "../../helpers/in-process-source.ts";
 
 /**

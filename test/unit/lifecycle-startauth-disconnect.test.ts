@@ -1,21 +1,25 @@
-import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ManagedConnectorProvider } from "../../src/connectors/providers/managed-provider.ts";
 import { managedConnectorRegistryOf } from "../../src/connectors/providers/registry.ts";
-import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
+import {
+  ConnectorAlreadyConnectedError,
+  ConnectorLifecycleManager,
+} from "../../src/connectors/runtime/lifecycle.ts";
 import type { ConnectorInstance, ConnectorRef } from "../../src/connectors/runtime/types.ts";
-import type { EngineEvent, EventSink } from "../../src/engine/types.ts";
 import { log } from "../../src/observability/log.ts";
+import type { EventSink, RunEvent } from "../../src/run/types.ts";
 import { hasMcpOAuthAuthLost, McpOAuthRecords } from "../../src/tools/mcp-oauth-records.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
 import { ToolRegistry } from "../../src/tools/registry.ts";
-import { legacyConnectorRef } from "../helpers/connector-fixtures.ts";
+import { WorkspaceOAuthProvider } from "../../src/tools/workspace-oauth-provider.ts";
 import {
   installTestCredentialStore,
   resetTestCredentialStore,
 } from "../helpers/credential-store.ts";
+import { stub } from "../helpers/stub.ts";
 import { seedWorkspaceRoot } from "../helpers/test-workspace.ts";
 
 /**
@@ -32,11 +36,11 @@ import { seedWorkspaceRoot } from "../helpers/test-workspace.ts";
  */
 
 class CapturingSink implements EventSink {
-  events: EngineEvent[] = [];
-  emit(event: EngineEvent): void {
+  events: RunEvent[] = [];
+  emit(event: RunEvent): void {
     this.events.push(event);
   }
-  byType(type: string): EngineEvent[] {
+  byType(type: string): RunEvent[] {
     return this.events.filter((e) => e.type === type);
   }
 }
@@ -95,19 +99,6 @@ describe("ConnectorLifecycleManager.startAuth — validation & idempotence", () 
     ).rejects.toThrow(/not installed/);
   });
 
-  test("rejects when connector ref has no URL (named or local connector)", async () => {
-    seedInstance(
-      lifecycle,
-      "stdio",
-      "ws_0076759dbbe19fcc",
-      "workspace",
-      legacyConnectorRef({ name: "@scope/stdio" }),
-    );
-    await expect(
-      lifecycle.startAuth("stdio", "ws_0076759dbbe19fcc", "_workspace", OPTS),
-    ).rejects.toThrow(/missing URL ref/);
-  });
-
   test("rejects a principal other than the workspace principal", async () => {
     seedInstance(lifecycle, "granola", "ws_0076759dbbe19fcc", "workspace", {
       url: "https://example.test/mcp",
@@ -153,7 +144,7 @@ describe("ConnectorLifecycleManager.startAuth — validation & idempotence", () 
 
     await expect(
       lifecycle.startAuth("granola", "ws_0076759dbbe19fcc", "_workspace", OPTS),
-    ).rejects.toThrow(/already connected/);
+    ).rejects.toBeInstanceOf(ConnectorAlreadyConnectedError);
   });
 });
 
@@ -166,23 +157,77 @@ describe("ConnectorLifecycleManager.disconnect — symmetric teardown", () => {
     lifecycle = new ConnectorLifecycleManager(sink);
   });
 
+  test("passes an abort signal to workspace OAuth revocation", async () => {
+    const wsId = "ws_0076759dbbe19fcc";
+    seedWorkspaceRoot(workDir, wsId);
+    const instance = seedInstance(lifecycle, "granola", wsId, "workspace", {
+      url: "https://example.test/mcp",
+      serverName: "granola",
+    });
+    const revoke = spyOn(
+      WorkspaceOAuthProvider.prototype,
+      "revokeAndDeleteTokens",
+    ).mockImplementation(async function (this: WorkspaceOAuthProvider) {
+      const signal = Reflect.get(this, "abortSignal");
+      expect(signal).toBeInstanceOf(AbortSignal);
+      expect(signal.aborted).toBe(false);
+      return { revoked: {}, deletedLocal: true };
+    });
+    try {
+      await lifecycle.disconnect("granola", wsId, "_workspace", { workDir });
+      expect(revoke).toHaveBeenCalledTimes(1);
+      expect(instance.connections?.get("_workspace")?.state).toBe("not_authenticated");
+    } finally {
+      revoke.mockRestore();
+    }
+  });
+
+  test("aborts a revocation that never settles after 15 seconds and still disconnects", async () => {
+    const wsId = "ws_0076759dbbe19fcc";
+    seedWorkspaceRoot(workDir, wsId);
+    const instance = seedInstance(lifecycle, "granola", wsId, "workspace", {
+      url: "https://example.test/mcp",
+      serverName: "granola",
+    });
+    let revokeStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      revokeStarted = resolve;
+    });
+    // An authorization server that accepts the connection and never answers:
+    // the revocation settles only when the lifecycle aborts its signal.
+    const revoke = spyOn(
+      WorkspaceOAuthProvider.prototype,
+      "revokeAndDeleteTokens",
+    ).mockImplementation(function (this: WorkspaceOAuthProvider) {
+      const signal: AbortSignal = Reflect.get(this, "abortSignal");
+      return new Promise((resolve) => {
+        signal.addEventListener("abort", () =>
+          resolve({ revoked: {}, deletedLocal: true, error: "revocation aborted" }),
+        );
+        revokeStarted();
+      });
+    });
+    jest.useFakeTimers();
+    try {
+      const pending = lifecycle.disconnect("granola", wsId, "_workspace", { workDir });
+      await started;
+      jest.advanceTimersByTime(14_999);
+      await Promise.resolve();
+      expect(instance.connections?.get("_workspace")?.state).not.toBe("not_authenticated");
+      jest.advanceTimersByTime(1);
+      const outcome = await pending;
+      expect(outcome.revokeError).toBe("revocation aborted");
+      expect(instance.connections?.get("_workspace")?.state).toBe("not_authenticated");
+    } finally {
+      jest.useRealTimers();
+      revoke.mockRestore();
+    }
+  });
+
   test("rejects when connector is not installed", async () => {
     await expect(
       lifecycle.disconnect("ghost", "ws_0076759dbbe19fcc", "_workspace", { workDir: "/tmp" }),
     ).rejects.toThrow(/not installed/);
-  });
-
-  test("rejects when connector has no URL ref (revocation requires the AS URL)", async () => {
-    seedInstance(
-      lifecycle,
-      "stdio",
-      "ws_0076759dbbe19fcc",
-      "workspace",
-      legacyConnectorRef({ name: "@scope/stdio" }),
-    );
-    await expect(
-      lifecycle.disconnect("stdio", "ws_0076759dbbe19fcc", "_workspace", { workDir: "/tmp" }),
-    ).rejects.toThrow(/missing URL ref/);
   });
 
   test("transitions Connection to not_authenticated, drops the source, emits state_changed", async () => {
@@ -342,28 +387,16 @@ describe("ConnectorLifecycleManager.startAuthBackground — headless / already-a
     const resolveAuthUrl = mock((_url: string | null) => {});
     const rejectAuthUrl = mock((_err: Error) => {});
     let disarmed = false;
-    const provider = {
+    const provider = stub<WorkspaceOAuthProvider>({
       setInteractiveAuthAllowed: (v: boolean) => {
         if (!v) disarmed = true;
       },
-    };
+    });
     // A source that connects cleanly without ever driving an interactive flow.
-    const source = { start: async () => {} };
+    const source = stub<McpSource>({ start: async () => {} });
 
-    (
-      lifecycle as unknown as {
-        startAuthBackground: (a: {
-          source: unknown;
-          provider: unknown;
-          serverName: string;
-          wsId: string;
-          principalId: string;
-          getCapturedAuthUrl: () => string | undefined;
-          resolveAuthUrl: (u: string | null) => void;
-          rejectAuthUrl: (e: Error) => void;
-        }) => void;
-      }
-    ).startAuthBackground({
+    // biome-ignore lint/complexity/useLiteralKeys: `startAuthBackground` is private; bracket access is TypeScript's typed path to it
+    lifecycle["startAuthBackground"]({
       source,
       provider,
       serverName: "minted",
@@ -384,5 +417,22 @@ describe("ConnectorLifecycleManager.startAuthBackground — headless / already-a
       .byType("connection.state_changed")
       .filter((e) => (e.data as { state?: string }).state === "running");
     expect(running.length).toBe(1);
+  });
+});
+
+describe("ConnectorLifecycleManager.startIdentityAuth — record validation", () => {
+  test("refuses a personal connector row with no url instead of parsing it", async () => {
+    const userId = "usr_alice";
+    const userDir = join(workDir, "users", userId);
+    mkdirSync(userDir, { recursive: true });
+    writeFileSync(
+      join(userDir, "connectors.json"),
+      JSON.stringify({ version: 1, connectors: [{ serverName: "granola" }] }),
+    );
+    const lifecycle = new ConnectorLifecycleManager(new CapturingSink());
+
+    await expect(lifecycle.startIdentityAuth("granola", userId, { workDir })).rejects.toThrow(
+      /"granola" is not a personal connector for usr_alice/,
+    );
   });
 });

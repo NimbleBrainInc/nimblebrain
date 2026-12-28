@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { textContent } from "../../src/engine/content-helpers.ts";
-import type { ToolResult } from "../../src/engine/types.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
+import { textContent } from "../../src/run/content-helpers.ts";
+import type { ToolResult } from "../../src/run/types.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import type { ToolSource } from "../../src/tools/types.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createMockModel, runtimeContextHead } from "../helpers/mock-model.ts";
 import { makeTestWorkDir } from "../helpers/test-workdir.ts";
@@ -72,7 +73,7 @@ describe("Runtime.chat() appContext wiring", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: freshWorkDir(),
-      languageModel: adapter,
+      ...onScriptedAgent(adapter),
       logging: { disabled: true },
     });
 
@@ -107,7 +108,7 @@ describe("Runtime.chat() appContext wiring", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: freshWorkDir(),
-      languageModel: adapter,
+      ...onScriptedAgent(adapter),
       logging: { disabled: true },
     });
 
@@ -130,7 +131,7 @@ describe("Runtime.chat() appContext wiring", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: freshWorkDir(),
-      languageModel: adapter,
+      ...onScriptedAgent(adapter),
       logging: { disabled: true },
     });
 

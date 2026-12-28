@@ -1,15 +1,11 @@
-import { getBouncerMode } from "./bouncer-config.ts";
 import { publicOrigin } from "./public-origin.ts";
 
 /**
  * The single source of truth for the MCP OAuth callback URL — the
  * `redirect_uri` registered with each vendor's authorization server via DCR.
  *
- * In bouncer mode every vendor's OAuth client is registered against the
- * bouncer's single URL (`NB_OAUTH_BOUNCER_CALLBACK_URL`); the bouncer
- * verifies the signed state envelope on the callback leg and 302s back to
- * this tenant. Outside bouncer mode it's this tenant's own
- * `${NB_API_URL}/v1/mcp-auth/callback`.
+ * It is this instance's own `${publicOrigin()}/v1/mcp-auth/callback`, so the
+ * vendor returns the browser to the host that set the flow cookie.
  *
  * **Every code path that constructs a `WorkspaceOAuthProvider` MUST resolve
  * the callback through here** — the interactive `initiate` flow, boot-time
@@ -25,8 +21,5 @@ import { publicOrigin } from "./public-origin.ts";
  * fires on a genuine operator change (its intended purpose).
  */
 export function mcpAuthCallbackUrl(): string {
-  const bouncer = getBouncerMode();
-  if (bouncer) return bouncer.callbackUrl;
-
   return `${publicOrigin()}/v1/mcp-auth/callback`;
 }

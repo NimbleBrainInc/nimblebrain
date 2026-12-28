@@ -17,8 +17,8 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { NoopEventSink } from "../../../src/adapters/noop-events.ts";
-import { textContent } from "../../../src/engine/content-helpers.ts";
-import type { ToolResult } from "../../../src/engine/types.ts";
+import { textContent } from "../../../src/run/content-helpers.ts";
+import type { ToolResult } from "../../../src/run/types.ts";
 import {
   defineInProcessApp,
   type InProcessResource,
@@ -78,6 +78,24 @@ describe("defineInProcessApp — schema validation", () => {
   afterEach(async () => {
     if (source) await source.stop();
     source = undefined;
+  });
+
+  test("refuses a call when the tool's input schema does not compile", async () => {
+    const { handler, calls } = makeSpy();
+    const def = createDef(handler);
+    source = await buildSource("test", [
+      {
+        ...def,
+        inputSchema: { ...def.inputSchema, $schema: "http://json-schema.org/draft-04/schema#" },
+      },
+    ]);
+
+    const result = await source.execute("create", {});
+
+    expect(result.isError).toBe(true);
+    expect(calls).toHaveLength(0);
+    const body = parseFirst(result) as { error: string };
+    expect(body.error).toContain("input schema does not compile");
   });
 
   test("blocks handler when a required field is missing", async () => {

@@ -13,12 +13,12 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { extractText } from "../../src/engine/content-helpers.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
+import { extractText } from "../../src/run/content-helpers.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
 const testDir = join(tmpdir(), `nimblebrain-skill-history-${Date.now()}`);
@@ -50,7 +50,7 @@ async function callTool(name: string, input: Record<string, unknown>): Promise<C
 async function createSkill(name: string): Promise<string> {
   const res = await callTool("skills__create", {
     scope: "workspace",
-    manifest: { name, description: "House rules", loadingStrategy: "always" },
+    manifest: { name, description: "House rules" },
     body: ORIGINAL,
   });
   expect(res.isError).toBe(false);
@@ -60,7 +60,7 @@ async function createSkill(name: string): Promise<string> {
 beforeAll(async () => {
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: testDir,
     telemetry: { enabled: false },

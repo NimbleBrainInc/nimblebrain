@@ -3,24 +3,27 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
+import { createCatalogListings } from "../../src/catalogs/reader.ts";
 import { resolveFeatures } from "../../src/config/features.ts";
 import type { ConfirmationGate } from "../../src/config/privilege.ts";
 import { createPrivilegeHook, NoopConfirmationGate } from "../../src/config/privilege.ts";
-import { ConnectorCatalog } from "../../src/connectors/catalog/catalog.ts";
-import { extractText, textContent } from "../../src/engine/content-helpers.ts";
-import { NON_ADVANCING_META_KEY } from "../../src/engine/types.ts";
+import { managedConnectorRegistryOf } from "../../src/connectors/providers/registry.ts";
 import { MAX_TOOL_RESULT_CHARS } from "../../src/limits.ts";
+import { extractText, textContent } from "../../src/run/content-helpers.ts";
+import { NON_ADVANCING_META_KEY, TOOL_SCHEMA_READ_META_KEY } from "../../src/run/types.ts";
+import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
-import { isToolEligibleForPromotion } from "../../src/runtime/tool-eligibility.ts";
+import { isToolEligible } from "../../src/runtime/tool-eligibility.ts";
+import { createFakeClock } from "../../src/scheduling/fake-clock.ts";
+import { createScheduler } from "../../src/scheduling/scheduler.ts";
 import type { Skill } from "../../src/skills/types.ts";
 import { ToolRegistry } from "../../src/tools/registry.ts";
-import type {
-  GetSkillsFn,
-  ToolEligibilityContext,
-  ToolPromotionContext,
-} from "../../src/tools/system-tools.ts";
+import type { GetSkillsFn, ToolEligibilityContext } from "../../src/tools/system-tools.ts";
 import { createSystemTools } from "../../src/tools/system-tools.ts";
+import { listingBytes, listingEntry, pathCatalog } from "../helpers/ai-catalog.ts";
+import { connectorListCatalog, connectorListListings } from "../helpers/connector-list-catalog.ts";
 import { makeInProcessSource } from "../helpers/in-process-source.ts";
+import { stub } from "../helpers/stub.ts";
 
 const noopSink = new NoopEventSink();
 
@@ -119,31 +122,59 @@ describe("System Tools", () => {
     ]);
   });
 
-  it("search returns matches as data without promoting (append-only)", async () => {
+  it("search inside a run returns matches as data and points to the call tool", async () => {
     const registry = await makeRegistry();
-    const added: string[] = [];
-    const toolPromotionCtx: ToolPromotionContext = {
-      addTool: async (name) => {
-        added.push(name);
-        return { ok: true, toolName: name, changed: true, message: "active" };
-      },
-      removeTool: (name) => ({ ok: true, toolName: name, changed: false, message: "" }),
-    };
-    // toolPromotionCtx is the 17th positional arg (15 reserved slots after getRegistry).
-    const systemTools = await createSystemTools(() => registry, { toolPromotionCtx });
-    const result = await systemTools.execute("search", { scope: "tools", query: "greet" });
+    const systemTools = await createSystemTools(() => registry);
+    // A run's context names the model it runs on.
+    const result = await runWithRequestContext(
+      { identity: null, workspaceId: "ws_a", model: "anthropic:test" },
+      () => systemTools.execute("search", { scope: "tools", query: "greet" }),
+    );
 
     expect(result.isError).toBe(false);
-    // Search returns matches as data and never mutates the active set —
-    // adding a tool is wire position 0 and would bust the whole cached
-    // prefix. The model activates a committed tool via nb__manage_tools.
-    expect(added).toEqual([]);
-    expect(extractText(result.content)).not.toContain("now active");
-    expect(extractText(result.content)).toContain("nb__manage_tools");
+    // Search returns matches as data and never changes the run's list: adding
+    // a tool is wire position 0 and would bust the whole cached prefix.
+    expect(extractText(result.content)).toContain("nb__call_tool");
     expect(getStructured<{ tools?: Array<{ name: string }> }>(result)?.tools).toContainEqual({
       name: "test__greet",
     });
-    expect(getStructured<{ promoted?: string[] }>(result)?.promoted).toBeUndefined();
+  });
+
+  it("an exact-name search in a run answers with that tool's instructions", async () => {
+    const registry = await makeRegistry();
+    const systemTools = await createSystemTools(() => registry);
+    const result = await runWithRequestContext(
+      { identity: null, workspaceId: "ws_a", model: "anthropic:test" },
+      () => systemTools.execute("search", { scope: "tools", query: "test__greet" }),
+    );
+    expect(extractText(result.content)).toContain("Input schema:");
+    expect(result._meta?.[TOOL_SCHEMA_READ_META_KEY]).toMatchObject({ name: "test__greet" });
+    // A search outside a run gets the plain list, with no read marker.
+    const plain = await runWithRequestContext({ identity: null, workspaceId: "ws_a" }, () =>
+      systemTools.execute("search", { scope: "tools", query: "test__greet" }),
+    );
+    expect(plain._meta?.[TOOL_SCHEMA_READ_META_KEY]).toBeUndefined();
+  });
+
+  it("the nb source never lists the call tool, so /mcp and native runs never see it", async () => {
+    const registry = await makeRegistry();
+    const systemTools = await createSystemTools(() => registry);
+    registry.addSource(systemTools);
+    const names = (await registry.availableTools()).map((t) => t.name);
+    expect(names).not.toContain("nb__call_tool");
+  });
+
+  it("search outside a run tells the caller to call matches directly", async () => {
+    const registry = await makeRegistry();
+    const systemTools = await createSystemTools(() => registry);
+    // A client on `/mcp`: every tool it may use is in its own list.
+    const result = await runWithRequestContext({ identity: null, workspaceId: "ws_a" }, () =>
+      systemTools.execute("search", { scope: "tools", query: "greet" }),
+    );
+    const text = extractText(result.content);
+    expect(text).toContain("test__greet");
+    expect(text).toContain("Call a match directly");
+    expect(text).not.toContain("nb__call_tool");
   });
 
   it("search with scope=tools preserves single-word prefix substring matches", async () => {
@@ -238,8 +269,8 @@ describe("System Tools", () => {
     expect(result.isError).toBe(false);
     expect(extractText(result.content)).toContain("test");
     expect(extractText(result.content)).toContain("2 tools");
-    // Browse path returns machine-readable tool names so the agent can pass
-    // them directly to nb__manage_tools when it wants to make discovered tools callable.
+    // Browse path returns machine-readable tool names so the agent can call a
+    // discovered tool by its exact name.
     expect(getStructured<{ tools?: Array<{ name: string }> }>(result)?.tools).toEqual([
       { name: "test__greet" },
       { name: "test__farewell" },
@@ -313,7 +344,7 @@ describe("System Tools", () => {
     registry.addSource(source);
     const features = resolveFeatures();
     const toolEligibilityCtx: ToolEligibilityContext = {
-      isToolEligible: (tool) => isToolEligibleForPromotion(tool, "member", features),
+      isToolEligible: (tool) => isToolEligible(tool, "member", features),
     };
     const systemTools = await createSystemTools(() => registry, { toolEligibilityCtx });
 
@@ -349,7 +380,7 @@ describe("System Tools", () => {
     registry.addSource(source);
     const features = resolveFeatures({ userManagement: false });
     const toolEligibilityCtx: ToolEligibilityContext = {
-      isToolEligible: (tool) => isToolEligibleForPromotion(tool, "admin", features),
+      isToolEligible: (tool) => isToolEligible(tool, "admin", features),
     };
     const systemTools = await createSystemTools(() => registry, { toolEligibilityCtx });
 
@@ -375,166 +406,25 @@ describe("System Tools", () => {
     const tools = await systemTools.tools();
     const names = tools.map((t) => t.name);
     expect(names).toContain("nb__search");
-    expect(names).toContain("nb__manage_tools");
+    expect(names).not.toContain("nb__manage_tools");
     expect(names).not.toContain("nb__manage_app");
   });
 
   // Catalog activation is kernel-direct because it registers HERE, under the
   // `nb` prefix — the Skill Catalog reaches the model on every turn, so the
-  // tool that acts on it has to as well, or using the catalog costs an
-  // `nb__manage_tools` promote (a tools-block rewrite) first. `surfaceTools`
-  // pins the rule that an `nb__*` name is direct; this pins the wiring that
-  // puts the tool behind that name. Both are needed — the rule holds for any
-  // `nb__*` schema, including one this factory never registers.
+  // tool that acts on it has to as well. `callToolSurface` pins the rule that
+  // `nb__use_skill` is listed; this pins the wiring that puts the tool behind
+  // that name.
   it("registers nb__use_skill when a runtime is present", async () => {
     const registry = await makeRegistry();
     // runtime is the 11th positional arg (9 reserved/unused slots after
     // getRegistry). The handler resolves its workspace per call, so a bare
     // stand-in is enough to assert registration.
     const systemTools = await createSystemTools(() => registry, {
-      runtime: {} as unknown as Runtime,
+      runtime: stub<Runtime>({}),
     });
     const names = (await systemTools.tools()).map((t) => t.name);
     expect(names).toContain("nb__use_skill");
-  });
-
-  it("manage_tools requires at least one of add or remove to be non-empty", async () => {
-    const registry = await makeRegistry();
-    const systemTools = await createSystemTools(() => registry);
-    const empty = await systemTools.execute("manage_tools", {});
-    expect(empty.isError).toBe(true);
-    expect(extractText(empty.content)).toContain("at least one");
-
-    const bothEmpty = await systemTools.execute("manage_tools", { add: [], remove: [] });
-    expect(bothEmpty.isError).toBe(true);
-    expect(extractText(bothEmpty.content)).toContain("at least one");
-  });
-
-  it("manage_tools requires an active agent run", async () => {
-    const registry = await makeRegistry();
-    const systemTools = await createSystemTools(() => registry);
-    const result = await systemTools.execute("manage_tools", { add: ["test__greet"] });
-    expect(result.isError).toBe(true);
-    expect(extractText(result.content)).toContain("active agent run");
-  });
-
-  it("manage_tools delegates add and remove to active run tool controls", async () => {
-    const registry = await makeRegistry();
-    const calls: string[] = [];
-    const toolPromotionCtx: ToolPromotionContext = {
-      async addTool(toolName) {
-        calls.push(`add:${toolName}`);
-        return { ok: true, toolName, changed: true, message: `${toolName} added` };
-      },
-      removeTool(toolName) {
-        calls.push(`remove:${toolName}`);
-        return { ok: true, toolName, changed: true, message: `${toolName} removed` };
-      },
-    };
-    const systemTools = await createSystemTools(() => registry, { toolPromotionCtx });
-
-    const result = await systemTools.execute("manage_tools", {
-      add: ["test__greet", "test__farewell"],
-      remove: ["test__stale"],
-    });
-    expect(result.isError).toBe(false);
-    // Removes run before adds so atomic domain-switch frees slots first.
-    expect(calls).toEqual(["remove:test__stale", "add:test__greet", "add:test__farewell"]);
-
-    const text = extractText(result.content);
-    expect(text).toContain("Promoted 2/2");
-    expect(text).toContain("Released 1/1");
-
-    const structured = getStructured<{
-      promoted: Array<{ ok: boolean; toolName: string }>;
-      released: Array<{ ok: boolean; toolName: string }>;
-    }>(result);
-    expect(structured?.promoted).toHaveLength(2);
-    expect(structured?.released).toHaveLength(1);
-  });
-
-  it("manage_tools surfaces per-item failures in structuredContent without failing the call", async () => {
-    const registry = await makeRegistry();
-    const toolPromotionCtx: ToolPromotionContext = {
-      async addTool(toolName) {
-        if (toolName === "internal__secret") {
-          return {
-            ok: false,
-            toolName,
-            changed: false,
-            reason: "not_model_visible",
-            message: `${toolName} is not visible to the model and cannot be added.`,
-          };
-        }
-        return { ok: true, toolName, changed: true, message: `${toolName} added` };
-      },
-      removeTool(toolName) {
-        return { ok: true, toolName, changed: true, message: `${toolName} removed` };
-      },
-    };
-    const systemTools = await createSystemTools(() => registry, { toolPromotionCtx });
-
-    const result = await systemTools.execute("manage_tools", {
-      add: ["app__public", "internal__secret"],
-    });
-    // Per-item failure does not flip the call-level isError flag — the structured
-    // content is the source of truth so the agent can act on partial success.
-    expect(result.isError).toBe(false);
-    const text = extractText(result.content);
-    expect(text).toContain("Promoted 1/2");
-    expect(text).toContain("internal__secret");
-
-    const structured = getStructured<{
-      promoted: Array<{ ok: boolean; toolName: string; reason?: string }>;
-    }>(result);
-    expect(structured?.promoted[0]?.ok).toBe(true);
-    expect(structured?.promoted[1]?.ok).toBe(false);
-    expect(structured?.promoted[1]?.reason).toBe("not_model_visible");
-  });
-
-  it("manage_tools accepts exact tool names returned by search", async () => {
-    const registry = new ToolRegistry();
-    const source = await makeInProcessSource("test", [
-      {
-        name: "tool.with.dot",
-        description: "Dotted tool name",
-        inputSchema: { type: "object", properties: {} },
-        handler: async () => ({ content: textContent("ok"), isError: false }),
-      },
-    ]);
-    registry.addSource(source);
-    const calls: string[] = [];
-    const toolPromotionCtx: ToolPromotionContext = {
-      async addTool(toolName) {
-        calls.push(`add:${toolName}`);
-        return { ok: true, toolName, changed: true, message: `${toolName} added` };
-      },
-      removeTool(toolName) {
-        calls.push(`remove:${toolName}`);
-        return { ok: true, toolName, changed: true, message: `${toolName} removed` };
-      },
-    };
-    const systemTools = await createSystemTools(() => registry, { toolPromotionCtx });
-
-    const searchResult = await systemTools.execute("search", {
-      scope: "tools",
-      query: "dotted",
-    });
-    expect(searchResult.isError).toBe(false);
-    expect(getStructured<{ tools?: Array<{ name: string }> }>(searchResult)?.tools).toEqual([
-      { name: "test__tool.with.dot" },
-    ]);
-
-    // search does not mutate the active set (append-only — promoting a tool
-    // would bust the cached prefix), so it added nothing; the manage_tools
-    // call below is the only promotion (intent: it accepts the searched name).
-    expect(calls).toEqual([]);
-
-    const result = await systemTools.execute("manage_tools", {
-      add: ["test__tool.with.dot"],
-    });
-    expect(result.isError).toBe(false);
-    expect(calls).toEqual(["add:test__tool.with.dot"]);
   });
 });
 
@@ -624,17 +514,17 @@ describe("status tool — scope: skills", () => {
 
   async function makeStatusSource(
     skills: { context: Skill[]; matchable: Skill[] },
-    layer3?: Array<{ skill: Skill; loadedBy: "always" | "tool_affinity"; reason: string }>,
+    bound?: Skill[],
   ) {
     const registry = await makeRegistry();
     const getSkills = () => skills;
     // Status reads workspace/user-tier skills through `describeRequestSkills`
     // (the same per-request path `chat` composes with); `context` carries the
-    // boot context skills, `layer3` the per-request selection.
-    const runtimeMock = {
+    // boot context skills, `bound` the skills held for their tool's first call.
+    const runtimeMock = stub<Runtime>({
       requireWorkspaceId: () => "ws_0076759dbbe19fcc",
-      describeRequestSkills: async () => ({ context: skills.context, layer3: layer3 ?? [] }),
-    } as unknown as import("../../src/runtime/runtime.ts").Runtime;
+      describeRequestSkills: async () => ({ context: skills.context, bound: bound ?? [] }),
+    });
     return await createSystemTools(() => registry, { getSkills, runtime: runtimeMock });
   }
 
@@ -682,25 +572,23 @@ describe("status tool — scope: skills", () => {
     expect(text).toContain("team-voice");
   });
 
-  it("shows a core skill that also enters the Layer-3 set once, under Core", async () => {
-    // If a core skill ever carries a Layer-3 loading strategy it can appear in
-    // both the boot context (Core) and the per-request Layer-3 set. Core is
-    // authoritative: it must render once, under "Core Skills", never also in
-    // the Layer-3 sections. Guards the name-based coreNames dedup.
-    const source = await makeStatusSource({ context: [coreSkill], matchable: [] }, [
-      { skill: coreSkill, loadedBy: "always", reason: "loading_strategy: always" },
-    ]);
+  it("shows a core skill that is also bound once, under Core", async () => {
+    // A core skill that names tools appears in both the boot context (Core)
+    // and the bound set. Core is authoritative: it must render once, under
+    // "Core Skills", never also in the bound section. Guards the name-based
+    // coreNames dedup.
+    const source = await makeStatusSource({ context: [coreSkill], matchable: [] }, [coreSkill]);
     const result = await source.execute("status", { scope: "skills" });
     expect(result.isError).toBe(false);
     const text = extractText(result.content);
     expect(text.split("soul").length - 1).toBe(1);
     expect(text).toContain("Core Skills");
-    expect(text).not.toContain("Workspace & User Skills");
+    expect(text).not.toContain("Bound Skills");
   });
 
   // A server skill's body is fetched only when it is needed: the overview
   // lists names, and the detail view fetches the one body it prints.
-  describe("a tool-affined server skill", () => {
+  describe("a bound server skill", () => {
     function serverSkill(loadBody: Skill["loadBody"]) {
       const skill: Skill = {
         manifest: {
@@ -709,29 +597,33 @@ describe("status tool — scope: skills", () => {
           loadingStrategy: "dynamic",
           priority: 50,
           status: "active",
+          toolAffinity: ["crm__search"],
         },
         body: "",
         sourcePath: "skill://lookup/SKILL.md",
         loadBody,
       };
-      return [{ skill, loadedBy: "tool_affinity" as const, reason: "tool: crm__search" }];
+      return [skill];
     }
 
     it("is listed by the overview without fetching its body", async () => {
       let fetched = 0;
-      const layer3 = serverSkill(async () => {
+      const bound = serverSkill(async () => {
         fetched++;
         return { ok: true, body: "LOOKUP_BODY" };
       });
-      const source = await makeStatusSource({ context: [], matchable: [] }, layer3);
+      const source = await makeStatusSource({ context: [], matchable: [] }, bound);
       const result = await source.execute("status", { scope: "skills" });
-      expect(extractText(result.content)).toContain("connector:crm:lookup");
+      const text = extractText(result.content);
+      expect(text).toContain("Bound Skills (delivered before their tool's first call)");
+      expect(text).toContain("connector:crm:lookup");
+      expect(text).toContain("Bound to: crm__search");
       expect(fetched).toBe(0);
     });
 
     it("has its body fetched and printed by the detail view", async () => {
-      const layer3 = serverSkill(async () => ({ ok: true, body: "LOOKUP_BODY" }));
-      const source = await makeStatusSource({ context: [], matchable: [] }, layer3);
+      const bound = serverSkill(async () => ({ ok: true, body: "LOOKUP_BODY" }));
+      const source = await makeStatusSource({ context: [], matchable: [] }, bound);
       const result = await source.execute("status", {
         scope: "skills",
         name: "connector:crm:lookup",
@@ -741,8 +633,8 @@ describe("status tool — scope: skills", () => {
     });
 
     it("is reported as unfetchable when its body cannot be loaded", async () => {
-      const layer3 = serverSkill(async () => ({ ok: false, reason: "unreachable" }));
-      const source = await makeStatusSource({ context: [], matchable: [] }, layer3);
+      const bound = serverSkill(async () => ({ ok: false, reason: "unreachable" }));
+      const source = await makeStatusSource({ context: [], matchable: [] }, bound);
       const result = await source.execute("status", {
         scope: "skills",
         name: "connector:crm:lookup",
@@ -790,18 +682,9 @@ describe("search — feature flag gating", () => {
     expect(extractText(result.content)).toContain("disabled");
   });
 
-  it("scope=catalog returns error when catalogSearch is disabled", async () => {
-    const registry = await makeRegistry();
-    const features = resolveFeatures({ catalogSearch: false });
-    const systemTools = await createSystemTools(() => registry, { features });
-    const result = await systemTools.execute("search", { scope: "catalog", query: "test" });
-    expect(result.isError).toBe(true);
-    expect(extractText(result.content)).toContain("disabled");
-  });
-
   it("scope=tools works when toolDiscovery is enabled", async () => {
     const registry = await makeRegistry();
-    const features = resolveFeatures({ catalogSearch: false });
+    const features = resolveFeatures({ skillManagement: false });
     const systemTools = await createSystemTools(() => registry, { features });
     const result = await systemTools.execute("search", { scope: "tools", query: "hello" });
     expect(result.isError).toBe(false);
@@ -844,9 +727,13 @@ describe("search — scope: catalog", () => {
     const catalogDir = join(workDir, "catalog");
     mkdirSync(catalogDir);
     writeFileSync(join(catalogDir, "catalog.json"), JSON.stringify({ servers }));
-    return {
-      getConnectorCatalog: () => new ConnectorCatalog(catalogDir),
-    } as unknown as Runtime;
+    // Browse reads listings: the servers as the path catalog an operator mounts.
+    const listings = connectorListListings(catalogDir, workDir);
+    return stub<Runtime>({
+      getConnectorCatalog: () => connectorListCatalog(catalogDir),
+      getCatalogListings: () => listings,
+      getManagedConnectorRegistry: () => managedConnectorRegistryOf([]),
+    });
   }
 
   async function search(runtime: Runtime, query: string) {
@@ -884,6 +771,22 @@ describe("search — scope: catalog", () => {
     expect(extractText(result.content)).toContain("No servers found");
   });
 
+  it("matches a query found only in the entry's category", async () => {
+    const result = await search(
+      runtimeWithCatalog([
+        TWO_SERVERS[0]!,
+        {
+          ...TWO_SERVERS[1],
+          _meta: { "ai.nimblebrain/connector": { category: "Project Management" } },
+        },
+      ]),
+      "project management",
+    );
+    const text = extractText(result.content);
+    expect(text).toContain("dev.acme/asana");
+    expect(text).not.toContain("ai.nimblebrain/ipinfo");
+  });
+
   it("surfaces every publisher the catalog carries", async () => {
     const result = await search(runtimeWithCatalog(), "asana");
     expect(extractText(result.content)).toContain("dev.acme/asana");
@@ -897,6 +800,41 @@ describe("search — scope: catalog", () => {
     expect(text).toContain("dev.acme/asana");
   });
 
+  it.each([
+    ["first", ["sky", "books"]],
+    ["second", ["books", "sky"]],
+  ])(
+    "finds a server two catalogs describe differently by the %s catalog's text",
+    async (_, order) => {
+      workDir = mkdtempSync(join(tmpdir(), "nb-search-catalog-"));
+      const catalogDir = join(workDir, "catalog");
+      mkdirSync(catalogDir);
+      writeFileSync(join(catalogDir, "catalog.json"), JSON.stringify({ servers: TWO_SERVERS }));
+      const text = { sky: "astronomy", books: "accounting" } as Record<string, string>;
+      const catalogs = (order as string[]).map((name) => {
+        const file = join(workDir as string, `${name}.json`);
+        const entry = listingEntry({
+          name: "ipinfo",
+          description: `${text[name]} tools`,
+          servers: { ipinfo: { name: "ai.nimblebrain/ipinfo", auth: "none" } },
+        });
+        writeFileSync(file, listingBytes([entry]));
+        return pathCatalog(name, file);
+      });
+      const listings = createCatalogListings({ catalogs, cacheDir: join(workDir, "cache") });
+      const runtime = stub<Runtime>({
+        getConnectorCatalog: () => connectorListCatalog(catalogDir),
+        getCatalogListings: () => listings,
+        getManagedConnectorRegistry: () => managedConnectorRegistryOf([]),
+      });
+      for (const query of ["astronomy", "accounting"]) {
+        const result = await search(runtime, query);
+        expect(extractText(result.content)).toContain("Found 1 result(s)");
+        expect(extractText(result.content)).toContain(query);
+      }
+    },
+  );
+
   it("returns no results when there is no runtime (no catalog to query)", async () => {
     const registry = await makeRegistry();
     const systemTools = await createSystemTools(() => registry);
@@ -906,16 +844,22 @@ describe("search — scope: catalog", () => {
   });
 
   it("reports failure (not 'No servers found') when the catalog cannot be read", async () => {
-    // The read collects a file-level failure into errors instead of throwing;
-    // the handler must not mistake that for an empty result and tell the agent
-    // the server doesn't exist.
+    // The read collects a listing that cannot be read into errors instead of
+    // throwing; the handler must not mistake that for an empty result and tell
+    // the agent the server doesn't exist.
     workDir = mkdtempSync(join(tmpdir(), "nb-search-catalog-"));
     const unreadable = join(workDir, "unreadable");
     mkdirSync(unreadable);
     chmodSync(unreadable, 0o000);
-    const runtime = {
-      getConnectorCatalog: () => new ConnectorCatalog(unreadable),
-    } as unknown as Runtime;
+    const listings = createCatalogListings({
+      catalogs: [pathCatalog("local", unreadable)],
+      cacheDir: join(workDir, "cache"),
+    });
+    const runtime = stub<Runtime>({
+      getConnectorCatalog: () => connectorListCatalog(unreadable),
+      getCatalogListings: () => listings,
+      getManagedConnectorRegistry: () => managedConnectorRegistryOf([]),
+    });
     try {
       const result = await search(runtime, "asana");
       expect(result.isError).toBe(true);
@@ -967,6 +911,52 @@ describe("status tool — scope: config", () => {
     expect(result.isError).toBe(false);
     // Without runtime, returns "not available"
     expect(extractText(result.content)).toContain("not available");
+  });
+});
+
+describe("status tool — scope: jobs", () => {
+  async function jobsAs(orgRole: "admin" | "member" | null) {
+    const registry = await makeRegistry();
+    const clock = createFakeClock();
+    const scheduler = createScheduler({ clock });
+    scheduler.register({
+      name: "test.jobs",
+      every: 60_000,
+      deadlineMs: 1_000,
+      exclusive: true,
+      keys: async () => ["ws-a"],
+      run: async () => {},
+    });
+    scheduler.start();
+    await clock.advance(120_000);
+    const runtime = stub<Runtime>({
+      getCurrentIdentity: () =>
+        orgRole ? ({ id: "u1", orgRole } as ReturnType<Runtime["getCurrentIdentity"]>) : null,
+      getScheduler: () => scheduler,
+    });
+    const systemTools = await createSystemTools(() => registry, { runtime });
+    const result = await systemTools.execute("status", { scope: "jobs" });
+    await scheduler.stop(0);
+    return result;
+  }
+
+  it("lists every job slot to an org admin, with its key, exclusivity and last outcome", async () => {
+    const result = await jobsAs("admin");
+    expect(result.isError).toBe(false);
+    const jobs = getStructured<{ jobs: Array<Record<string, unknown>> }>(result)?.jobs;
+    expect(jobs).toEqual([
+      expect.objectContaining({ name: "test.jobs", key: "ws-a", exclusive: true, outcome: "ok" }),
+    ]);
+    expect(extractText(result.content)).toContain("test.jobs [ws-a]");
+  });
+
+  it("refuses a member and a call with no identity, naming no job", async () => {
+    for (const role of ["member", null] as const) {
+      const result = await jobsAs(role);
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toBeUndefined();
+      expect(extractText(result.content)).not.toContain("test.jobs");
+    }
   });
 });
 

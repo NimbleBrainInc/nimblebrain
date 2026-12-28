@@ -5,11 +5,12 @@ import { join } from "node:path";
 import type { LanguageModelV4, LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { Server } from "@modelcontextprotocol/server";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import { extractText } from "../../src/engine/content-helpers.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
+import { extractText } from "../../src/run/content-helpers.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { type RemoteMcpFixture, startRemoteMcpServer } from "../helpers/remote-mcp-fixture.ts";
@@ -56,7 +57,7 @@ let skillPath = "";
 
 /**
  * Model that captures the composed prompt, and — when the user message names a
- * tool — issues that tool call. Driving the mute through a real engine run is
+ * tool — issues that tool call. Driving the mute through a real run is
  * required, not incidental: the handler returns a `_meta` marker and the ENGINE
  * turns it into the conversation event. A registry call made outside a run
  * would never persist anything.
@@ -118,7 +119,8 @@ function promptText(): string {
 async function callTool(name: string, input: Record<string, unknown>) {
   const registry = runtime.getRegistryForWorkspace(TEST_WORKSPACE_ID);
   const result = await runWithRequestContext(
-    { identity: DEV_IDENTITY, workspaceId: TEST_WORKSPACE_ID },
+    // The Skills settings page's REST door, where an always-on skill is written.
+    { identity: DEV_IDENTITY, workspaceId: TEST_WORKSPACE_ID, shellCall: true },
     () => registry.execute({ id: `t-${Math.random()}`, name, input }),
   );
   return { content: extractText(result.content), isError: result.isError ?? false };
@@ -149,7 +151,7 @@ async function chat(message: string, conversationId?: string): Promise<string> {
 beforeAll(async () => {
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: capturingModel(),
+    ...onScriptedAgent(capturingModel()),
     logging: { disabled: true },
     workDir: testDir,
     telemetry: { enabled: false },
@@ -265,7 +267,9 @@ describe("muting a skill is conversation-scoped", () => {
     // The skill is untouched, and the failure named the reason.
     await chat("after", conv);
     expect(promptText()).toContain(MARKER);
-    const events = await (await runtime.resolveConversationStore(conv))?.readEvents(conv);
+    const events = await (
+      await runtime.resolveConversationStore(TEST_WORKSPACE_ID, conv, DEV_IDENTITY.id)
+    )?.readEvents(conv);
     const errored = events?.find(
       (e) => e.type === "tool.done" && e.name === "skills__deactivate" && e.ok === false,
     );
@@ -298,7 +302,7 @@ describe("muting reaches every channel a skill can compose through", () => {
     // Connector overlays never compose into the system prompt; they ride the
     // conversation history via the engine's surface-once hook. The catalog is
     // where the model learns the name, and it is built from the same filtered
-    // list handed to `EngineConfig.connectorSkillCandidates` — so the catalog
+    // list handed to `RunConfig.connectorSkillCandidates` — so the catalog
     // is the prompt-visible witness that the filter ran.
     const conv = await chat("first turn");
     expect(promptText()).toContain(CONNECTOR_SKILL);

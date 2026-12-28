@@ -7,9 +7,10 @@
  * placements and config in one place.)
  */
 
-import type { EventSink } from "../../engine/types.ts";
+import type { EventSink } from "../../run/types.ts";
 import type { ToolRegistry } from "../../tools/registry.ts";
 import { WorkspaceContext } from "../../workspace/context.ts";
+import type { CatalogEntriesReader } from "../catalog/binding.ts";
 import { defaultWorkDir, resolveConnectorDataDirForRef, serverNameFromRef } from "./paths.ts";
 import { type ConnectorMcpDeps, startConnectorSource } from "./startup.ts";
 import type { ConnectorRef, LocalConnectorMeta } from "./types.ts";
@@ -36,7 +37,7 @@ export async function installConnectorInWorkspace(
   // Required — threaded into the new McpSource so task-augmented tools'
   // progress events reach SSE. See mcp-source.ts for the full rationale.
   eventSink: EventSink,
-  opts?: {
+  opts: {
     allowInsecureRemotes?: boolean;
     workDir?: string;
     /**
@@ -46,6 +47,8 @@ export async function installConnectorInWorkspace(
      * `ai.nimblebrain/resources/*` handlers.
      */
     connectorMcp?: ConnectorMcpDeps;
+    /** The operator catalog a minted fleet connector starts from; `NO_CATALOG` when none can be. */
+    readCatalog: CatalogEntriesReader;
   },
 ): Promise<ProcessInventoryEntry> {
   // Default workDir to `~/.nimblebrain`, in step with every other
@@ -79,6 +82,7 @@ export async function installConnectorInWorkspace(
     allowInsecureRemotes: opts?.allowInsecureRemotes,
     workspaceContext: wsContext,
     connectorMcp: opts?.connectorMcp,
+    readCatalog: opts.readCatalog,
   });
 
   return {

@@ -89,13 +89,7 @@ Only workspace-level events are written to this log; conversation streaming even
 {"ts":"2026-03-25T14:30:02.000Z","event":"skill.created","id":"/skills/triage/SKILL.md","name":"triage","scope":"workspace"}
 ```
 
-**`tool.promoted`, `tool.released`** — A tool entered or left the active tool set. Carry the `runId` and `toolName`; `tool.released` adds `reason: "evicted"` when the engine reclaimed a slot under the active-tool cap.
-
-```json
-{"ts":"2026-03-25T14:30:04.000Z","event":"tool.promoted","runId":"abc123","toolName":"postgres__query"}
-```
-
-**`bridge.tool.done`** — A bridged tool call completed.
+**`bridge.tool.done`** — A tool call made outside an agent run completed: one line per call, with the tool `name`, `ok`, `ms`, the caller's `userId` and the `workspaceId`. `via` names the door: `shell` for the web app's own calls, `app` for an app view, `mcp` for an outside MCP client at `/mcp/<wsId>`, which also carries its self-reported `clientName` when it gives one. A call that only asked the client for input is recorded once, when its retry completes. When the tool reported what the call used, the line carries it as `usage`: one entry per meter, as the server sent it (see [Usage ledger](#usage-ledger)).
 
 **`http.error`** — An HTTP-level error surfaced in the workspace.
 
@@ -117,7 +111,7 @@ Only workspace-level events are written to this log; conversation streaming even
 {"ts":"2026-03-25T14:30:07.000Z","event":"audit.credential_read","scope":"workspace:ws_a1b2c3d4e5f60718","key":"acme.db_url","caller":"transport:provider:credential","purpose":"authenticate remote MCP request as workspace ws_a1b2c3d4e5f60718","workspaceId":"ws_a1b2c3d4e5f60718"}
 ```
 
-**`audit.admin_tool_call`** — A call to a tool a connector names in [`admin_tools`](/extensions/admin-tools/), written whether the call was admitted or refused. Carries the `workspaceId`, the `userId` the call ran as, the `connector` and `tool`, the `caller` (`chat`, `task`, `dispatch`, `app`, `mcp` or `api`), the `outcome` (`admitted` or `refused`), the `arguments`, and the `conversationId` or `runId` when there is one. `admitted` means the role check passed, not that the connector accepted the call. A top-level argument is recorded as `"[redacted]"`, whole, when `"writeOnly": true` appears anywhere in its schema: on the argument itself, in an `anyOf` / `oneOf` / `allOf` branch, on a nested property or item, or in a `$defs` definition it reaches through a local `$ref`. An argument whose `$ref` cannot be resolved is redacted too. When the tool's schema cannot be read, every value is redacted and only the argument names are kept.
+**`audit.admin_tool_call`** — A call to a tool a connector names in [`adminTools`](/host/admin-tools/), written whether the call was admitted or refused. Carries the `workspaceId`, the `userId` the call ran as, the `connector` and `tool`, the `caller` (`chat`, `task`, `dispatch`, `app`, `mcp` or `api`), the `outcome` (`admitted` or `refused`), the `arguments`, and the `conversationId` or `runId` when there is one. `admitted` means the role check passed, not that the connector accepted the call. A top-level argument is recorded as `"[redacted]"`, whole, when `"writeOnly": true` appears anywhere in its schema: on the argument itself, in an `anyOf` / `oneOf` / `allOf` branch, on a nested property or item, or in a `$defs` definition it reaches through a local `$ref`. An argument whose `$ref` cannot be resolved is redacted too. When the tool's schema cannot be read, every value is redacted and only the argument names are kept.
 
 ```json
 {"ts":"2026-03-25T14:30:08.000Z","event":"audit.admin_tool_call","workspaceId":"ws_a1b2c3d4e5f60718","userId":"user_01","connector":"com-example-crm","tool":"configure_endpoint","caller":"app","outcome":"admitted","arguments":{"url":"https://hooks.example.com/in","secret":"[redacted]"}}
@@ -148,6 +142,22 @@ cat ~/.nimblebrain/logs/workspace/2026-03-25.jsonl \
 <Aside type="tip">
   This log captures workspace events, not per-run token usage or cost. For run-level token counts and estimated cost, query the agent's `usage__report` tool instead.
 </Aside>
+
+## Usage ledger
+
+Spend is recorded apart from these logs, in the usage ledger: one JSONL file per process per month at `{workDir}/usage/<YYYY-MM>/`, kept for `usage.ledger.retentionMonths` (default 24). `usage__report` reads it, and nothing else. It holds three kinds of line:
+
+- **A model call**: one line per priced call, with its tokens, its model and the rates it was priced at. A line with no `kind`, or `kind: "model"`, is one.
+- **A tool report entry** (`kind: "tool"`): what a tool call reported using, one line per entry of the server's [usage report](/server-sdk/usage/). It carries the `server` and bare `tool`, the entry as received (`meter`, a decimal-string `quantity`, `unit`, `status`, and `cost` when the provider gave one), and the attribution a model call's line carries (`userId`, `workspaceId`, `origin`, and the `conversationId` and `runId` of a call made in a run). A call made at `/mcp/<wsId>` also carries the outside client's self-reported `clientName`. A task's report is recorded once, when its outcome is first read.
+- **A connector call** (`kind: "call"`): one line per completed call to a connector, whether or not it reported usage. It carries the `server` and bare `tool`, `ok`, `ms`, `reported` (whether the result carried a usage report), and the attribution a tool report entry carries. Calls to the platform's own tools, the web app's own calls, and held calls or calls refused before they reached the connector are not recorded; a task started at `/mcp/<wsId>` is one call, recorded when it is accepted.
+
+  A tool report entry or connector call line of a connector installed from the catalog also carries `connector`, the id of the catalog entry the connector is (for example `com.acme/search`), decided when the connector starts and stamped on each line; a connector added by URL carries none. `server` stays the name the connector was installed under.
+
+  A line written for a run that carries labels also carries them as `labels`, an object of string values: model, tool report and connector call lines alike. The source that starts the run names them (for example `{"campaign": "spring", "lead": "acme"}`), at most 8, each key 1 to 64 characters of lowercase letters, digits, `.`, `_` and `-`, each value 1 to 256 characters; a run whose labels are out of bounds is refused before it starts. NimbleBrain stamps them as given and never reads their meaning. A chat turn and a call outside any run carry none.
+
+  A tool line's `origin` is `chat` or `task` for a call made in a chat or a task run, and `direct` for a call a person or their client made outside any run: at `/mcp/<wsId>`, through the REST tool-call doors, or a task outcome read at `/mcp/<wsId>`. `system` is the platform's own work, and a model call is never `direct`.
+
+A call with no report writes nothing, which means its usage is unknown, not zero. A report that fails its [schema](https://schemas.nimblebrain.ai/usage/v1/usage.schema.json) is dropped whole. `usage__report` sums tool lines apart from model calls, into `tools`, by connector, meter and unit; they change no token or model cost total. A connector is its `connector` id when its lines carry one, so one catalog connector installed in several workspaces, or as a person's own, is one row; otherwise it is its `server`, and a line written before lines carried the id groups that way too. Each row of `tools`, `servers` and `calls` carries `server` (for a merged row, the first of its source names), `connector` when it has one, and `title`, the catalog entry's title, or `server` for a custom connector or an entry no catalog offers any more. With `toolGroupBy` (`server`, `meter`, `workspace`, `user`, `client` or `origin`) each row is also split by that dimension and carries its value as `key`; a `server` key is the connector's catalog id or its source name, and a `client` row of calls that named no client has a null `key`. `servers` lists each connector that reported usage in the period with its entry count. The `workspaceId`, `userId`, `origin` and date filters apply to tool lines as to model calls; a `model` filter leaves every tool line out. The `labels` filter keeps only lines carrying every given label with that value, across the totals, breakdowns, `tools` and `calls`. The `label` dimension groups by one label key: in `groupBy` or `stackBy` with `labelKey`, where lines without that label share the row keyed `""`, and in `toolGroupBy` with `toolLabelKey`, where they have a null `key`. `labelKeys` lists the label keys on the lines in the period, after the filters. Each entry is also counted in the `nb_tool_usage_reports_total{server, status}` metric.
 
 ## Log rotation
 

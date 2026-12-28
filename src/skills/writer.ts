@@ -7,8 +7,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import matter from "gray-matter";
 import { ensureWorkspaceDir } from "../workspace/context.ts";
+import { stringifyFrontmatter } from "./frontmatter.ts";
 import { parseSkillContent } from "./loader.ts";
 import { validateFrontmatter } from "./schemas/skill-manifest.ts";
 import type { Skill, SkillManifest } from "./types.ts";
@@ -56,7 +56,9 @@ function nimblebrainToFrontmatter(manifest: SkillManifest): Record<string, unkno
     priority: manifest.priority,
     status: manifest.status,
   };
-  if (manifest.toolAffinity && manifest.toolAffinity.length > 0) {
+  // Written even when empty: `[]` binds a connector skill to no tool, which an
+  // absent field would read back as its whole server.
+  if (manifest.toolAffinity) {
     nb["tool-affinity"] = manifest.toolAffinity;
   }
   if (manifest.triggers && manifest.triggers.length > 0) {
@@ -119,7 +121,7 @@ function atomicWriteFile(filePath: string, content: string): void {
  */
 function serializeSkill(manifest: SkillManifest, body: string): string {
   const fm = manifestToFrontmatter(manifest);
-  return matter.stringify(`\n${body}\n`, fm);
+  return stringifyFrontmatter(`\n${body}\n`, fm);
 }
 
 // ---------------------------------------------------------------------------
