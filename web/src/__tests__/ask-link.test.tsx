@@ -12,6 +12,8 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { defineHappyDomErrorClasses, setHappyDomViewport } from "../../test/happy-dom";
 import { realClient } from "../../test/setup";
 import type * as ApiClient from "../api/client";
+import type * as ConversationStream from "../api/conversation-stream";
+import type { ChatMessage } from "../hooks/chat-store";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -22,7 +24,32 @@ const refuse = async () => {
 };
 const startChatTurn = mock<typeof ApiClient.startChatTurn>(refuse);
 const startChatTurnMultipart = mock<typeof ApiClient.startChatTurnMultipart>(refuse);
-const callTool = mock<typeof ApiClient.callTool>(async () => ({ content: [], isError: false }));
+
+/** The transcript of `LAST`, the one stored conversation. */
+const EARLIER = "an earlier question";
+const STORED: ChatMessage[] = [
+  { role: "user", content: EARLIER, timestamp: "2026-01-05T09:00:00.000Z" },
+];
+/** What a conversation read waits for. A test replaces it to finish the read when it chooses. */
+let readGate: Promise<void> = Promise.resolve();
+
+const callTool = mock<typeof ApiClient.callTool>(async (server, tool) => {
+  if (server !== "conversations" || tool !== "get") return { content: [], isError: false };
+  await readGate;
+  const conversation = {
+    metadata: { id: LAST.conversationId, title: "Earlier" },
+    totalMessages: STORED.length,
+    messages: STORED,
+  };
+  return {
+    content: [{ type: "text", text: JSON.stringify(conversation) }],
+    structuredContent: conversation,
+    isError: false,
+  };
+});
+const connectConversationStream = mock<typeof ConversationStream.connectConversationStream>(() => ({
+  close() {},
+}));
 
 mock.module("../api/client", () => ({
   ...realClient,
@@ -31,9 +58,7 @@ mock.module("../api/client", () => ({
   callTool,
   getResources: mock<typeof ApiClient.getResources>(async () => ({ html: "<p>app</p>" })),
 }));
-mock.module("../api/conversation-stream", () => ({
-  connectConversationStream: () => ({ close() {} }),
-}));
+mock.module("../api/conversation-stream", () => ({ connectConversationStream }));
 
 const React = await import("react");
 const ReactDOMClient = await import("react-dom/client");
@@ -160,6 +185,15 @@ function composer(): HTMLTextAreaElement {
 /** Whether any tool call carried `text`; the panel's own reads are allowed. */
 const toolCallCarries = (text: string) => JSON.stringify(callTool.mock.calls).includes(text);
 
+/** The last-viewed conversation was read in full, and its stream opened. */
+function expectLastLoaded(): void {
+  const last = chatStore.getSnapshot(LAST.conversationId);
+  expect(last.error).toBeNull();
+  expect(last.messages).toEqual(STORED);
+  expect(connectConversationStream).toHaveBeenCalledTimes(1);
+  expect(connectConversationStream.mock.calls[0]?.[0]).toMatchObject(LAST);
+}
+
 const isOpen = () => !panel().hasAttribute("inert");
 
 beforeEach(() => {
@@ -167,6 +201,8 @@ beforeEach(() => {
   startChatTurn.mockClear();
   startChatTurnMultipart.mockClear();
   callTool.mockClear();
+  connectConversationStream.mockClear();
+  readGate = Promise.resolve();
   sessionStorage.clear();
   localStorage.setItem("nb:chatPanelState", "closed");
   container = document.createElement("div");
@@ -243,13 +279,24 @@ describe("an ?ask= link", () => {
   // is the only test here that can mount it.
   test("wins over the conversation an app restores on load", async () => {
     setSavedConversation(LAST);
+    chatStore.setDraft(LAST.conversationId, { text: "half-written reply" });
+    const read = Promise.withResolvers<void>();
+    readGate = read.promise;
 
     await open("?ask=hello", { page: <AppWithChat placement={PLACEMENT} /> });
+    expect(toolCallCarries(LAST.conversationId)).toBe(true); // the restore is under way
+    expect(chatStore.getSnapshot(LAST.conversationId).messages).toEqual([]);
 
-    expect(toolCallCarries(LAST.conversationId)).toBe(true); // the restore ran
+    // The old conversation arrives after the link has opened the new chat.
+    await act(async () => read.resolve());
+
+    expectLastLoaded();
+    expect(chatStore.getDraft(LAST.conversationId).text).toBe("half-written reply");
     expect(isOpen()).toBe(true);
     expect(conversationKey).not.toBe(LAST.conversationId);
     expect(composer().value).toBe("hello");
+    expect(document.activeElement).toBe(composer());
+    expect(panel().textContent).not.toContain(EARLIER);
     expect(getSavedConversation()).toBeNull();
   });
 
@@ -270,6 +317,8 @@ describe("an address that asks nothing", () => {
     await open(`?chat=${LAST.conversationId}&ask=hello`);
     expect(isOpen()).toBe(true);
     expect(conversationKey).toBe(LAST.conversationId);
+    expectLastLoaded();
+    expect(panel().textContent).toContain(EARLIER);
     expect(composer().value).toBe("");
   });
 
