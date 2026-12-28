@@ -1342,6 +1342,15 @@ describe("a run stopped at its time limit", () => {
     );
   });
 
+  test("states a limit exactly when it is no whole number of seconds", async () => {
+    expect(await timedOut("Brief", 250, 250)).toBe(
+      "The run used its whole time allowance of 250 milliseconds",
+    );
+    expect(await timedOut("Over", 600_001, 600_000)).toBe(
+      "The run used its whole time allowance of 10 minutes. The task asks for 600001 milliseconds, and this installation allows 10 minutes",
+    );
+  });
+
   test("names no limit when the host reported none", async () => {
     expect(await timedOut("Bare", undefined, undefined)).toBe(
       "The run used its whole time allowance",

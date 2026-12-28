@@ -200,10 +200,17 @@ function timeoutMessage(outcome: Outcome, askedDurationMs: number | undefined): 
     : used;
 }
 
-/** A duration in whole minutes when it is one, otherwise in seconds. */
+/**
+ * A duration in the largest unit that states it exactly (minutes, seconds, then
+ * milliseconds), so two limits that differ never read the same.
+ */
 function durationText(ms: number): string {
-  const seconds = Math.round(ms / 1000);
-  const [count, unit] = seconds % 60 === 0 ? [seconds / 60, "minute"] : [seconds, "second"];
+  const [count, unit] =
+    ms % 60_000 === 0
+      ? [ms / 60_000, "minute"]
+      : ms % 1000 === 0
+        ? [ms / 1000, "second"]
+        : [ms, "millisecond"];
   return `${count} ${unit}${count === 1 ? "" : "s"}`;
 }
 

@@ -82,6 +82,17 @@ describe("createArgs", () => {
     });
   });
 
+  test("a time limit of 30 minutes is sent as written: the ceiling is the host's", () => {
+    const d = {
+      ...emptyDraft(),
+      name: "Digest",
+      prompt: "Summarize",
+      allTools: true,
+      maxRunDurationSec: "1800",
+    };
+    expect(createArgs(d).args?.manifest).toMatchObject({ maxRunDurationMs: 1_800_000 });
+  });
+
   test("an event trigger builds its match and ceiling", () => {
     const d = {
       ...emptyDraft(),
