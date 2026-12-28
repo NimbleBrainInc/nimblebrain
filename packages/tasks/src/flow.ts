@@ -711,7 +711,8 @@ export function endRun(
   if (!open) return { notices: run.notices ?? [] };
   const given = tx.readBlob<RunAnswer>(blobNames.answer(run.id));
   const outputSchema = given?.work.outputSchema as Record<string, unknown> | undefined;
-  const { record, result } = recordOutcome(run, args.outcome, outputSchema);
+  const asked = (given?.work.limits as { maxRunDurationMs?: number } | undefined)?.maxRunDurationMs;
+  const { record, result } = recordOutcome(run, args.outcome, outputSchema, asked);
   const notices = applyEnd(tx, record, args.outcome);
   if (notices.length > 0) record.notices = notices;
   tx.putBlob(blobNames.result(run.id), result);
