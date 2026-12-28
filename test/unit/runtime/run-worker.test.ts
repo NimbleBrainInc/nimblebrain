@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, jest, spyOn } from "bun:test";
+import type * as metrics from "../../../src/api/metrics.ts";
 import { metricsRegistry, TASK_RUN_STATUSES, TASK_RUN_TRIGGERS } from "../../../src/api/metrics.ts";
 import { AgentConnectionLostError } from "../../../src/execution/acp/connection-lost.ts";
 import {
@@ -1792,10 +1793,13 @@ describe("run worker — nb_task_runs_total", () => {
       );
     });
 
-  it("holds a series at 0 for every status and trigger", async () => {
-    const labels = (await series()).map((v) => `${v.labels.status}/${v.labels.trigger}`);
-    expect(labels.sort()).toEqual(
-      TASK_RUN_STATUSES.flatMap((s) => TASK_RUN_TRIGGERS.map((t) => `${s}/${t}`)).sort(),
+  it("holds a series at 0 for every status and trigger before any run is counted", async () => {
+    // A copy of the module no test has counted in: the query makes the import its own instance.
+    const fresh = (await import(`../../../src/api/metrics.ts?${Date.now()}`)) as typeof metrics;
+    const values = (await fresh.taskRunsTotal.get()).values;
+    const seeded = values.map((v) => `${v.labels.status}/${v.labels.trigger}=${v.value}`);
+    expect(seeded.sort()).toEqual(
+      TASK_RUN_STATUSES.flatMap((s) => TASK_RUN_TRIGGERS.map((t) => `${s}/${t}=0`)).sort(),
     );
   });
 
@@ -1882,6 +1886,92 @@ describe("run worker — nb_task_runs_total", () => {
     }
   });
 
+  it("a cancelled run counts as cancelled and logs nothing", async () => {
+    useFakeTimers();
+    const warn = spyOn(log, "warn").mockImplementation(() => {});
+    try {
+      const before = await count("cancelled", "manual");
+      let cancel: string[] = [];
+      const h = harness(
+        { begin_run: begin("manual") },
+        { execute: untilStopped, due: () => ({ ...nothingDue, cancel }) },
+      );
+      current = h.worker;
+      await h.add("r:a");
+      await h.worker.start();
+      await advance(2_000);
+      expect(h.ends).toEqual([]);
+      cancel = ["run-a"];
+      h.hint(WS);
+      await advance(2_000);
+      expect(h.ends[0]?.outcome.stopReason).toBe("cancelled");
+      expect(await count("cancelled", "manual")).toBe(before + 1);
+      expect(warn.mock.calls).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("a run stopped by a spend account before its first model call counts as skipped", async () => {
+    const before = await count("skipped", "scheduled");
+    const h = harness(
+      { begin_run: begin("scheduled") },
+      {
+        execute: async (request) => ({
+          ...taskResult(request.runId ?? "run"),
+          stopReason: "spend_limit",
+        }),
+      },
+    );
+    current = h.worker;
+    await h.add("r:a");
+    await h.worker.start();
+    await flush();
+    expect(h.ends[0]?.outcome.stopReason).toBe("spend_limit");
+    expect(h.ends[0]?.outcome.usage).toMatchObject({ inputTokens: 0, outputTokens: 0 });
+    expect(await count("skipped", "scheduled")).toBe(before + 1);
+  });
+
+  it("a run stopped by a spend account after it used tokens counts as a failure, logged with no error code", async () => {
+    const warn = spyOn(log, "warn").mockImplementation(() => {});
+    try {
+      const before = await count("failure", "scheduled");
+      const h = harness(
+        { begin_run: begin("scheduled") },
+        {
+          execute: async (request) => {
+            const result = taskResult(request.runId ?? "run");
+            return {
+              ...result,
+              stopReason: "spend_limit",
+              usage: { ...result.usage, inputTokens: 120, outputTokens: 8 },
+            };
+          },
+        },
+      );
+      current = h.worker;
+      await h.add("r:a");
+      await h.worker.start();
+      await flush();
+      expect(await count("failure", "scheduled")).toBe(before + 1);
+      const lines = warn.mock.calls.filter(
+        ([msg]) => msg === "[run-worker] a run did not complete",
+      );
+      expect(lines.map(([, fields]) => fields)).toEqual([
+        {
+          workspaceId: WS,
+          runId: "run-a",
+          taskId: TASK,
+          trigger: "scheduled",
+          status: "failure",
+          stopReason: "spend_limit",
+        },
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("a run whose work names no trigger counts under unknown", async () => {
     const before = await count("success", "unknown");
     const h = harness({ begin_run: begin() });
@@ -1919,6 +2009,126 @@ describe("run worker — nb_task_runs_total", () => {
     await advance(2_000);
     expect(h.ends[0]?.outcome.error?.code).toBe("interrupted");
     expect(await count("failure", "unknown")).toBe(before + 1);
+  });
+
+  it("a run whose end is on its way when a later claim finds it interrupted is counted once, as it ended", async () => {
+    useFakeTimers();
+    const warn = spyOn(log, "warn").mockImplementation(() => {});
+    try {
+      const before = { all: await total(), success: await count("success", "scheduled") };
+      let land: () => void = () => {};
+      const landed = new Promise<void>((resolve) => {
+        land = resolve;
+      });
+      const h = harness({
+        begin_run: async (args) =>
+          args.token === 1
+            ? begin("scheduled")()
+            : {
+                decision: "skip",
+                reason: "an earlier claim received this run; it is recorded interrupted",
+                interrupted: { runId: "run-a", token: 1 },
+              },
+        // As the contract's `end_run`: every end under the run's token is acknowledged.
+        end_run: async () => {
+          await landed;
+          return { notices: [] };
+        },
+      });
+      current = h.worker;
+      await h.add("r:a");
+      await h.worker.start();
+      await flush();
+      expect(h.ends.map((e) => e.outcome.stopReason)).toEqual(["complete"]);
+      // The claim's lease ran out with its end unanswered: the item is claimable again.
+      const item = h.items[0];
+      if (item) item.state = "pending";
+      await advance(8_000);
+      expect(h.failed.at(-1)?.error).toBe("an interrupted run is not closed yet");
+      land();
+      await advance(2_000);
+      expect(h.ends.map((e) => e.outcome.stopReason)).toEqual(["complete"]);
+      expect(await total()).toBe(before.all + 1);
+      expect(await count("success", "scheduled")).toBe(before.success + 1);
+      expect(
+        warn.mock.calls.filter(([msg]) => msg === "[run-worker] a run did not complete"),
+      ).toEqual([]);
+      expect(h.completed).toEqual(["item-1"]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("a run that has not started when a later claim finds it interrupted is counted once, as it ended", async () => {
+    useFakeTimers();
+    const before = { all: await total(), success: await count("success", "scheduled") };
+    let admit: (consent: RunConsent) => void = () => {};
+    const h = harness(
+      {
+        begin_run: async (args) =>
+          args.token === 1
+            ? begin("scheduled")()
+            : {
+                decision: "skip",
+                reason: "an earlier claim received this run; it is recorded interrupted",
+                interrupted: { runId: "run-a", token: 1 },
+              },
+      },
+      {
+        consent: () =>
+          new Promise<RunConsent>((resolve) => {
+            admit = resolve;
+          }),
+      },
+    );
+    current = h.worker;
+    await h.add("r:a");
+    await h.worker.start();
+    await flush();
+    // The claim's lease ran out while its run waited for its consent: the item is claimable again.
+    const item = h.items[0];
+    if (item) item.state = "pending";
+    await advance(8_000);
+    expect(h.ends).toEqual([]);
+    admit({ tools: ["*"] });
+    await advance(2_000);
+    expect(h.ends.map((e) => e.outcome.stopReason)).toEqual(["complete"]);
+    expect(await total()).toBe(before.all + 1);
+    expect(await count("success", "scheduled")).toBe(before.success + 1);
+  });
+
+  it("a run being closed as interrupted when a later claim finds it interrupted again is counted once", async () => {
+    useFakeTimers();
+    const before = { all: await total(), failure: await count("failure", "unknown") };
+    let land: () => void = () => {};
+    const landed = new Promise<void>((resolve) => {
+      land = resolve;
+    });
+    const h = harness({
+      begin_run: async () => ({
+        decision: "skip",
+        reason: "an earlier claim received this run; it is recorded interrupted",
+        interrupted: { runId: "run-old", token: 1 },
+      }),
+      end_run: async () => {
+        await landed;
+        return { notices: [] };
+      },
+    });
+    current = h.worker;
+    await h.add("r:a");
+    await h.worker.start();
+    await flush();
+    expect(h.ends.length).toBe(1);
+    // The closing claim's lease ran out with its end unanswered: the item is claimable again.
+    const item = h.items[0];
+    if (item) item.state = "pending";
+    await advance(8_000);
+    land();
+    await advance(2_000);
+    expect(h.ends.length).toBe(1);
+    expect(await total()).toBe(before.all + 1);
+    expect(await count("failure", "unknown")).toBe(before.failure + 1);
   });
 
   it("an end the implementation refuses as ended under another token is not counted", async () => {

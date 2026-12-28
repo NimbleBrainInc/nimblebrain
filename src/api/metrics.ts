@@ -238,7 +238,7 @@ export const artifactResolutionsTotal = new Counter({
 export const TASK_RUN_STATUSES = ["success", "failure", "timeout", "cancelled", "skipped"] as const;
 export type TaskRunStatus = (typeof TASK_RUN_STATUSES)[number];
 
-/** The `trigger` values of `nb_task_runs_total`; `unknown` is a run whose work named none. */
+/** The `trigger` values of `nb_task_runs_total`; `unknown` is a run with no work to name one, or whose work named none. */
 export const TASK_RUN_TRIGGERS = ["scheduled", "manual", "event", "unknown"] as const;
 export type TaskRunTrigger = (typeof TASK_RUN_TRIGGERS)[number];
 
@@ -260,8 +260,9 @@ export type TaskRunTrigger = (typeof TASK_RUN_TRIGGERS)[number];
  * by the run worker when the implementation acknowledges the run's end, so a
  * run is counted once, whether or not it had an owner to run as. No task or
  * workspace label: both are tenant-unbounded, and one pod per tenant already
- * attributes it; the worker's log line for a failed run names them. Every
- * series starts at 0, so the first failure after boot moves `increase()`.
+ * attributes it; the worker's log line for a failed run names the workspace,
+ * and the task when it knows it. Every series starts at 0, so `increase()`
+ * counts a series' first failure once a scrape has recorded the 0.
  */
 export const taskRunsTotal = new Counter({
   name: "nb_task_runs_total",

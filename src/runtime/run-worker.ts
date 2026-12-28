@@ -740,6 +740,13 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
    * that closes the run as interrupted releases it when that end lands.
    */
   const holds = new Map<string, { workspaceId: string; release: () => void }>();
+  /**
+   * Runs whose end a claim in this process still owes, by run id: a run it began, until its
+   * `end_run` returns, and any run while an `end_run` for it is being sent. A later claim of
+   * the item leaves such a run to that claim: the implementation acknowledges every end under
+   * the run's token, so a second one would count as another run.
+   */
+  const ending = new Set<string>();
   const inflight = new Set<Promise<void>>();
   /** Deliveries this process is calling now: at most {@link MAX_DELIVERIES_IN_FLIGHT}. */
   let deliveriesInFlight = 0;
@@ -1049,11 +1056,17 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
         else await settle(claim, endPendingRetryAt(), "an interrupted run is not closed yet");
         return;
       }
-      const run = await runWork(workspaceId, answer, lease, (stop) => {
-        stopRun = stop;
-        if (lost) stop("lost");
-      });
-      await reportEnd(claim, workspaceId, answer, run);
+      // This claim reports the run's end, whatever becomes of its lease on the way.
+      ending.add(answer.runId);
+      try {
+        const run = await runWork(workspaceId, answer, lease, (stop) => {
+          stopRun = stop;
+          if (lost) stop("lost");
+        });
+        await reportEnd(claim, workspaceId, answer, run);
+      } finally {
+        ending.delete(answer.runId);
+      }
     } catch (err) {
       log.error("[run-worker] run item failed", { workspaceId, error: messageOf(err) });
       await settle(claim, retryLater(), messageOf(err));
@@ -1485,24 +1498,32 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     outcome: RunOutcome,
     about: { taskId?: string; trigger?: string },
   ): Promise<RunNotice[] | null> {
-    let sent = outcome;
-    if (!outcomeValid(sent)) {
-      log.error("[run-worker] a run's outcome falls outside its schema", {
-        runId,
-        errors: JSON.stringify(outcomeValid.errors),
-      });
-      sent = notStarted("internal", false, "The host could not describe how the run ended.");
-    }
-    for (const wait of [...END_RUN_RETRY_MS, undefined]) {
-      const answer = await sendEnd(workspaceId, runId, token, sent);
-      if (answer !== "retry") {
-        if (answer.recorded) countEnd(workspaceId, runId, sent, about);
-        return answer.notices;
+    const sent = sendable(runId, outcome);
+    ending.add(runId);
+    try {
+      for (const wait of [...END_RUN_RETRY_MS, undefined]) {
+        const answer = await sendEnd(workspaceId, runId, token, sent);
+        if (answer !== "retry") {
+          if (answer.recorded) countEnd(workspaceId, runId, sent, about);
+          return answer.notices;
+        }
+        if (wait === undefined || stopped) return null;
+        await new Promise((resolve) => setTimeout(resolve, wait));
       }
-      if (wait === undefined || stopped) return null;
-      await new Promise((resolve) => setTimeout(resolve, wait));
+      return null;
+    } finally {
+      ending.delete(runId);
     }
-    return null;
+  }
+
+  /** The outcome as `end_run` sends it: one outside its schema goes as the host's own failure. */
+  function sendable(runId: string, outcome: RunOutcome): RunOutcome {
+    if (outcomeValid(outcome)) return outcome;
+    log.error("[run-worker] a run's outcome falls outside its schema", {
+      runId,
+      errors: JSON.stringify(outcomeValid.errors),
+    });
+    return notStarted("internal", false, "The host could not describe how the run ended.");
   }
 
   /**
@@ -1565,9 +1586,10 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
 
   /**
    * End an earlier claim's run that began and never reported: stop it if this
-   * process still runs it (it then reports its own end), else report it
-   * interrupted with what the ledger recorded for it. True once its end is
-   * acknowledged; false while it is not, so the item is claimed again.
+   * process still runs it (it then reports its own end), leave it while a claim
+   * here still owes its end, else report it interrupted with what the ledger
+   * recorded for it. True once its end is acknowledged; false while it is not,
+   * so the item is claimed again.
    */
   async function closeInterrupted(
     workspaceId: string,
@@ -1578,6 +1600,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
       here.stop("lost");
       return false;
     }
+    if (ending.has(interrupted.runId)) return false;
     const now = new Date();
     const metered = deps.metered(workspaceId, interrupted.runId, {
       from: new Date(now.getTime() - METER_WINDOW_MS).toISOString().slice(0, 10),
