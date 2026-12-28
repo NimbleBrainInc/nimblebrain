@@ -8,12 +8,12 @@ repos:
   - repo: local
     hooks:
       # The installed copy by path, never `bunx`: with no node_modules, `bunx` runs whatever
-      # version it finds, which formats differently. biome.json decides which files count.
+      # version it finds, which formats differently. No `files` pattern: Biome gets every staged
+      # file and biome.json decides which count, so the hook covers what CI's lint covers.
       - id: biome
         name: biome format and lint (needs `bun install`)
         language: system
         entry: bun node_modules/@biomejs/biome/bin/biome check --write --no-errors-on-unmatched --files-ignore-unknown=true
-        files: \.(ts|tsx|js|jsx|mjs|cjs|json|jsonc)$
         require_serial: true
       # Every tracked file, not the staged ones: it takes under a second, and this repo is
       # public, so an address that is pushed stays in its history.

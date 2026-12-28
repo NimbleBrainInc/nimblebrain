@@ -92,6 +92,11 @@ The flag lets you commit on branches that predate the checks. If you already use
 When Biome fixes something, the commit stops so you can look at the change. Run `git add` and
 commit again. `git commit --no-verify` skips the checks once, and `prek uninstall` removes them.
 
+On Windows, clone with
+`git clone -c core.autocrlf=false https://github.com/NimbleBrainInc/nimblebrain.git`.
+Biome writes LF line endings, and with Git's default setting a file it checked can show as
+modified when nothing in it changed.
+
 ## Pull Request Guidelines
 
 - Keep PRs focused — one logical change per PR.

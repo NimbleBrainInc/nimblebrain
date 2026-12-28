@@ -57,6 +57,8 @@ jobs:
           git add "$file" && git commit -m probe
           test "$(git show "HEAD:$file")" = 'export const probe = { a: 1 };'
 
-          # Built from parts, so this file names no internal host itself.
-          printf 'export const host = "https://%s.%s";\n' probe nimblebrain.ai > "$file" && git add "$file"
+          # A Markdown file, which Biome does not check: a docs-only commit gets the hostname check
+          # too. Built from parts, so this file names no internal host itself.
+          leak=commit-check-probe.md
+          printf 'https://%s.%s\n' probe nimblebrain.ai > "$leak" && git add "$leak"
           if git commit -m leak; then echo "an internal host was committed" >&2; exit 1; fi
