@@ -41,16 +41,22 @@ jobs:
           # renovate: datasource=github-releases depName=oven-sh/bun extractVersion=^bun-v(?<version>.+)$
           bun-version: "1.4.5"
       - uses: astral-sh/setup-uv@v10.4.0  # setup-uv dropped floating major tags (v8+); pin exact
-      - run: bun install --frozen-lockfile
       - run: uv tool install prek==0.6.1
+
+      - name: A docs fix commits with nothing installed
+        run: |
+          git config user.name ci && git config user.email ci@example.com
+          prek install --allow-missing-config
+          printf '\nA probe.\n' >> README.md && git add README.md
+          git commit -m docs
+
+      - run: bun install --frozen-lockfile
 
       - name: Every file passes
         run: prek run --all-files --show-diff-on-failure
 
       - name: A real commit is fixed, then accepted, and a leak is refused
         run: |
-          git config user.name ci && git config user.email ci@example.com
-          prek install --allow-missing-config
           # .mts: Biome picks its files from biome.json, not from a list of common extensions.
           file=src/commit-check-probe.mts
           printf 'export const probe = {a:1}\n' > "$file" && git add "$file"
