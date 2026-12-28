@@ -97,6 +97,9 @@ function holdCall(options: LanguageModelV4CallOptions) {
   });
 }
 
+/** A final message that introduces its JSON with a sentence. */
+const INTRODUCED_JSON = 'All three are saved.\n\n```json\n{"n":3}\n```';
+
 const model = createMockModel((options: LanguageModelV4CallOptions) => {
   const last = options.prompt[options.prompt.length - 1];
   if (last?.role === "tool") {
@@ -124,6 +127,9 @@ const model = createMockModel((options: LanguageModelV4CallOptions) => {
     if (asked.includes("narrate then answer in JSON")) {
       return { content: [{ type: "text", text: '{"n":3}' }] };
     }
+    if (asked.includes("narrate then introduce the JSON")) {
+      return { content: [{ type: "text", text: INTRODUCED_JSON }] };
+    }
     return { content: [{ type: "text", text: "done" }] };
   }
   const text = textOf(options, "user");
@@ -135,7 +141,7 @@ const model = createMockModel((options: LanguageModelV4CallOptions) => {
   if (text.includes("please hold")) {
     return holdCall(options);
   }
-  if (text.includes("narrate then answer")) {
+  if (text.includes("narrate then")) {
     return {
       content: [
         { type: "text", text: "Let me look first." },
@@ -357,6 +363,12 @@ describe("a task from chat-equivalent calls", () => {
     });
     const [listed] = await endedRuns(idOf("Narrated JSON"));
     expect(listed).toMatchObject({ resultPreview: '{"n":3}' });
+
+    const introduced = await ended("Introduced JSON", "narrate then introduce the JSON");
+    expect(introduced).toMatchObject({
+      run: { assessment: { verdict: "pass" } },
+      result: { output: INTRODUCED_JSON, structured: { n: 3 } },
+    });
 
     const prose = await ended("Narrated prose", "narrate then answer in prose");
     expect(prose).toMatchObject({
