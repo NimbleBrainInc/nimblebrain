@@ -47,7 +47,10 @@ jobs:
         run: |
           git config user.name ci && git config user.email ci@example.com
           prek install --allow-missing-config
-          printf '\nA probe.\n' >> README.md && git add README.md
+          # One file for each half of the Biome hook's `exclude`: Markdown, and any file in docs/.
+          printf '\nA probe.\n' >> README.md
+          printf '\n# A probe.\n' >> docs/public/robots.txt
+          git add README.md docs/public/robots.txt
           git commit -m docs
 
       - run: bun install --frozen-lockfile
@@ -64,11 +67,14 @@ jobs:
           git add "$file" && git commit -m probe
           test "$(git show "HEAD:$file")" = 'export const probe = { a: 1 };'
 
-          # Markdown, which Biome does not check: a clean docs-only commit is accepted, and one
-          # with an internal host is refused. The host is built from parts, so this file names
-          # none itself.
+          # YAML reaches the Biome hook, but Biome does not check it: a commit with nothing for
+          # Biome to do is accepted.
+          yaml=commit-check-probe.yml
+          printf 'probe: true\n' > "$yaml" && git add "$yaml"
+          git commit -m yaml
+
+          # Markdown skips the Biome hook, so only the hostname check can refuse this commit. The
+          # host is built from parts, so this file names none itself.
           doc=commit-check-probe.md
-          printf 'A probe.\n' > "$doc" && git add "$doc"
-          git commit -m docs
           printf 'https://%s.%s\n' probe nimblebrain.ai > "$doc" && git add "$doc"
           if git commit -m leak; then echo "an internal host was committed" >&2; exit 1; fi
