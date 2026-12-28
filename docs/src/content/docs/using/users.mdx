@@ -5,7 +5,7 @@ description: Create and edit users, assign roles, and manage workspace membershi
 
 import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
-NimbleBrain supports multi-user environments where each person has their own identity, conversations, and workspace memberships. User management is available with the **dev** adapter (the built-in local identity store) and with the **oidc** adapter.
+NimbleBrain supports multi-user environments where each person has their own identity, conversations, and workspace memberships. User management is available with every adapter: **dev** (the built-in local identity store), **oidc**, and **workos**.
 
 ## Auth adapters
 
@@ -39,7 +39,7 @@ A sign-in is accepted only when the token's `email_verified` claim is `true`. Th
 
 Org **admins** manage users from **Organization → Users** (`/org/users`). The page lists everyone in the organization with their display name, email, org role, and creation date, and flags deactivated users.
 
-- **Create user** — enter an email and a display name and pick a role (**Member** or **Admin**). Under `dev` and `oidc` the user is added to the local identity store; under `workos` the identity is created in WorkOS.
+- **Create user** — enter an email and a display name and pick a role (**Member** or **Admin**). Under `dev` and `oidc` the user is added to the local identity store; under `workos` the user is created in WorkOS, added to your WorkOS organization in that role, and listed here before their first sign-in. If WorkOS refuses, the page shows its reason. An email that already has a WorkOS user is refused: add that person to the organization in WorkOS.
 - **Edit** — open a user to change their display name, email, or role (**Member** or **Admin**). Each field saves when you finish with it: a name or email on Enter or when you leave the field, a role as soon as you pick it. A save raises a notice with **Undo**. A change that turns an admin into a member asks first. Deactivated users cannot be edited until they are restored.
 - **Deactivate** — asks first, then revokes the user's access at once. You cannot deactivate yourself.
 - **Restore** — re-enables a deactivated user.

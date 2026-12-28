@@ -1,4 +1,4 @@
-import { WorkOS } from "@workos-inc/node";
+import { BadRequestException, WorkOS } from "@workos-inc/node";
 import { publicOrigin } from "../../oauth/public-origin.ts";
 import { log } from "../../observability/log.ts";
 import type { WorkosAuth } from "../instance.ts";
@@ -19,7 +19,7 @@ import {
 } from "../provider.ts";
 import { REFRESH_COOKIE, readSignInCookie, SESSION_COOKIE } from "../session-cookies.ts";
 import type { OrgRole } from "../types.ts";
-import type { User, UserPreferences, UserStore } from "../user.ts";
+import { type User, UserConflictError, type UserPreferences, type UserStore } from "../user.ts";
 
 // ── JWT helpers (shared with OIDC provider — duplicated intentionally to keep providers independent) ──
 
@@ -163,8 +163,9 @@ function normalizeAdminRoleSlugs(slugs: string[] | undefined): Set<string> {
  * Handles auth code flow (redirect login), JWT verification against
  * WorkOS JWKS, and user management via the WorkOS User Management API.
  *
- * This provider does NOT use the local UserStore — WorkOS is the
- * source of truth for users.
+ * WorkOS is the source of truth for users. The local UserStore keeps a
+ * profile of each: a copy of the WorkOS fields, their preferences, and whether
+ * an admin deactivated them.
  */
 export class WorkosIdentityProvider implements IdentityProvider {
   /** Assigned in the constructor: `authorizationServer` depends on config. */
@@ -506,14 +507,40 @@ export class WorkosIdentityProvider implements IdentityProvider {
     return users;
   }
 
+  /**
+   * Create the user in WorkOS, add them to the configured organization in the
+   * role the admin picked, then store the local profile. Sign-in refuses a user
+   * with no membership, and the Users page and `add_member` read local profiles,
+   * so a user missing either could not be used. An email WorkOS already holds is
+   * refused, never added: that account may be someone's from another organization.
+   * An email a local profile holds is refused before WorkOS is asked, so creating
+   * a deactivated person again is not a way around the deactivation.
+   */
   async createUser(data: CreateUserInput): Promise<CreateUserResult> {
+    const email = data.email.toLowerCase();
+    const known = (await this.userStore?.list())?.some((u) => u.email.toLowerCase() === email);
+    if (known) throw new UserConflictError(data.email);
+
     const [firstName, ...rest] = data.displayName.split(" ");
-    const result = await this.workos.userManagement.createUser({
-      email: data.email,
-      firstName: firstName ?? data.displayName,
-      lastName: rest.length > 0 ? rest.join(" ") : undefined,
-    });
-    return { user: toUser(result) };
+    let created: Awaited<ReturnType<typeof this.workos.userManagement.createUser>>;
+    try {
+      created = await this.workos.userManagement.createUser({
+        email: data.email,
+        firstName: firstName ?? data.displayName,
+        lastName: rest.length > 0 ? rest.join(" ") : undefined,
+      });
+    } catch (err) {
+      logRefusal("createUser", err);
+      const message = refusalReasons(err).some(({ code }) => code === "email_not_available")
+        ? `A user with email "${data.email}" already exists in WorkOS. If they are not in this organization, add them to it in WorkOS.`
+        : refusalText(err);
+      throw new Error(message, { cause: err });
+    }
+
+    const orgRole = await this.joinOrganization(created.id, data.orgRole ?? "member");
+    const user = toUser(created, orgRole);
+    await this.syncLocalProfile(user.id, user);
+    return { user };
   }
 
   /**
@@ -822,6 +849,38 @@ export class WorkosIdentityProvider implements IdentityProvider {
   }
 
   /**
+   * Add a user `createUser` just made to the configured organization, and return
+   * the role they hold. With no organization every user resolves to member. When
+   * WorkOS refuses, the new user is deleted again: left behind, they could not
+   * sign in, and their email would be refused on the next try.
+   */
+  private async joinOrganization(userId: string, role: OrgRole): Promise<OrgRole> {
+    if (!this.organizationId) return "member";
+    try {
+      await this.workos.userManagement.createOrganizationMembership({
+        userId,
+        organizationId: this.organizationId,
+        roleSlug: this.roleSlugForWrite(role),
+      });
+      return role;
+    } catch (err) {
+      logRefusal("createOrganizationMembership", err);
+      const outcome = (await this.deleteUser(userId))
+        ? "No user was created."
+        : "The user was left in WorkOS: add them to the organization there.";
+      throw new Error(
+        `WorkOS did not add them to the organization: ${refusalText(err)} ${outcome}`,
+        { cause: err },
+      );
+    }
+  }
+
+  /** The WorkOS role slug that `resolveOrgRole` maps back to `role`. */
+  private roleSlugForWrite(role: OrgRole): string {
+    return role === "admin" ? this.adminRoleSlugForWrite : "member";
+  }
+
+  /**
    * Set the user's role in the configured WorkOS organization to the slug that
    * `resolveOrgRole` maps back to `role`. A membership whose slug already maps
    * to `role` is left alone, so a WorkOS `owner` slug (app `admin`) is not
@@ -847,7 +906,7 @@ export class WorkosIdentityProvider implements IdentityProvider {
     const current = slug && this.adminRoleSlugs.has(slug) ? "admin" : "member";
     if (current === role) return;
     await this.workos.userManagement.updateOrganizationMembership(membership.id, {
-      roleSlug: role === "admin" ? this.adminRoleSlugForWrite : "member",
+      roleSlug: this.roleSlugForWrite(role),
     });
   }
 
@@ -1013,6 +1072,34 @@ function audienceList(aud: unknown): string[] {
   if (typeof aud === "string") return [aud];
   if (Array.isArray(aud)) return aud.filter((a): a is string => typeof a === "string");
   return [];
+}
+
+/**
+ * The reasons WorkOS lists for refusing a request, each a code and usually a
+ * sentence for a person. The error's own `message` says only that the request
+ * failed when it carries this list. Empty for any other failure, whose
+ * `message` is the reason.
+ */
+function refusalReasons(err: unknown): Array<{ code: string; message?: string }> {
+  if (!(err instanceof BadRequestException)) return [];
+  // The SDK types the list as unknown; WorkOS's API reference gives this shape.
+  return (err.errors ?? []) as Array<{ code: string; message?: string }>;
+}
+
+/** Why WorkOS refused, for the admin who asked: its listed reasons, or the error's own message. */
+function refusalText(err: unknown): string {
+  const reasons = refusalReasons(err);
+  if (reasons.length > 0) return reasons.map(({ code, message }) => message ?? code).join(" ");
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Log a failed WorkOS call. No free text: WorkOS's message can repeat the email it was given. */
+function logRefusal(call: string, err: unknown): void {
+  log.warn(`[workos] ${call} failed`, {
+    error: err instanceof Error ? err.name : typeof err,
+    codes: refusalReasons(err).map((reason) => reason.code),
+    requestId: err instanceof Error && "requestID" in err ? err.requestID : undefined,
+  });
 }
 
 /** Map a WorkOS User object to the NimbleBrain User type. */
