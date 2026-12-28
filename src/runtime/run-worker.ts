@@ -157,6 +157,13 @@ const METER_WINDOW_MS = 31 * 24 * 60 * 60 * 1000;
 const OUTCOME_MESSAGE_MAX = 2_000;
 const MAX_TOOL_CALLS = 1_000;
 const MAX_FILES = 100;
+/**
+ * How many counted run ids the worker remembers, the oldest dropped first. A run's second end
+ * follows its first by at most the run's duration and one end's retries (a later claim sends
+ * one only when its `begin_run` answered before the first was recorded), and far fewer runs
+ * than this end in that time.
+ */
+const COUNTED_RUNS_MAX = 10_000;
 
 /** The change hint's URI for a workspace (CONTRACT.md §5.1). */
 export function dueHintUri(workspaceId: string): string {
@@ -741,12 +748,12 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
    */
   const holds = new Map<string, { workspaceId: string; release: () => void }>();
   /**
-   * Runs whose end a claim in this process still owes, by run id: a run it began, until its
-   * `end_run` returns, and any run while an `end_run` for it is being sent. A later claim of
-   * the item leaves such a run to that claim: the implementation acknowledges every end under
-   * the run's token, so a second one would count as another run.
+   * The runs counted in `nb_task_runs_total`, by run id, oldest first: the last
+   * {@link COUNTED_RUNS_MAX}. Two claims of one item can each send a run's end, and the
+   * implementation acknowledges every end under the run's token, so an acknowledgement alone
+   * does not say the run is not counted yet.
    */
-  const ending = new Set<string>();
+  const counted = new Set<string>();
   const inflight = new Set<Promise<void>>();
   /** Deliveries this process is calling now: at most {@link MAX_DELIVERIES_IN_FLIGHT}. */
   let deliveriesInFlight = 0;
@@ -1056,17 +1063,11 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
         else await settle(claim, endPendingRetryAt(), "an interrupted run is not closed yet");
         return;
       }
-      // This claim reports the run's end, whatever becomes of its lease on the way.
-      ending.add(answer.runId);
-      try {
-        const run = await runWork(workspaceId, answer, lease, (stop) => {
-          stopRun = stop;
-          if (lost) stop("lost");
-        });
-        await reportEnd(claim, workspaceId, answer, run);
-      } finally {
-        ending.delete(answer.runId);
-      }
+      const run = await runWork(workspaceId, answer, lease, (stop) => {
+        stopRun = stop;
+        if (lost) stop("lost");
+      });
+      await reportEnd(claim, workspaceId, answer, run);
     } catch (err) {
       log.error("[run-worker] run item failed", { workspaceId, error: messageOf(err) });
       await settle(claim, retryLater(), messageOf(err));
@@ -1488,8 +1489,8 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
   // ── End ────────────────────────────────────────────────────────────────────
 
   /**
-   * Report a run's end; its notices, or null when no attempt was acknowledged. An end the
-   * implementation recorded is counted, once, as the outcome it was sent.
+   * Report a run's end; its notices, or null when no attempt was acknowledged. An acknowledged
+   * end is counted, as the outcome it was sent, unless the run is counted already.
    */
   async function endRun(
     workspaceId: string,
@@ -1499,21 +1500,16 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     about: { taskId?: string; trigger?: string },
   ): Promise<RunNotice[] | null> {
     const sent = sendable(runId, outcome);
-    ending.add(runId);
-    try {
-      for (const wait of [...END_RUN_RETRY_MS, undefined]) {
-        const answer = await sendEnd(workspaceId, runId, token, sent);
-        if (answer !== "retry") {
-          if (answer.recorded) countEnd(workspaceId, runId, sent, about);
-          return answer.notices;
-        }
-        if (wait === undefined || stopped) return null;
-        await new Promise((resolve) => setTimeout(resolve, wait));
+    for (const wait of [...END_RUN_RETRY_MS, undefined]) {
+      const answer = await sendEnd(workspaceId, runId, token, sent);
+      if (answer !== "retry") {
+        if (answer.recorded) countEnd(workspaceId, runId, sent, about);
+        return answer.notices;
       }
-      return null;
-    } finally {
-      ending.delete(runId);
+      if (wait === undefined || stopped) return null;
+      await new Promise((resolve) => setTimeout(resolve, wait));
     }
+    return null;
   }
 
   /** The outcome as `end_run` sends it: one outside its schema goes as the host's own failure. */
@@ -1527,8 +1523,10 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
   }
 
   /**
-   * Count a recorded end in `nb_task_runs_total`, and log one that failed or timed out. The
-   * line carries ids and codes only: an outcome's message can hold what the run was given.
+   * Count a run whose end is recorded in `nb_task_runs_total`, and log one that failed or
+   * timed out: once per run id, at the first end acknowledged for it, since a later one under
+   * the same token is acknowledged without being recorded. The line carries ids and codes
+   * only: an outcome's message can hold what the run was given.
    */
   function countEnd(
     workspaceId: string,
@@ -1536,6 +1534,14 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     outcome: RunOutcome,
     about: { taskId?: string; trigger?: string },
   ): void {
+    if (counted.has(runId)) return;
+    counted.add(runId);
+    if (counted.size > COUNTED_RUNS_MAX) {
+      for (const oldest of counted) {
+        counted.delete(oldest);
+        break;
+      }
+    }
     const status = runStatus(outcome);
     const trigger = recordTaskRun(status, about.trigger);
     if (status !== "failure" && status !== "timeout") return;
@@ -1553,8 +1559,8 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
   }
 
   /**
-   * One `end_run`: its notices and whether this call's outcome is the one recorded, or `retry`
-   * when it may land on another attempt.
+   * One `end_run`: its notices and whether the run's end is recorded (by this call or an
+   * earlier one under its token), or `retry` when it may land on another attempt.
    */
   async function sendEnd(
     workspaceId: string,
@@ -1586,10 +1592,9 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
 
   /**
    * End an earlier claim's run that began and never reported: stop it if this
-   * process still runs it (it then reports its own end), leave it while a claim
-   * here still owes its end, else report it interrupted with what the ledger
-   * recorded for it. True once its end is acknowledged; false while it is not,
-   * so the item is claimed again.
+   * process still runs it (it then reports its own end), else report it
+   * interrupted with what the ledger recorded for it. True once its end is
+   * acknowledged; false while it is not, so the item is claimed again.
    */
   async function closeInterrupted(
     workspaceId: string,
@@ -1600,7 +1605,6 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
       here.stop("lost");
       return false;
     }
-    if (ending.has(interrupted.runId)) return false;
     const now = new Date();
     const metered = deps.metered(workspaceId, interrupted.runId, {
       from: new Date(now.getTime() - METER_WINDOW_MS).toISOString().slice(0, 10),

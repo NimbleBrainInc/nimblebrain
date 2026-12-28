@@ -257,8 +257,9 @@ export type TaskRunTrigger = (typeof TASK_RUN_TRIGGERS)[number];
  * The status is the host's reading of how the run stopped. A run that
  * completed counts `success` whatever its tool calls did; a finer verdict read
  * from them (the run list's `degraded`) is the tasks implementation's. Counted
- * by the run worker when the implementation acknowledges the run's end, so a
- * run is counted once, whether or not it had an owner to run as. No task or
+ * by the run worker per run id, at the first end the implementation
+ * acknowledges for it, so a run is counted once, whether or not it had an
+ * owner to run as and however many claims reported its end. No task or
  * workspace label: both are tenant-unbounded, and one pod per tenant already
  * attributes it; the worker's log line for a failed run names the workspace,
  * and the task when it knows it. Every series starts at 0, so `increase()`
