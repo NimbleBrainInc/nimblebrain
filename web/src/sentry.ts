@@ -1,6 +1,6 @@
 import type * as Sentry from "@sentry/react";
 import { getConfig } from "./config";
-import { withoutQuery } from "./lib/url-scrub";
+import { isHttpUrl, withoutQuery } from "./lib/url-scrub";
 
 /**
  * Sentry client-error tracking for the web app.
@@ -13,7 +13,8 @@ import { withoutQuery } from "./lib/url-scrub";
  * Trust boundary — mirrors the server OTel rule: we stamp only `tenant_id`,
  * `workspace_id`, and an opaque `user.id`, and never send PII or client content
  * (email, display name, prompts, tool args/results, file contents). Enforced by
- * `sendDefaultPii: false` plus the `beforeSend` / `beforeBreadcrumb` scrubs.
+ * `sendDefaultPii: false` plus the `beforeSend` / `beforeSendTransaction` /
+ * `beforeBreadcrumb` scrubs.
  */
 
 // The Sentry SDK, supplied by the browser entry point (main.tsx → initSentry).
@@ -75,11 +76,23 @@ export function initSentry(sentry: typeof import("@sentry/react")): void {
     // auto-link into the kernel's OTLP traces; the platform ignores the headers.
     beforeSend,
     beforeBreadcrumb,
-    // Strip query strings from transaction names so workspace/conversation ids
-    // don't become span names. Inlined for the SDK's contextual typing.
+    // Strip query strings and fragments from every URL a transaction carries. The
+    // SDK reads the page's address when the page load starts, before the shell has
+    // removed `?ask=` from it, and stamps it on the root span (`contexts.trace`)
+    // and as the name of the page-load timing spans. Inlined for the SDK's
+    // contextual typing.
     beforeSendTransaction: (event) => {
       if (event.transaction) event.transaction = withoutQuery(event.transaction);
       if (event.request?.url) event.request.url = withoutQuery(event.request.url);
+      const referer = event.request?.headers?.Referer;
+      if (event.request?.headers && referer) {
+        event.request.headers.Referer = withoutQuery(referer);
+      }
+      scrubSpanData(event.contexts?.trace?.data);
+      for (const span of event.spans ?? []) {
+        if (isHttpUrl(span.description)) span.description = withoutQuery(span.description);
+        scrubSpanData(span.data);
+      }
       return event;
     },
   });
@@ -87,6 +100,21 @@ export function initSentry(sentry: typeof import("@sentry/react")): void {
   // tenant_id is a deployment constant (NB_TENANT_ID via runtime config) — stamp
   // it once. workspace_id and user are per-session (set via the helpers below).
   if (cfg.tenantId) sentry.setTag("tenant_id", cfg.tenantId);
+}
+
+/** Span attributes that hold a URL's query or fragment on its own. */
+const QUERY_ATTRIBUTES = ["http.query", "http.fragment", "url.query", "url.fragment"];
+
+/** Strip the query and fragment from every URL in a span's attributes, in place. */
+function scrubSpanData(data: Record<string, unknown> | undefined): void {
+  if (!data) return;
+  for (const key of QUERY_ATTRIBUTES) delete data[key];
+  for (const [key, value] of Object.entries(data)) {
+    // `url` is the address as the caller wrote it, so it can be relative.
+    if (isHttpUrl(value) || (key === "url" && typeof value === "string")) {
+      data[key] = withoutQuery(value);
+    }
+  }
 }
 
 /** Drop PII from the event envelope before it leaves the browser. Exported for tests. */

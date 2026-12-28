@@ -60,6 +60,15 @@ function resolvePanelWidth({
   return panelWidth;
 }
 
+/**
+ * Characters that draw nothing in the composer: Unicode tags, direction controls,
+ * zero-width and other default-ignorable code points, and control characters but
+ * tab and newlines. The joiners (ZWNJ, ZWJ) and variation selectors 1-16 stay,
+ * because emoji and some scripts are spelled with them.
+ */
+const UNSEEN_CHARACTERS =
+  /(?!\u200C|\u200D|[\uFE00-\uFE0F])\p{Default_Ignorable_Code_Point}|(?![\t\n\r])\p{Cc}/gu;
+
 export function ChatChrome() {
   const {
     panelState,
@@ -111,6 +120,9 @@ export function ChatChrome() {
     collapseOnLanding();
   }, []);
 
+  // Set by an `?ask=` link, so the focus effect below focuses the composer on a phone too.
+  const askWantsFocus = useRef(false);
+
   // `?ask=<text>`: a new chat with the text in the composer. It never sends: a
   // link that did would let any page or email make the agent act with this
   // person's tools.
@@ -127,7 +139,9 @@ export function ChatChrome() {
     openFullscreen();
     // For a panel already open, where the page's composer took focus first. A
     // closed one is inert until it opens, and the focus effect below handles it.
-    if (!isMobile) panelRef.current?.requestInputFocus();
+    // On a phone too: the page's composer, now covered, would keep the keyboard.
+    panelRef.current?.requestInputFocus();
+    askWantsFocus.current = true;
     // Read once: a reload or Back must not fill the composer again.
     params.delete("ask");
     navigate(
@@ -144,7 +158,8 @@ export function ChatChrome() {
     deepLinkHandled.current = true;
     const params = new URLSearchParams(location.search);
     const chatId = params.get("chat");
-    const text = params.get("ask");
+    // The person approves what they can read, so nothing unseen may ride along.
+    const text = params.get("ask")?.replace(UNSEEN_CHARACTERS, "");
     if (chatId) openPanel(chatId);
     else if (text?.trim()) openAsk(params, text);
   });
@@ -184,17 +199,18 @@ export function ChatChrome() {
   // toggle, ⌘J, ⌘⇧J, `?chat=` and `?ask=` links, and `openPanel` from an app or the
   // command palette. Opening is an explicit move to the chat, so it takes focus
   // even from an app iframe, which MessageInput's turn-ended refocus leaves
-  // alone. On the phone layout the composer is not focused, since that raises
-  // the on-screen keyboard over the conversation. On close, focus left inside
-  // the now-inert panel (Esc, Close, Back, ⌘J) moves to the top bar's Chat
-  // button, the control that reopens it.
+  // alone. On the phone layout only an `?ask=` link focuses the composer, since
+  // that raises the on-screen keyboard over the conversation, and a new chat has
+  // none to cover. On close, focus left inside the now-inert panel (Esc, Close,
+  // Back, ⌘J) moves to the top bar's Chat button, the control that reopens it.
   const isOpen = panelState !== "closed";
   const wasOpenRef = useRef(isOpen);
   useEffect(() => {
     const wasOpen = wasOpenRef.current;
     wasOpenRef.current = isOpen;
     if (isOpen) {
-      if (!wasOpen && !isMobile) panelRef.current?.requestInputFocus();
+      if (!wasOpen && (!isMobile || askWantsFocus.current)) panelRef.current?.requestInputFocus();
+      askWantsFocus.current = false;
       return;
     }
     if (!wasOpen) return;
