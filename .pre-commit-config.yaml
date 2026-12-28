@@ -1,0 +1,25 @@
+# Optional checks on `git commit`: CONTRIBUTING.md, "Commit checks". Nothing runs until you
+# install them, and CI runs the same checks either way.
+#
+# Only this repo's own tools, so no third-party hook repository is trusted. The format is
+# pre-commit's, which prek also reads.
+default_stages: [pre-commit]
+repos:
+  - repo: local
+    hooks:
+      # The installed copy by path, never `bunx`: with no node_modules, `bunx` runs whatever
+      # version it finds, which formats differently. biome.json decides which files count.
+      - id: biome
+        name: biome format and lint (needs `bun install`)
+        language: system
+        entry: bun node_modules/@biomejs/biome/bin/biome check --write --no-errors-on-unmatched --files-ignore-unknown=true
+        files: \.(ts|tsx|js|jsx|mjs|cjs|json|jsonc)$
+        require_serial: true
+      # Every tracked file, not the staged ones: it takes under a second, and this repo is
+      # public, so an address that is pushed stays in its history.
+      - id: internal-hosts
+        name: no internal hosts
+        language: system
+        entry: bun scripts/check-internal-hosts.ts
+        always_run: true
+        pass_filenames: false

@@ -44,6 +44,9 @@ describe("build inputs are pinned", () => {
     const versions = {
       Dockerfile: read("Dockerfile").match(/^ARG BUN_VERSION=(\S+)/m)?.[1],
       "web/Dockerfile": read("web/Dockerfile").match(/^FROM oven\/bun:([0-9.]+)-/m)?.[1],
+      "commit-checks.yml": read(".github/workflows/commit-checks.yml").match(
+        /bun-version:\s*"([^"]+)"/,
+      )?.[1],
       "docs-ci.yml": read(".github/workflows/docs-ci.yml").match(/bun-version:\s*"([^"]+)"/)?.[1],
       "docs-pages.yml": read(".github/workflows/docs-pages.yml").match(
         /bun-version:\s*"([^"]+)"/,
@@ -55,6 +58,7 @@ describe("build inputs are pinned", () => {
     expect(versions).toEqual({
       Dockerfile: ci,
       "web/Dockerfile": ci,
+      "commit-checks.yml": ci,
       "docs-ci.yml": ci,
       "docs-pages.yml": ci,
       "mcp-conformance.yml": ci,
