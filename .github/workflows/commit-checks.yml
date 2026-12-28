@@ -51,14 +51,18 @@ jobs:
         run: |
           git config user.name ci && git config user.email ci@example.com
           prek install --allow-missing-config
-          file=src/commit-check-probe.ts
+          # .mts: Biome picks its files from biome.json, not from a list of common extensions.
+          file=src/commit-check-probe.mts
           printf 'export const probe = {a:1}\n' > "$file" && git add "$file"
           if git commit -m probe; then echo "an unformatted file was committed" >&2; exit 1; fi
           git add "$file" && git commit -m probe
           test "$(git show "HEAD:$file")" = 'export const probe = { a: 1 };'
 
-          # A Markdown file, which Biome does not check: a docs-only commit gets the hostname check
-          # too. Built from parts, so this file names no internal host itself.
-          leak=commit-check-probe.md
-          printf 'https://%s.%s\n' probe nimblebrain.ai > "$leak" && git add "$leak"
+          # Markdown, which Biome does not check: a clean docs-only commit is accepted, and one
+          # with an internal host is refused. The host is built from parts, so this file names
+          # none itself.
+          doc=commit-check-probe.md
+          printf 'A probe.\n' > "$doc" && git add "$doc"
+          git commit -m docs
+          printf 'https://%s.%s\n' probe nimblebrain.ai > "$doc" && git add "$doc"
           if git commit -m leak; then echo "an internal host was committed" >&2; exit 1; fi
