@@ -17,14 +17,17 @@
 // ---------------------------------------------------------------------------
 
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import type { PluginRequestAnswer } from "../_generated/platform-schemas/plugins";
 import { useChatContext } from "../context/ChatContext";
 import { useChatPanelContext } from "../context/ChatPanelContext";
 import { useFocusedApp } from "../context/FocusedAppContext";
 import { useSidebar } from "../context/SidebarContext";
+import { useWorkspaceContext } from "../context/WorkspaceContext";
+import { setSavedConversation } from "../lib/active-conversation-storage";
 import { useIsMobile } from "../lib/hooks/use-is-mobile";
 import { matchesShortcut, SHORTCUTS } from "../lib/shortcuts";
+import { toWsId } from "../lib/workspace-slug";
 import type { ChatPanelRef } from "./ChatPanel";
 import { ChatPanel } from "./ChatPanel";
 import { ResizeHandle } from "./ResizeHandle";
@@ -57,12 +60,22 @@ function resolvePanelWidth({
   return panelWidth;
 }
 
+/**
+ * Characters that draw nothing in the composer: Unicode tags, direction controls,
+ * zero-width and other default-ignorable code points, and control characters but
+ * tab and newlines. The joiners (ZWNJ, ZWJ) and variation selectors 1-16 stay,
+ * because emoji and some scripts are spelled with them.
+ */
+const UNSEEN_CHARACTERS =
+  /(?!\u200C|\u200D|[\uFE00-\uFE0F])\p{Default_Ignorable_Code_Point}|(?![\t\n\r])\p{Cc}/gu;
+
 export function ChatChrome() {
   const {
     panelState,
     panelWidth,
     setPanelWidth,
     openPanel,
+    openFullscreen,
     closePanel,
     toggleFullscreen,
     setUnreadCount,
@@ -74,6 +87,8 @@ export function ChatChrome() {
   const sidebar = useSidebar();
   const isMobile = useIsMobile();
   const location = useLocation();
+  const navigate = useNavigate();
+  const { workspaces } = useWorkspaceContext();
   const { focusedApp } = useFocusedApp();
 
   // Collapse fullscreen when the route changes — same logic AppWithChat
@@ -105,16 +120,48 @@ export function ChatChrome() {
     collapseOnLanding();
   }, []);
 
-  // Deep-link: open chat from ?chat=<conversationId> on mount.
+  // Set by an `?ask=` link, so the focus effect below focuses the composer on a phone too.
+  const askWantsFocus = useRef(false);
+
+  // `?ask=<text>`: a new chat with the text in the composer. It never sends: a
+  // link that did would let any page or email make the agent act with this
+  // person's tools.
+  const openAsk = (params: URLSearchParams, text: string) => {
+    // A workspace the person is not in: the route guard takes them to one of
+    // theirs, and the text was not written for that one.
+    const routeWorkspaceId = toWsId(location.pathname.split("/")[2] ?? "");
+    if (!workspaces.some((w) => w.id === routeWorkspaceId)) return;
+    chat.newConversation(text);
+    // Else the first app opened reopens the last-viewed conversation over this one.
+    setSavedConversation(null);
+    // Over the main area, as a question asked on the overview opens: that page has
+    // its own composer, which holds the same unsent text.
+    openFullscreen();
+    // For a panel already open, where the page's composer took focus first. A
+    // closed one is inert until it opens, and the focus effect below handles it.
+    // On a phone too: the page's composer, now covered, would keep the keyboard.
+    panelRef.current?.requestInputFocus();
+    askWantsFocus.current = true;
+    // Read once: a reload or Back must not fill the composer again.
+    params.delete("ask");
+    navigate(
+      { pathname: location.pathname, search: params.toString(), hash: location.hash },
+      { replace: true, state: location.state },
+    );
+  };
+
+  // Deep-link on mount: ?chat=<conversationId> opens that conversation, and wins
+  // over ?ask=<text>.
   const deepLinkHandled = useRef(false);
   const openFromUrl = useEffectEvent(() => {
     if (deepLinkHandled.current) return;
     deepLinkHandled.current = true;
-    const params = new URLSearchParams(window.location.search);
+    const params = new URLSearchParams(location.search);
     const chatId = params.get("chat");
-    if (chatId) {
-      openPanel(chatId);
-    }
+    // The person approves what they can read, so hidden text must not ride along.
+    const text = params.get("ask")?.replace(UNSEEN_CHARACTERS, "");
+    if (chatId) openPanel(chatId);
+    else if (text?.trim()) openAsk(params, text);
   });
   useEffect(() => {
     openFromUrl();
@@ -149,20 +196,21 @@ export function ChatChrome() {
   // Focus follows the panel. The closed panel is inert, so nothing in it can
   // take focus; this runs after the commit that clears `inert`, which is the
   // earliest the composer can accept it. Every open path lands here — the
-  // toggle, ⌘J, ⌘⇧J, `?chat=` deep links, and `openPanel` from an app or the
+  // toggle, ⌘J, ⌘⇧J, `?chat=` and `?ask=` links, and `openPanel` from an app or the
   // command palette. Opening is an explicit move to the chat, so it takes focus
   // even from an app iframe, which MessageInput's turn-ended refocus leaves
-  // alone. On the phone layout the composer is not focused, since that raises
-  // the on-screen keyboard over the conversation. On close, focus left inside
-  // the now-inert panel (Esc, Close, Back, ⌘J) moves to the top bar's Chat
-  // button, the control that reopens it.
+  // alone. On the phone layout only an `?ask=` link focuses the composer, since
+  // that raises the on-screen keyboard over the conversation, and a new chat has
+  // none to cover. On close, focus left inside the now-inert panel (Esc, Close,
+  // Back, ⌘J) moves to the top bar's Chat button, the control that reopens it.
   const isOpen = panelState !== "closed";
   const wasOpenRef = useRef(isOpen);
   useEffect(() => {
     const wasOpen = wasOpenRef.current;
     wasOpenRef.current = isOpen;
     if (isOpen) {
-      if (!wasOpen && !isMobile) panelRef.current?.requestInputFocus();
+      if (!wasOpen && (!isMobile || askWantsFocus.current)) panelRef.current?.requestInputFocus();
+      askWantsFocus.current = false;
       return;
     }
     if (!wasOpen) return;

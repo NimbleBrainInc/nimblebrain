@@ -135,6 +135,17 @@ Each assistant response shows a token-count breakdown — input and output token
 
 Open a past conversation from the Conversations sidebar in the web UI. See [Conversations](/using/conversations) for details on history and storage.
 
+## Link to a chat
+
+A link can open the chat panel, so a calendar event, a bookmark or a document can take someone straight to it. Add one of these to a workspace's address:
+
+| Address | What it opens |
+|------|-------------------|
+| `/w/<workspace>/?ask=<text>` | A new chat with the text in the message box. Nothing is sent until you press **Enter**. |
+| `/w/<workspace>/?chat=<conversation-id>` | That conversation. It wins when a link has both. |
+
+URL-encode the text: `?ask=Show%20me%20my%20brief`. The person needs to be signed in and a member of the workspace. A link's text can be kept in browser history and server logs, so leave secrets out of it.
+
 ## What's next
 
 - [Connectors](/using/connectors) — add new capabilities to your agent
