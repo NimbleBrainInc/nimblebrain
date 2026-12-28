@@ -163,7 +163,7 @@ declaration names.**
 This decision gives a registration an address and a name and nothing else. The
 rule any answer must keep: a secret reaches a receiver through no tool a model
 can call, because a receiver's agent reads payloads written outside the
-workspace, and an agent that sets a secret an attacker knows leaves verification
+workspace, and an agent that sets a secret someone outside knows leaves verification
 on and makes forgeries read as genuine. Two shapes meet it:
 
 - the receiver's own settings view calls a tool that the catalog pins as
