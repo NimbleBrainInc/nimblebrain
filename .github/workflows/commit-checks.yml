@@ -1,0 +1,80 @@
+name: Commit checks
+
+# Runs the optional git hooks (.pre-commit-config.yaml) as a contributor's machine would, when
+# the hooks themselves change. Nothing else in CI runs that file: ci.yml runs the same tools
+# through package.json. Windows, because contributors commit from it and ci.yml has no
+# Windows job.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .pre-commit-config.yaml
+      - .github/workflows/commit-checks.yml
+      - scripts/check-internal-hosts.ts
+
+permissions:
+  contents: read
+
+jobs:
+  hooks:
+    name: Commit checks (${{ matrix.os }})
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The repo's text files are LF, and Biome reports a CRLF checkout as unformatted.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          # Same bun as ci.yml (test/unit/build-pins.test.ts checks it).
+          # renovate: datasource=github-releases depName=oven-sh/bun extractVersion=^bun-v(?<version>.+)$
+          bun-version: "1.4.5"
+      - uses: astral-sh/setup-uv@v10.4.0  # setup-uv dropped floating major tags (v8+); pin exact
+      - run: uv tool install prek==0.6.1
+
+      - name: A docs fix commits with nothing installed
+        run: |
+          git config user.name ci && git config user.email ci@example.com
+          prek install --allow-missing-config
+          # One file for each half of the Biome hook's `exclude`: Markdown, and any file in docs/.
+          printf '\nA probe.\n' >> README.md
+          printf '\n# A probe.\n' >> docs/public/robots.txt
+          git add README.md docs/public/robots.txt
+          git commit -m docs
+
+      - run: bun install --frozen-lockfile
+
+      - name: Every file passes
+        run: prek run --all-files --show-diff-on-failure
+
+      - name: A real commit is fixed, then accepted, and a leak is refused
+        run: |
+          # .mts: Biome picks its files from biome.json, not from a list of common extensions.
+          file=src/commit-check-probe.mts
+          printf 'export const probe = {a:1}\n' > "$file" && git add "$file"
+          if git commit -m probe; then echo "an unformatted file was committed" >&2; exit 1; fi
+          git add "$file" && git commit -m probe
+          test "$(git show "HEAD:$file")" = 'export const probe = { a: 1 };'
+
+          # YAML reaches the Biome hook, but Biome does not check it: a commit with nothing for
+          # Biome to do is accepted.
+          yaml=commit-check-probe.yml
+          printf 'probe: true\n' > "$yaml" && git add "$yaml"
+          git commit -m yaml
+
+          # Markdown skips the Biome hook, so only the hostname check can refuse this commit. The
+          # host is built from parts, so this file names none itself.
+          doc=commit-check-probe.md
+          printf 'https://%s.%s\n' probe nimblebrain.ai > "$doc" && git add "$doc"
+          if git commit -m leak; then echo "an internal host was committed" >&2; exit 1; fi

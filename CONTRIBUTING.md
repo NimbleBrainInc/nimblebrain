@@ -73,6 +73,30 @@ LLM evals (`test/eval/`) send real messages to Claude and assert on agent behavi
 4. Run `bun run verify` and ensure it passes cleanly.
 5. Open a pull request against `main`.
 
+## Commit checks (optional)
+
+Two quick checks can run each time you commit: Biome on the files you changed, and a check that
+no internal hostname slips into this public repo. They are off until you turn them on, and CI
+runs the same checks whether you do or not.
+
+Install [prek](https://prek.j178.dev/installation/), then run this once in your clone:
+
+```bash
+prek install --allow-missing-config
+```
+
+The flag lets you commit on branches that predate the checks. If you already use
+[pre-commit](https://pre-commit.com), it reads the same file: `pre-commit install
+--allow-missing-config`.
+
+When Biome fixes something, the commit stops so you can look at the change. Run `git add` and
+commit again. `git commit --no-verify` skips the checks once, and `prek uninstall` removes them.
+
+On Windows, clone with
+`git clone -c core.autocrlf=false https://github.com/NimbleBrainInc/nimblebrain.git`.
+Biome writes LF line endings, and with Git's default setting a file it checked can show as
+modified when nothing in it changed.
+
 ## Pull Request Guidelines
 
 - Keep PRs focused — one logical change per PR.
