@@ -1373,19 +1373,55 @@ export async function handleLogout(
 const LOGIN_FLOW_MAX_AGE_S = 600;
 /** Query marker on the redirect to the canonical authorize URL, so it is followed at most once. */
 const CANONICAL_MARKER = "canonical";
+/** The page to return to after sign-in, as the web client names it on the authorize URL. */
+const RETURN_TO_PARAM = "return_to";
+/** Longest page kept: with the state and verifier it stays under a browser's 4096-byte cookie limit. */
+const MAX_RETURN_TO_LENGTH = 2048;
+
+interface LoginFlow {
+  state: string;
+  verifier: string;
+  /** The page to return to (`/path?query`), or null for the app's root. */
+  returnTo: string | null;
+}
 
 /**
- * Read the sign-in flow (`<state>.<verifier>`) from the login cookie, or null
- * when absent or malformed. The server keeps no per-flow state: any process can
- * finish a flow, and a callback opened in a browser that did not start the flow
- * has no cookie and is refused.
+ * `value` as a page of this app (`/path?query`), or null. Anyone can write the
+ * authorize URL, so only a path on this origin is kept, read the way a browser
+ * reads a `Location`: `//host`, `/\host` and a scheme all name another origin.
+ * An API path is not a page, and returning to authorize would loop.
  */
-function readLoginFlowCookie(request: Request): { state: string; verifier: string } | null {
+function appPage(value: string | null): string | null {
+  if (!value?.startsWith("/")) return null;
+  const base = "http://app.invalid";
+  if (!URL.canParse(value, base)) return null;
+  const url = new URL(value, base);
+  const page = `${url.pathname}${url.search}`;
+  if (url.origin !== base || page === "/" || page.length > MAX_RETURN_TO_LENGTH) return null;
+  return url.pathname.startsWith("/v1/") ? null : page;
+}
+
+/**
+ * Read the sign-in flow (`<state>.<verifier>`, then `.<page>` in base64url when it
+ * returns to one) from the login cookie, or null when absent or malformed. The
+ * server keeps no per-flow state: any process can finish a flow, and a callback
+ * opened in a browser that did not start the flow has no cookie and is refused.
+ */
+function readLoginFlowCookie(request: Request): LoginFlow | null {
   const value = readSignInCookie(request, LOGIN_COOKIE);
   if (value === null) return null;
-  const [state, verifier, ...rest] = value.split(".");
+  const [state, verifier, page, ...rest] = value.split(".");
   if (!state || !verifier || rest.length > 0) return null;
-  return { state, verifier };
+  const returnTo = page ? appPage(Buffer.from(page, "base64url").toString()) : null;
+  return { state, verifier, returnTo };
+}
+
+/** Where sign-in leaves the browser: `page` on the app's origin, else its root, with `error` when it failed. */
+function landingUrl(origin: string, page: string | null, error?: string): string {
+  if (!page) return error ? `${origin}?error=${error}` : origin;
+  const url = new URL(`${origin}${page}`);
+  if (error) url.searchParams.set("error", error);
+  return url.href;
 }
 
 /** Constant-time string equality; unequal lengths compare false. */
@@ -1424,8 +1460,8 @@ function base64UrlEncode(bytes: Uint8Array): string {
 
 /**
  * Handle GET /v1/auth/authorize: generate the PKCE pair and the `state`, hand
- * both to the browser in the login cookie, and redirect to the identity
- * provider.
+ * both to the browser in the login cookie with the page to return to, and
+ * redirect to the identity provider, which is told nothing of that page.
  *
  * The flow runs on the canonical origin, where the callback and the session
  * cookie live. A request on any other host is first sent to the canonical authorize
@@ -1447,11 +1483,14 @@ export async function handleOidcAuthorize(
 
   const requestUrl = new URL(request.url);
   const canonical = publicOrigin();
+  const returnTo = appPage(requestUrl.searchParams.get(RETURN_TO_PARAM));
   if (
     requestUrl.host !== new URL(canonical).host &&
     requestUrl.searchParams.get(CANONICAL_MARKER) !== "1"
   ) {
-    return redirectTo(`${canonical}/v1/auth/authorize?${CANONICAL_MARKER}=1`);
+    const query = new URLSearchParams({ [CANONICAL_MARKER]: "1" });
+    if (returnTo) query.set(RETURN_TO_PARAM, returnTo);
+    return redirectTo(`${canonical}/v1/auth/authorize?${query}`);
   }
 
   const codeVerifier = generateCodeVerifier();
@@ -1465,10 +1504,12 @@ export async function handleOidcAuthorize(
   authUrl.searchParams.set("code_challenge", codeChallenge);
   authUrl.searchParams.set("code_challenge_method", "S256");
 
+  const flow = [state, codeVerifier];
+  if (returnTo) flow.push(Buffer.from(returnTo).toString("base64url"));
   const res = redirectTo(authUrl.toString());
   res.headers.append(
     "Set-Cookie",
-    signInCookie(LOGIN_COOKIE, `${state}.${codeVerifier}`, LOGIN_FLOW_MAX_AGE_S),
+    signInCookie(LOGIN_COOKIE, flow.join("."), LOGIN_FLOW_MAX_AGE_S),
   );
   return res;
 }
@@ -1509,7 +1550,9 @@ function mapOidcRefreshError(err: unknown): Response {
  * Handle GET /v1/auth/callback: finish the flow only in the browser that
  * started it. The login cookie's state must equal the returned `state`,
  * and the code is redeemed with the cookie's verifier. The cookie is single-use:
- * every answer clears it.
+ * every answer clears it. The browser lands on the page the flow recorded, also
+ * when the exchange fails, so trying again still leads there; a flow that does
+ * not match lands on the root.
  */
 export async function handleOidcCallback(
   request: Request,
@@ -1530,7 +1573,8 @@ export async function handleOidcCallback(
     res.headers.set("Cache-Control", "no-store");
     return res;
   };
-  const failed = () => clearFlow(redirectTo(`${fallbackRedirect}?error=auth_failed`));
+  const failed = (page: string | null = null) =>
+    clearFlow(redirectTo(landingUrl(fallbackRedirect, page, "auth_failed")));
 
   const code = url.searchParams.get("code");
   if (!code) {
@@ -1557,7 +1601,7 @@ export async function handleOidcCallback(
     // Exchange code with the PKCE verifier — provider forwards it to the authorization server
     const result = await provider.exchangeCode(code, flow.verifier);
 
-    const res = redirectTo(fallbackRedirect);
+    const res = redirectTo(landingUrl(fallbackRedirect, flow.returnTo));
     res.headers.append(
       "Set-Cookie",
       signInCookie(SESSION_COOKIE, result.accessToken, SESSION_MAX_AGE_S),
@@ -1573,7 +1617,7 @@ export async function handleOidcCallback(
     log.error("[nimblebrain] Auth callback failed", {
       error: err instanceof Error ? err.message : String(err),
     });
-    return failed();
+    return failed(flow.returnTo);
   }
 }
 

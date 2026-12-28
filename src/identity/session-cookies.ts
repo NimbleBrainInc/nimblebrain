@@ -15,7 +15,10 @@
 export const SESSION_COOKIE = "__Host-nb_session";
 /** The identity provider's refresh token: renews `SESSION_COOKIE`. */
 export const REFRESH_COOKIE = "__Host-nb_refresh";
-/** The in-progress sign-in (`<state>.<verifier>`), held by the browser that started it. */
+/**
+ * The in-progress sign-in, held by the browser that started it: `<state>.<verifier>`,
+ * then `.<page>` in base64url when it returns to one.
+ */
 export const LOGIN_COOKIE = "__Host-nb_login";
 
 /** Attributes every sign-in cookie carries; `__Host-` requires all three. */

@@ -75,7 +75,7 @@ A browser write (any method but `GET`/`HEAD`/`OPTIONS`) from another origin is r
 
 ## Redirect callbacks complete only in the browser that started them
 
-A redirect callback completes only in the browser that started it and trusts nothing in its URL but the lookup key, because that key rides in URLs others can see: connector flows bind the browser with `src/oauth/flow-binding.ts` (a random cookie whose hash the flow records) and land only what the flow recorded at initiate; sign-in binds through its own cookie.
+A redirect callback completes only in the browser that started it and trusts nothing in its URL but the lookup key, because that key rides in URLs others can see: connector flows bind the browser with `src/oauth/flow-binding.ts` (a random cookie whose hash the flow records) and land only what the flow recorded at initiate; sign-in binds through its own cookie, which also holds the page to return to (`appPage` in `handlers.ts` keeps only a page of this app, since anyone can write the authorize URL).
 
 Only this host can set a flow cookie: each one is `__Host-<name>` (`Secure`, `Path=/`, no `Domain`). `flowCookieName` in `flow-binding.ts` names it for the write and the read, so the two never drift. The connector callback URL is this host's own (`mcpAuthCallbackUrl`, `src/oauth/mcp-callback-url.ts`), so the vendor sends the browser back to the host that set the cookie.
 

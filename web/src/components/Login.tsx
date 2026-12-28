@@ -11,6 +11,21 @@ const RETRY_INTERVAL_MS = 2000;
 /** Where a browser starts sign-in: the server redirects it on to the identity provider. */
 export const SIGN_IN_PATH = "/v1/auth/authorize";
 
+/** The sign-in URL that comes back to the page in the address bar, with nothing stored in between. */
+function signInUrl(): string {
+  const page = `${window.location.pathname}${window.location.search}`;
+  return page === "/"
+    ? SIGN_IN_PATH
+    : `${SIGN_IN_PATH}?${new URLSearchParams({ return_to: page })}`;
+}
+
+/** Take a failed sign-in's marker out of the address and leave the page the person asked for. */
+function clearFailure(): void {
+  const url = new URL(window.location.href);
+  url.searchParams.delete("error");
+  window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
 /**
  * A sign-in that comes back without a session inside this window is treated as
  * a loop (a session cookie that does not stick, say), so the screen stops and
@@ -94,7 +109,7 @@ export function Login({ onLogin, navigate, firstAnswer }: LoginProps) {
   useEffect(() => {
     let cancelled = false;
 
-    if (failed) window.history.replaceState({}, "", window.location.pathname);
+    if (failed) clearFailure();
 
     // The parent's answer stands in for the first probe. It is still awaited, so
     // a run the effect's cleanup has cancelled (a StrictMode replay) acts on
@@ -115,7 +130,7 @@ export function Login({ onLogin, navigate, firstAnswer }: LoginProps) {
       }
       noteRedirect(now);
       setPhase("redirecting");
-      navigateRef.current(SIGN_IN_PATH);
+      navigateRef.current(signInUrl());
     }
 
     async function probe(): Promise<boolean> {
@@ -157,7 +172,7 @@ export function Login({ onLogin, navigate, firstAnswer }: LoginProps) {
   function handleSignIn() {
     setSigningIn(true);
     noteRedirect(Date.now());
-    navigateRef.current(SIGN_IN_PATH);
+    navigateRef.current(signInUrl());
   }
 
   if (phase !== "signIn") {

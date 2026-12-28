@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- Signing in returns to the page the link opened, instead of the start page, and so does a session that ran out ([#1141](https://github.com/NimbleBrainInc/nimblebrain/issues/1141)).
 - A scheduled task run's output, preview and deliveries carry its final message only, so a run that writes between tool calls and ends with valid JSON passes its output schema ([#2560](https://github.com/NimbleBrainInc/nimblebrain/issues/2560)).
 - A scheduled task run stopped at its duration limit keeps the last message it wrote and reads as incomplete, instead of failing with no result.
 

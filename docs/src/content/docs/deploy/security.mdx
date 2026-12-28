@@ -31,9 +31,9 @@ For the OIDC and WorkOS adapters, sign-in is an authorization-code flow, not a l
 
 <Steps>
 
-1. The web client redirects to `GET /v1/auth/authorize`, which sends the user to the configured identity provider. It sets a short-lived `__Host-nb_login` cookie (10 minutes) holding the flow's `state` and PKCE verifier. A request that reaches `authorize` on a host other than the public origin is first redirected to the public origin, where the callback lives.
+1. The web client redirects to `GET /v1/auth/authorize`, which sends the user to the configured identity provider. It sets a short-lived `__Host-nb_login` cookie (10 minutes) holding the flow's `state` and PKCE verifier, and the page to return to (its path and query) when there is one. A request that reaches `authorize` on a host other than the public origin is first redirected to the public origin, where the callback lives.
 2. The provider authenticates the user and redirects back to `GET /v1/auth/callback` with an authorization code.
-3. The callback completes only when the `__Host-nb_login` cookie's `state` matches the returned `state`, so a callback link opened in a browser that did not start the sign-in is refused. It exchanges the code for tokens with the cookie's verifier, clears `__Host-nb_login`, and sets the `__Host-nb_session` and `__Host-nb_refresh` cookies (see [Session cookies](#session-cookies) below). It does **not** validate a shared secret — the cookie carries the provider-issued access token. The server keeps no per-sign-in state.
+3. The callback completes only when the `__Host-nb_login` cookie's `state` matches the returned `state`, so a callback link opened in a browser that did not start the sign-in is refused. It exchanges the code for tokens with the cookie's verifier, clears `__Host-nb_login`, and sets the `__Host-nb_session` and `__Host-nb_refresh` cookies (see [Session cookies](#session-cookies) below). The browser then lands on the page the sign-in cookie named, or on `/` when it named none. The callback does **not** validate a shared secret — the cookie carries the provider-issued access token. The server keeps no per-sign-in state.
 4. Subsequent requests present either the `__Host-nb_session` cookie or an `Authorization: Bearer <token>` header. Programmatic callers (CLI, external MCP clients) use the bearer header; the browser uses the cookie.
 
 </Steps>
@@ -60,7 +60,7 @@ The OIDC/WorkOS callback (`GET /v1/auth/callback`) sets the `__Host-nb_session` 
 |---|---|---|
 | `__Host-nb_session` | The provider-issued access token | `3600` (1 hour); renewed by `POST /v1/auth/refresh` |
 | `__Host-nb_refresh` | The provider's refresh token | `2592000` (30 days) |
-| `__Host-nb_login` | The in-progress sign-in's `state` and PKCE verifier | `600` (10 minutes); cleared by the callback |
+| `__Host-nb_login` | The in-progress sign-in's `state` and PKCE verifier, then the page to return to, in base64url, when there is one | `600` (10 minutes); cleared by the callback |
 
 Every sign-in cookie carries the same attributes:
 
