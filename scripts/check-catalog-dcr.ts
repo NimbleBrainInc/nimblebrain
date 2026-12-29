@@ -43,11 +43,16 @@
  *      (`additionalAuthorizationParams`), which sign-in sends as written. An
  *      entry sign-in sends neither for is not asked. The answer is reported
  *      per entry, beside the answer step 5 got without it. A redirect back
- *      with `error=invalid_request` to `login` is one sign-in retries without
- *      it, so it passes. The vendor's own error page (a 4xx, or a redirect to
- *      a page of its own carrying `error`) never reaches that retry and fails
- *      the entry: it needs a `prompt` the vendor accepts on its entry. An
- *      error page served with a 2xx, or one a script draws, reads as accepted.
+ *      with `error=invalid_request` to `login`, carrying the request's
+ *      `state`, is one sign-in retries without it, so it passes. The vendor's
+ *      own error page (a 4xx or 5xx, or a redirect to a page of its own
+ *      carrying `error`) never reaches that retry and fails the entry: it
+ *      needs a `prompt` the vendor accepts on its entry. An error page served
+ *      with a 2xx, or one a script draws, reads as accepted. The request
+ *      differs from step 5's only in `prompt`, so the answer is the prompt's:
+ *      the scopes an entry configures and the identity scopes sign-in adds are
+ *      not sent, and a vendor that refuses the prompt only beside them is not
+ *      seen.
  *
  * Steps 4 and 5 are what catch "DCR theater" — vendors that ship the
  * RFC 7591 endpoints but enforce a parallel host allowlist that the
@@ -458,21 +463,32 @@ async function checkPrompt(
     return;
   }
   let sent: string | undefined;
+  let state: string | null;
   let answer: AuthorizeAnswer;
   try {
     const url = await authorizeUrl(discovered, clientId, redirectUri);
-    // What `redirectToAuthorization` does: an entry's own `prompt` replaces the
-    // request's, and `login` joins whatever the request already carries.
     const carried = url.searchParams.get("prompt")?.split(" ").filter(Boolean) ?? [];
-    sent = prompt.source === "entry" ? prompt.value : ["login", ...carried].join(" ");
+    sent = promptSent(prompt, carried);
+    if (sent === undefined) {
+      result.prompt = {
+        outcome: "not-asked",
+        detail: `the request already carries prompt=${carried.join(" ")}`,
+      };
+      return;
+    }
     url.searchParams.set("prompt", sent);
+    state = url.searchParams.get("state");
     answer = await sendAuthorize(url);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    result.prompt = { ...(sent ? { sent } : {}), outcome: "unverified", detail: message };
+    result.prompt = {
+      ...(sent !== undefined ? { sent } : {}),
+      outcome: "unverified",
+      detail: message,
+    };
     return;
   }
-  result.prompt = { sent, ...classifyPromptAnswer(prompt, answer, plain, redirectUri) };
+  result.prompt = { sent, ...classifyPromptAnswer(prompt, answer, plain, redirectUri, state) };
   if (result.prompt.outcome === "error-page") {
     result.pass = false;
     result.failureReason =
@@ -482,12 +498,31 @@ async function checkPrompt(
   }
 }
 
-/** Read a vendor's answer to the request that carries the sign-in prompt. */
+/**
+ * The `prompt` sign-in sends on a request that carries `carried`, as
+ * `redirectToAuthorization` sets it: an entry's own replaces the request's, and
+ * `login` joins whatever the request carries. Undefined when that is already
+ * `none` or `login`, which sign-in leaves as it is.
+ */
+function promptSent(
+  prompt: Exclude<SignInPrompt, { source: "none" }>,
+  carried: string[],
+): string | undefined {
+  if (prompt.source === "entry") return prompt.value;
+  if (carried.includes("none") || carried.includes("login")) return undefined;
+  return ["login", ...carried].join(" ");
+}
+
+/**
+ * Read a vendor's answer to the request that carries the sign-in prompt. `state`
+ * is the one that request sent.
+ */
 function classifyPromptAnswer(
   prompt: Exclude<SignInPrompt, { source: "none" }>,
   answer: AuthorizeAnswer,
   plain: AuthorizeAnswer,
   redirectUri: string,
+  state: string | null,
 ): Pick<PromptCheck, "outcome" | "detail"> {
   const got = describeAnswer(answer, redirectUri);
   const without = describeAnswer(plain, redirectUri);
@@ -504,6 +539,10 @@ function classifyPromptAnswer(
   if (!refusal.toCallback) return { outcome: "error-page", detail: got };
   // Only `login` is sign-in's own addition, so only it has a retry that leaves it out.
   if (refusal.error === "invalid_request" && prompt.source === "sign-in") {
+    // The callback finds the flow to retry by the `state` it is handed.
+    if (state === null || answer.location?.searchParams.get("state") !== state) {
+      return { outcome: "refused", detail: `${got}, without the request's state` };
+    }
     return { outcome: "retried", detail: `without it, ${without}` };
   }
   return { outcome: "refused", detail: got };
@@ -779,7 +818,9 @@ async function sendAuthorize(url: URL): Promise<AuthorizeAnswer> {
     await res.body?.cancel();
     return answer;
   }
-  const text = await res.text();
+  // The status is the answer and the text only describes it, so a body that
+  // fails or stalls reads as empty.
+  const text = await res.text().catch(() => "");
   if (res.status >= 400) {
     answer.body = text.slice(0, 200).replace(/\s+/g, " ").trim();
   } else {
