@@ -57,7 +57,11 @@ import {
   setSourceRecoveredHandler,
 } from "../connectors/runtime/pending-auth-buffer.ts";
 import type { ConnectorMcpDeps } from "../connectors/runtime/startup.ts";
-import type { ConnectorInstance, PlacementDeclaration } from "../connectors/runtime/types.ts";
+import type {
+  ConnectorInstance,
+  ConnectorRef,
+  PlacementDeclaration,
+} from "../connectors/runtime/types.ts";
 import {
   type ConnectorTeardownOutcome,
   uninstallWorkspaceConnector,
@@ -988,6 +992,10 @@ export class Runtime {
    * workspace run one after another (`reconcileRequiredPlugins`).
    */
   private readonly _requiredPasses = new Map<string, Promise<unknown>>();
+  /** In-flight catalog UI placement reconciliation and coalesced re-run flag. */
+  private _uiReconcileInFlight: Promise<void> | null = null;
+  private _uiReconcileAgain = false;
+  private _unsubscribeCatalogChanged: (() => void) | null = null;
   /** The process's one scheduler (`src/scheduling/`); see {@link getScheduler}. */
   private _scheduler: Scheduler | null = null;
   /**
@@ -1655,9 +1663,20 @@ export class Runtime {
         catalogEntries: () => rt.getConnectorCatalog().catalogEntries(),
       });
 
-      // Read every catalog's listing once in the background, so the first
-      // Browse finds a warm copy and an unreachable catalog is logged at boot.
-      void rt._catalogListings.snapshots();
+      // Reconcile installed connectors' UI placements whenever a catalog listing
+      // changes after boot (no restart or reinstall needed).
+      rt._unsubscribeCatalogChanged = rt._catalogListings.onChanged(() => {
+        void rt.reconcileCatalogUi().catch((err: unknown) => {
+          log.warn("[connectors] catalog UI reconcile failed", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+      });
+
+      // Read every catalog's listing once in the background (so the first
+      // Browse finds a warm copy and an unreachable catalog is logged at boot),
+      // and keep unpinned listings fresh on their configured refreshMinutes.
+      scheduleCatalogRefresh(rt, scheduler);
 
       // Unattended work starts once everything a run reaches is in place.
       await rt._runWorker?.start();
@@ -1681,6 +1700,8 @@ export class Runtime {
       rt._bootReady.resolve();
       return rt;
     } catch (err) {
+      rt._unsubscribeCatalogChanged?.();
+      rt._unsubscribeCatalogChanged = null;
       rt._bootReady.reject(err);
       await scheduler.stop(0);
       await stopBoundServers(rt._boundServers).catch(() => {});
@@ -6121,6 +6142,71 @@ export class Runtime {
     }
   }
 
+  /** Await an in-flight catalog UI reconcile, if one is running. */
+  async reconcileCatalogUiIfRunning(): Promise<void> {
+    await this._uiReconcileInFlight;
+  }
+
+  /**
+   * Re-derive installed workspace connectors' UI placements from the current
+   * catalog listings, updating `instance.ui` and `PlacementRegistry` and
+   * emitting `placements.changed` only for workspaces whose sanitized
+   * placements actually changed. Serialized and coalesced so concurrent catalog
+   * changes never interleave out of order.
+   */
+  reconcileCatalogUi(): Promise<void> {
+    if (this._uiReconcileInFlight) {
+      this._uiReconcileAgain = true;
+      return this._uiReconcileInFlight;
+    }
+    this._uiReconcileInFlight = (async () => {
+      do {
+        this._uiReconcileAgain = false;
+        await this.runCatalogUiReconcile();
+      } while (this._uiReconcileAgain);
+    })().finally(() => {
+      this._uiReconcileInFlight = null;
+    });
+    return this._uiReconcileInFlight;
+  }
+
+  private async runCatalogUiReconcile(): Promise<void> {
+    const instances = this.lifecycle.getInstances();
+    if (instances.length === 0) return;
+    const base = this.getConnectorCatalog();
+    const catalogs = await bootCatalogEntries(this, instances, base);
+    const rows = instances
+      .filter((inst): inst is ConnectorInstance & { ref: ConnectorRef } => inst.ref !== undefined)
+      .map((inst) => ({
+        wsId: inst.wsId,
+        serverName: inst.serverName,
+        connector: { ...inst.ref, ui: inst.ui },
+        instance: inst,
+      }));
+    const updated = withCatalogUi(rows, catalogs, (wsId, serverName, entry) =>
+      this.warnCatalogMismatch(wsId, serverName, entry),
+    );
+    const affected = new Set<string>();
+    for (let i = 0; i < rows.length; i++) {
+      const prevRow = rows[i]!;
+      const nextRow = updated[i]!;
+      if (nextRow === prevRow) continue;
+      if (
+        applyCatalogUiChange(
+          prevRow,
+          nextRow.connector.ui ?? null,
+          this.lifecycle,
+          this.placementRegistry,
+        )
+      ) {
+        affected.add(prevRow.wsId);
+      }
+    }
+    for (const wsId of affected) {
+      this.defaultEvents.emit({ type: "placements.changed", data: { wsId } });
+    }
+  }
+
   /**
    * One pass of the required reconcile (`src/tools/plugin-required.ts`): every
    * item of every `required` catalog installed in each workspace (or the ones
@@ -7434,7 +7520,10 @@ export class Runtime {
   async shutdown(): Promise<void> {
     // First: no job starts a run from here on, and a run in flight (a purge, a
     // reconcile) finishes while the sources and plugins it uses still run.
+    this._unsubscribeCatalogChanged?.();
+    this._unsubscribeCatalogChanged = null;
     await this._scheduler?.stop(SCHEDULER_STOP_GRACE_MS);
+    await this._uiReconcileInFlight;
     await Promise.all(this._requiredPasses.values());
     await this.telemetryManager.shutdown();
     // Detach the tool-set watches first: each holds a source, and through its
@@ -7554,18 +7643,66 @@ function registerPlatformPlacements(
  * each of their connectors with its stored `ui`: a bad catalog file must not
  * take every app out of the shell.
  */
+/**
+ * Warm every catalog's listing in the background and, when any catalog is
+ * unpinned, schedule `catalogs.refresh` on the runtime scheduler.
+ */
+function scheduleCatalogRefresh(rt: Runtime, scheduler: Scheduler): void {
+  const unpinned = rt._catalogListings.catalogs().filter((c) => c.sha256 === undefined);
+  if (unpinned.length === 0) {
+    void rt._catalogListings.snapshots();
+    return;
+  }
+  scheduler.register({
+    name: "catalogs.refresh",
+    atBoot: true,
+    every: Math.max(...unpinned.map((c) => c.refreshMs)),
+    jitter: 0,
+    deadlineMs: 60_000,
+    run: async () => {
+      const nextAt = await rt._catalogListings.refreshDue();
+      await rt.reconcileCatalogUiIfRunning();
+      return nextAt === undefined ? undefined : { nextAt };
+    },
+  });
+}
+
+/**
+ * Apply one refreshed catalog UI value to a still-live instance. Returns true
+ * when the instance's sanitized placements changed (so its workspace needs a
+ * `placements.changed` event).
+ */
+function applyCatalogUiChange(
+  row: { wsId: string; serverName: string; instance: ConnectorInstance },
+  nextUi: ConnectorInstance["ui"],
+  lifecycle: ConnectorLifecycleManager,
+  placementRegistry: PlacementRegistry,
+): boolean {
+  const live = lifecycle.getInstance(row.serverName, row.wsId);
+  if (!live || live !== row.instance) return false;
+  const prevSafe = sanitizePlacements(live.ui?.placements);
+  const nextSafe = sanitizePlacements(nextUi?.placements);
+  if (JSON.stringify(live.ui ?? null) !== JSON.stringify(nextUi)) {
+    lifecycle.setInstanceUi(row.serverName, row.wsId, nextUi);
+  }
+  if (JSON.stringify(prevSafe) === JSON.stringify(nextSafe)) return false;
+  if (nextSafe.length > 0) placementRegistry.register(row.serverName, nextSafe, row.wsId);
+  else placementRegistry.unregister(row.serverName, row.wsId);
+  return true;
+}
+
 async function bootCatalogEntries(
   rt: Runtime,
   entries: readonly { wsId: string }[],
+  sharing?: ConnectorCatalog,
 ): Promise<(wsId: string) => ConnectorCatalogEntry[] | null> {
   const read = async (owner?: PluginOwner): Promise<ConnectorCatalogEntry[] | null> => {
     try {
-      return await rt.getConnectorCatalog(owner).catalogEntries();
+      return await rt.getConnectorCatalog(owner, sharing ? { sharing } : {}).catalogEntries();
     } catch (err) {
-      log.warn(
-        "[connectors] catalog unreadable at boot; installed connectors keep their stored host UI",
-        { error: err instanceof Error ? err.message : String(err) },
-      );
+      log.warn("[connectors] catalog unreadable; installed connectors keep their stored host UI", {
+        error: err instanceof Error ? err.message : String(err),
+      });
       return null;
     }
   };
