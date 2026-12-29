@@ -166,6 +166,22 @@ describe("check-catalog-dcr checkEntry at /authorize", () => {
     );
   });
 
+  test("a description that spans lines is quoted on one", async () => {
+    globalThis.fetch = vendor(
+      () =>
+        new Response(null, {
+          status: 302,
+          headers: {
+            location: `${REDIRECT}?error=invalid_request&error_description=Bad+request.%0D%0A++Unknown+client.`,
+          },
+        }),
+    );
+    const r = await checkEntry(entry, REDIRECT);
+    expect(formatStatus(r)).toBe(
+      "✗ FAIL — /authorize answered with an error: HTTP 302 → our callback with error=invalid_request: Bad request. Unknown client.",
+    );
+  });
+
   test("a redirect onward that names no error passes", async () => {
     globalThis.fetch = vendor(
       () =>
@@ -524,6 +540,59 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
     expect(formatStatus(r)).toBe(
       "✗ FAIL — /authorize answers the entry's prompt=select_account with its own error page: HTTP 400: Bad prompt",
     );
+  });
+
+  describe("what the entry configures is on both requests", () => {
+    /** A vendor that grants `granted` and answers any other scope with `invalid_scope`. */
+    function grants(granted: string) {
+      const scopes: (string | null)[] = [];
+      const v = vendor(
+        ["openid", "read", "write"],
+        (_prompt, request) => {
+          const scope = request.searchParams.get("scope");
+          scopes.push(scope);
+          return scope === granted ? login() : refusal("invalid_scope", request);
+        },
+        { challenge: "read write" },
+      );
+      return { ...v, scopes };
+    }
+
+    test("requiredScopes replace the discovered scope, so a vendor that refuses the discovered ones passes", async () => {
+      const v = grants("openid read");
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(entryWith({ requiredScopes: ["openid", "read"] }), REDIRECT);
+      expect(v.scopes).toEqual(["openid read", "openid read"]);
+      expect(v.prompts).toEqual([null, "login"]);
+      expect(formatStatus(r)).toBe("✓ ok (DCR + authorize end-to-end)");
+      expect(r.prompt?.outcome).toBe("accepted");
+    });
+
+    test("an entry that configures no scopes asks for the discovered ones, and their refusal fails it", async () => {
+      const v = grants("openid read");
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(entryWith(), REDIRECT);
+      expect(v.scopes).toEqual(["read write"]);
+      expect(formatStatus(r)).toBe(
+        "✗ FAIL — /authorize answered with an error: HTTP 302 → our callback with error=invalid_scope",
+      );
+    });
+
+    test("additionalAuthorizationParams are sent, so a vendor that requires one passes", async () => {
+      const v = vendor(["openid"], (_prompt, request) =>
+        request.searchParams.get("audience") === "mcp"
+          ? login()
+          : new Response("audience is required", { status: 400 }),
+      );
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(
+        entryWith({ additionalAuthorizationParams: { audience: "mcp" } }),
+        REDIRECT,
+      );
+      expect(v.prompts).toEqual([null, "login"]);
+      expect(formatStatus(r)).toBe("✓ ok (DCR + authorize end-to-end)");
+      expect(r.prompt?.outcome).toBe("accepted");
+    });
   });
 
   test("configured scopes without openid are not asked, though the server advertises it", async () => {

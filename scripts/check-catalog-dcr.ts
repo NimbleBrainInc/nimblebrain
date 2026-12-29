@@ -27,7 +27,10 @@
  *      host (Intercom, Vercel pattern: "redirect URI ... not in the
  *      allowlist").
  *   5. **Authorize probe** — GET the `authorization_endpoint` with the
- *      client_id from step 4 and the same redirect URI. Catches
+ *      client_id from step 4, the same redirect URI, and what the entry
+ *      configures for sign-in: its `requiredScopes` in place of the
+ *      discovered scope, and its `additionalAuthorizationParams` except
+ *      `prompt`, which step 6 asks about. Catches
  *      vendors that accept DCR registration but reject the redirect
  *      URI at the authorize step (Canva pattern: "Invalid redirect
  *      URI. It must be from an allowed host."). A successful authorize
@@ -50,7 +53,7 @@
  *      needs a `prompt` the vendor accepts on its entry. An error page served
  *      with a 2xx, or one a script draws, reads as accepted. The request
  *      differs from step 5's only in `prompt`, so the answer is the prompt's:
- *      the scopes an entry configures and the identity scopes sign-in adds are
+ *      the identity scopes sign-in adds to an entry that configures none are
  *      not sent, and a vendor that refuses the prompt only beside them is not
  *      seen.
  *
@@ -375,6 +378,7 @@ export async function checkEntry(
     result.client = "metadata-document";
     result.authorizationEndpoint = asMetadata.authorization_endpoint;
     const authResult = await probeAuthorize(
+      s,
       discovered,
       clientMetadataUrl,
       redirectUri,
@@ -420,6 +424,7 @@ export async function checkEntry(
     return result;
   }
   const authResult = await probeAuthorize(
+    s,
     discovered,
     regResult.clientId,
     redirectUri,
@@ -466,7 +471,7 @@ async function checkPrompt(
   let state: string | null;
   let answer: AuthorizeAnswer;
   try {
-    const url = await authorizeUrl(discovered, clientId, redirectUri);
+    const url = await authorizeUrl(s, discovered, clientId, redirectUri);
     const carried = url.searchParams.get("prompt")?.split(" ").filter(Boolean) ?? [];
     sent = promptSent(prompt, carried);
     if (sent === undefined) {
@@ -561,8 +566,13 @@ function redirectError(
   const callback = new URL(redirectUri);
   const toCallback =
     answer.location.origin === callback.origin && answer.location.pathname === callback.pathname;
-  // Long enough for a generic preamble and the sentence after it that names the cause.
-  const description = answer.location.searchParams.get("error_description")?.slice(0, 300);
+  // One line, long enough for a generic preamble and the sentence after it that
+  // names the cause.
+  const description = answer.location.searchParams
+    .get("error_description")
+    ?.replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 300);
   return { error, toCallback, ...(description ? { description } : {}) };
 }
 
@@ -779,15 +789,23 @@ interface AuthorizeAnswer {
 }
 
 /**
- * The authorization request sign-in would send: built by the MCP SDK's
- * `startAuthorization`, as `auth()` builds it, with the discovered `resource` and
- * scope and a real PKCE pair.
+ * The authorization request sign-in sends for `s`, before any `prompt` of the
+ * entry's or of sign-in's own: built by the MCP SDK's `startAuthorization`, as
+ * `auth()` builds it, with the discovered `resource` and a real PKCE pair, and
+ * with what the entry configures, as `redirectToAuthorization` applies it. Its
+ * `requiredScopes` are the scope in place of the discovered one, and its
+ * `additionalAuthorizationParams`, apart from `prompt`, are set as written. A
+ * vendor can refuse the discovered scopes and grant the configured ones, or
+ * require a parameter, so a request without them fails an entry sign-in reaches.
  */
 async function authorizeUrl(
+  s: ServerDetail,
   discovered: Discovered,
   clientId: string,
   redirectUri: string,
 ): Promise<URL> {
+  const meta = getNimbleBrainConnectorMeta(s);
+  const scope = meta?.requiredScopes?.length ? meta.requiredScopes.join(" ") : discovered.scope;
   const { authorizationUrl } = await startAuthorization(discovered.authorizationServerUrl, {
     metadata: discovered.metadata,
     clientInformation: { client_id: clientId },
@@ -796,9 +814,14 @@ async function authorizeUrl(
     // base64url. Some vendors reject a short state as missing, which would fail
     // an entry real sign-in reaches.
     state: randomBytes(32).toString("base64url"),
-    ...(discovered.scope ? { scope: discovered.scope } : {}),
+    ...(scope ? { scope } : {}),
     ...(discovered.resource ? { resource: discovered.resource } : {}),
   });
+  for (const [key, value] of Object.entries(meta?.additionalAuthorizationParams ?? {})) {
+    // Step 6 asks about the entry's `prompt`, in a request that differs only in
+    // it, so a vendor that refuses a request for carrying no `prompt` fails here.
+    if (key !== "prompt") authorizationUrl.searchParams.set(key, value);
+  }
   return authorizationUrl;
 }
 
@@ -838,13 +861,14 @@ async function sendAuthorize(url: URL): Promise<AuthorizeAnswer> {
  * failure's wording.
  */
 async function probeAuthorize(
+  s: ServerDetail,
   discovered: Discovered,
   clientId: string,
   redirectUri: string,
   presented: "our redirect URI" | "our client metadata document",
 ): Promise<{ ok: true; answer: AuthorizeAnswer } | { ok: false; reason: string }> {
   try {
-    const answer = await sendAuthorize(await authorizeUrl(discovered, clientId, redirectUri));
+    const answer = await sendAuthorize(await authorizeUrl(s, discovered, clientId, redirectUri));
     // A bot challenge passes: the vendor never saw the request, so it is not a
     // rejection. For a registered client, registration already accepted the
     // redirect URI, which is the step most allowlists check.
