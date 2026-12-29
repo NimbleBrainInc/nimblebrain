@@ -3,7 +3,7 @@
 - Status: Proposed
 - Date: 2026-12-28
 - Serves: secure RBAC
-- Amends (on acceptance): [ADR-0007](./0007-offboarding-revokes-active-use.md) (the gate a run passes with no request also asks whether its owner is still admitted and still holds the permission), [ADR-0031](./0031-the-consent-model-reads-no-tool-annotation.md) (whether a tool may run is the caller's role as well as operator policy; it still reads no annotation), [ADR-0043](./0043-a-tool-that-acts-on-the-caller-or-the-org-needs-no-workspace.md) (an action that names its workspace in an argument is decided against that workspace), [ADR-0058](./0058-a-connector-receives-records-from-other-connectors-by-grant-not-by-scheme.md) (a connector installed by a person who cannot manage connectors starts with no record sources), [ADR-0069](./0069-a-plugin-belongs-to-a-workspace-or-a-person-and-a-personal-plugin-acts-only-where-its-owner-grants-it.md) (granting a personal plugin in a workspace needs a permission there)
+- Amends (on acceptance): [ADR-0007](./0007-offboarding-revokes-active-use.md) (the gate a run passes with no request also asks whether its owner is still admitted and still holds the permission), [ADR-0031](./0031-the-consent-model-reads-no-tool-annotation.md) (whether a tool may run is the caller's role as well as operator policy; it still reads no annotation), [ADR-0039](./0039-the-first-workspace-is-an-ordinary-workspace.md) (where the identity provider assigns roles, the person a first workspace is made for holds the role the provider says, and a workspace with no Admin gets one from the provider), [ADR-0043](./0043-a-tool-that-acts-on-the-caller-or-the-org-needs-no-workspace.md) (an action that names its workspace in an argument is decided against that workspace), [ADR-0058](./0058-a-connector-receives-records-from-other-connectors-by-grant-not-by-scheme.md) (a connector installed by a person who cannot manage connectors starts with no record sources), [ADR-0069](./0069-a-plugin-belongs-to-a-workspace-or-a-person-and-a-personal-plugin-acts-only-where-its-owner-grants-it.md) (granting a personal plugin in a workspace, and using one there, needs a permission there)
 - Related: [ADR-0004](./0004-private-by-default-visibility-is-a-field.md) (a person's own records are private by partition), [ADR-0076](./0076-the-kernel-runs-apps-through-declared-interfaces-and-knows-none-by-name.md) (apps declare, the kernel names none), [ADR-0077](./0077-everything-installed-from-a-catalog-is-a-plugin-and-its-record-says-what-it-owns.md) (the installed record), [ADR-0079](./0079-a-tool-set-to-ask-runs-only-as-the-request-a-person-approved.md) (approval of one call, a separate control), [ADR-0080](./0080-an-agent-that-does-not-promote-tools-gets-a-fixed-list-and-calls-the-rest-through-the-call-tool.md) (the call tool is unwrapped before any check)
 
 ## Context
@@ -26,8 +26,9 @@ Client is a role anyone can hold, not a kind of company.
 
 The forces that shape the answer:
 
-- **A connector's server is told the workspace, never the person.** It cannot check a
-  role, so whatever decides must be the kernel.
+- **A connector's server is told the workspace, and the person only as the owner of the
+  records a call is for.** It is told no role and holds no roster, so whatever decides
+  must be the kernel.
 - **What a server says about its own tools is untrusted** (ADR-0031). A statement that
   admits callers has to come from somewhere an operator vouched for.
 - **A workspace runs the copy of a connector's record it installed** (ADR-0077), and the
@@ -78,8 +79,9 @@ holds it, where it can.
 
 ### Whoever owns the action defines its permission
 
-One vocabulary, `<owner>:<what>.<action>`. The kernel defines the workspace's permissions,
-under the reserved `nimblebrain:` owner. Each app defines its own, under its name.
+One vocabulary: `<owner>:<what>.<action>`, and `<owner>:<action>` for an app's three base
+permissions. The kernel defines the workspace's permissions, under the reserved
+`nimblebrain:` owner. Each app defines its own, under its name.
 
 **Workspace permissions (the kernel's):**
 
@@ -90,7 +92,7 @@ under the reserved `nimblebrain:` owner. Each app defines its own, under its nam
 | `nimblebrain:connectors.install` | Install any connector the installation's catalogs offer |
 | `nimblebrain:connectors.connect` | Sign an account in to an installed connector that has none |
 | `nimblebrain:connectors.manage` | Remove a connector; update one to a newer record; set tool policy, secrets and OAuth clients; choose which connectors may pass records to which; sign out anyone's account |
-| `nimblebrain:plugins.grant` | Bring their own personal plugin into this workspace |
+| `nimblebrain:plugins.grant` | Bring their own personal plugin into this workspace, and use it there |
 | `nimblebrain:skills.write` | Write workspace skills |
 | `nimblebrain:members.manage` | The roster and its roles, within the limit under [Assigning a role](#assigning-a-role) |
 | `nimblebrain:workspace.configure` | Name, webhooks, notification routes |
@@ -105,8 +107,9 @@ under the reserved `nimblebrain:` owner. Each app defines its own, under its nam
 | named, such as an outbound app's `outbound:commitments.approve` | A distinction the app's author draws |
 
 - **An app defines permissions and requires one per tool. It grants itself nothing, defines
-  no role and never checks one.** It is told no person, and a role that belonged to one app
-  would stop being true the day a job spans two.
+  no role and never checks one.** The kernel tells it whose records a call is for, never
+  what that person holds, and a role that belonged to one app would stop being true the
+  day a job spans two.
 - **The kernel defines four base roles, in code.**
 
   | Role | Workspace permissions | Every app | Who |
@@ -131,10 +134,11 @@ under the reserved `nimblebrain:` owner. Each app defines its own, under its nam
 ### Only the kernel decides
 
 - **One function answers whether a person holds a permission in a workspace**, because
-  only the kernel knows the person. Every place that could disagree asks it: each tool
-  listing, each place a person's tool call is dispatched, each kernel tool's handler, the
-  routes that are not tool calls (starting a chat, signing a connector in, reading an app's
-  resources, prompts and completions), and the start of a run with no request.
+  only the kernel knows the person's seat and role. Every place that could disagree asks
+  it: each tool listing, each place a person's tool call is dispatched, each kernel tool's
+  handler, the routes that are not tool calls (starting a chat, signing a connector in,
+  reading an app's resources, prompts and completions), and the start of a run with no
+  request.
 - **A check fails the build when a call is dispatched outside the decision.** A rule each
   new door must remember is a rule the next door forgets.
 - **A refusal names the permission's description, never a role**, so it stays true when
@@ -149,9 +153,12 @@ under the reserved `nimblebrain:` owner. Each app defines its own, under its nam
 
 ### Seeing is open, changing is permissioned
 
-- **Anyone seated in a workspace can read it:** its skills, the assembled prompt, usage,
-  the roster and the inbox, and every app's reads. Stopping your own run needs no more than
-  a seat.
+- **Anyone seated in a workspace can read the workspace's own state:** its skills, the
+  assembled prompt, usage, the roster and the inbox. Stopping your own run needs no more
+  than a seat.
+- **An app's reads are a permission, `<app>:read`, and every base role holds it.** A
+  person whose role has one base the kernel knows reads every app. A role that holds
+  nothing reads none.
 - **The exception is a value that is itself the ability to act:** a secret, a delivery
   URL. Reading one needs the permission that governs it.
 - **Marking a notification read needs `write` on the app that raised it.** Read state is
@@ -163,8 +170,9 @@ under the reserved `nimblebrain:` owner. Each app defines its own, under its nam
 
 - **The requirement is stated beside the tool in code and generated into the app's record
   as one map, tool to permission.** One map cannot contradict itself, where two lists can.
-- **A tool nobody classified requires the app's `write`.** The default is the one that
-  admits no one a classification would have refused.
+- **A tool nobody classified requires the app's `write`.** The default never makes a tool
+  a read. It does not stand in for `manage` or a named permission: a tool that needs one
+  of those needs a classification to say so.
 - **A tool that seems to need two permissions does two things.** Split it, or name the one
   operation it performs. "Needs both" is what a role expresses.
 - **An app's resources, prompts and completions need `<app>:read`**, and must meet the
@@ -208,6 +216,9 @@ Model spend from chatting is outside this rule; the run's own budget bounds it.
   permission.** A fixed table from tool to permission cannot hold cases where one action
   is two different acts by its arguments, a first sign-in differs from a replacement, or
   the answer turns on who made the thing.
+- **A call that acts on several things is decided for each thing it acts on.** Marking
+  read notifications that two apps raised asks for each app's `write`, item by item, so
+  the resolver's answer stays one permission.
 - **A test lists every action of every kernel tool with its verdict**, so adding an action
   without deciding what it needs fails.
 - **An action that names its workspace in an argument is decided against that workspace**,
@@ -262,8 +273,11 @@ An install by a person who holds `connectors.install` and not `connectors.manage
   by partition (ADR-0004). Governing them would mean a list of exemptions, one per tool a
   restricted person still needs.
 - **Two things that look personal are not.** Unattended work needs `tasks.manage`, because
-  it spends and acts with no one present. Using a personal plugin in a workspace needs
-  `plugins.grant` there, because it is a path from the workspace to an outside system.
+  it spends and acts with no one present. Granting a personal plugin in a workspace and
+  using one there both need `plugins.grant` there, because it is a path from the workspace
+  to an outside system. Each use asks when it happens, as every check does, so a grant
+  stands only while its owner holds the permission. Ending your own grant needs no more
+  than a seat.
 
 ### Unattended work
 
@@ -284,7 +298,7 @@ Permissions answer what a person may do here. Admission is the question before i
   provider owns the fact; a second copy can only be late or wrong.
 - **It is one question on the provider interface, answerable outside a request:** is this
   user id admitted. The gate asks it beside the roster check, so every caller of the gate
-  gets it.
+  gets it, a single call made with no request as well as a run.
 - **Access follows the provider both ways.** A person removed is refused at the first run
   after the cached answer expires. A person re-added runs again the same way, with no
   admin action, because no local state changed.
@@ -348,9 +362,10 @@ How the kernel takes the answer:
   holds the permission the action needs.
 - A third role stops being a code change at every check. The checks that compare a role's
   name, the stored role type and its generated copies have to move first.
-- **Classification is real work, and unclassified means `write`.** A Client or Read-only
-  person can use nothing of an app until its reads are declared, and a connector we did not
-  write is opaque to them until its catalog entry classifies it.
+- **Classification is real work, and unclassified means `write`.** A person whose role
+  holds no `write` on an app, as Client and Read-only hold none without an extra, can use
+  nothing of it until its reads are declared, and a connector we did not write is opaque
+  to them until its catalog entry classifies it.
 - **A read is attested, not checked.** The declaration is about a tool's name when it was
   reviewed; a remote server can change what the name does. The kernel guarantees the
   declaration is honoured, not that it is true.
@@ -371,12 +386,12 @@ How the kernel takes the answer:
   less in another then needs a provider that can say a role per workspace, or an
   installation whose seats hold the role.
 - **Where the provider assigns, the kernel cannot promise a workspace an Admin.** A
-  workspace whose only members hold restricted roles has no one who can manage it until
-  the provider says otherwise.
+  workspace whose only members hold restricted roles, the first one made for a person
+  included, has no one who can manage it until the provider says otherwise.
 - **An installation whose provider cannot assign roles assigns them in the product**, as
   it does now.
-- **A person who should not see another's systems needs another workspace.** Every seat
-  reads every app, and a connection is one shared credential.
+- **A person who should not see another's systems needs another workspace.** Every base
+  role reads every app, and a connection is one shared credential.
 - **A lender can take an account back while others' work depends on it.**
 - **Unattended work depends on the identity provider being reachable.** Past the stale
   limit an outage defers every run with no request.
@@ -400,6 +415,12 @@ How the kernel takes the answer:
 - **Record-level and argument-level grants.** Permissions stop at the workspace.
 - **Seating a person before their first sign-in.** Admitting them to the org is the
   identity provider's.
+- **Whether a seated person whose role the kernel cannot read is refused the workspace's
+  own reads too.** A seat alone gives them here.
+- **Which permission marks read a notice the kernel itself raised**, which no app's
+  `write` covers.
+- **Whether an operator moving a required catalog's pin is the act that lets a loosening
+  in**, as a person with `connectors.manage` updating a connector is.
 
 ## Alternatives considered
 
@@ -407,9 +428,10 @@ How the kernel takes the answer:
   itself (ADR-0031), so a server would declare whatever admits its callers. The hint also
   answers a different question: a tool that changes nothing can still spend or reach an
   outside party.
-- **App-defined roles.** An app is told no person, so it could not enforce one. A role
-  owned by one app stops being true when a job spans two, and leads to one role per app
-  per person.
+- **App-defined roles.** An app is told whose records a call is for, never that person's
+  seat or role, so a role of its own would be a second assignment the kernel cannot see.
+  A role owned by one app stops being true when a job spans two, and leads to one role per
+  app per person.
 - **A union of bindings across scopes**, org-wide and per workspace. A restricted seat is
   then no ceiling, and explaining a decision means reading every binding a person holds.
 - **Everything a role holds defined in the identity provider**, the base included. The
