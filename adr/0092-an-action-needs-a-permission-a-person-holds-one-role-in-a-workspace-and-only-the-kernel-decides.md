@@ -36,6 +36,8 @@ The forces that shape the answer:
   depends on its arguments, on state, and on who made the thing it acts on.
 - **A person's agent, tasks and API clients act as the person.** Nothing downstream of a
   door can tell a click from the agent's call.
+- **An org manages its people in its identity provider:** who joins, who leaves, which
+  groups they are in. A second place to manage them is a second thing to keep right.
 - **Two questions come before any permission:** is this person admitted to the org at all,
   which the identity provider answers at sign-in, and are they a member of this workspace,
   which the kernel answers. A run that starts with no request passes no sign-in; the gate
@@ -47,21 +49,24 @@ The forces that shape the answer:
 role in a workspace, and the kernel alone decides whether that role holds the permission
 an action needs.**
 
-A person's membership of a workspace, with its role, is their **seat**.
+A person's membership of a workspace is their **seat**. The kernel defines what each role
+holds; the identity provider says who holds which, where it can.
 
 ### Permissions, roles and seats
 
 - **An action needs one permission, and a role is a named set of them.** A permission says
   what an action does and stays true however roles change. A role named in a tool or in a
   check bakes today's roles into every app, and the next role breaks all of them.
-- **A person holds one role per workspace, and it is the whole answer.** Nothing held
-  org-wide adds to it. "Why can this person do this?" is then one lookup, and a restricted
-  role is a ceiling by construction: under a union of grants, any other grant lifts it.
+- **A person holds one role per workspace, and it is the whole answer.** Grants are never
+  combined: whatever says the role says one. "Why can this person do this?" is then one
+  lookup, and a restricted role is a ceiling by construction: under a union of grants, any
+  other grant lifts it.
 - **Membership decides reach and the role decides action.** Seating a person and widening
   what a role holds stay separate acts.
 - **The org role keeps what it governs:** users, model configuration, and creating or
   deleting workspaces. An org admin has no bypass into a workspace, and keeps the right to
-  manage any workspace's roster. That right is the one org-scope clause in the decision.
+  manage any workspace's roster and name. That right is the one org-scope clause in the
+  decision.
 - **Roles are not ranked.** Two roles can each hold what the other lacks, so no rule may
   rest on one role being "higher".
 - **An unknown role holds nothing.** A runtime that meets a role it does not know must fail
@@ -100,7 +105,7 @@ under the reserved `nimblebrain:` owner. Each app defines its own, under its nam
 - **An app defines permissions and requires one per tool. It grants itself nothing, defines
   no role and never checks one.** It is told no person, and a role that belonged to one app
   would stop being true the day a job spans two.
-- **The kernel defines the built-in roles; an org admin defines any other.**
+- **The kernel defines the roles, in code.**
 
   | Role | Workspace permissions | Every app | Who |
   |---|---|---|---|
@@ -109,11 +114,11 @@ under the reserved `nimblebrain:` owner. Each app defines its own, under its nam
   | **Client** | chat, install, connect | read | The owner of the connected systems |
   | **Read-only** | chat | read | An observer |
 
-  A tier that is specific to one app needs no app-specific role: an org defines, say, an
-  "Outbound operator" role that holds that app's `write` and one of its named permissions.
-- **A built-in role holds an app permission as a rule in code**, "this base permission on
-  every app", so apps installed later are covered. There is no wildcard grammar to parse,
-  store or get wrong.
+  A named permission lets an app draw a line the base three do not, without the app
+  owning a role.
+- **A role holds an app permission as a rule in code**, "this base permission on every
+  app", so apps installed later are covered. There is no wildcard grammar to parse, store
+  or get wrong.
 
 ### Only the kernel decides
 
@@ -141,6 +146,8 @@ under the reserved `nimblebrain:` owner. Each app defines its own, under its nam
   a seat.
 - **The exception is a value that is itself the ability to act:** a secret, a delivery
   URL. Reading one needs the permission that governs it.
+- **Marking a notification read needs `write` on the app that raised it.** Read state is
+  shared by the workspace, and the act is on that app's item.
 - **The workspace is the sharing boundary.** Whatever is connected to it is usable by every
   run in it. People who should not see each other's systems belong in different workspaces.
 
@@ -179,6 +186,11 @@ Model spend from chatting is outside this rule; the run's own budget bounds it.
 - **A tightening is believed from the current listing as well**, by tool name, as soon as
   it is published. A statement that removes callers is safe to believe from anywhere, and
   should not wait for each workspace to update.
+- **Where the installed record and the current listing name different permissions for a
+  tool, the caller must hold both.** Roles are sets, so no permission outranks another and
+  "the stricter one" has no meaning. Holding both needs no ranking and can never loosen.
+  An update ends the difference.
+- **A connector with no installed record has no reads.**
 - **A connector we did not write is classified in its catalog entry**, with the same base
   permissions.
 
@@ -195,8 +207,15 @@ Model spend from chatting is outside this rule; the run's own budget bounds it.
 
 ### Assigning a role
 
+These rules bind the kernel where it holds the assignment (see
+[who holds a role](#the-kernel-defines-a-role-the-identity-provider-says-who-holds-it)).
+
 - **A person can assign only a role whose every permission they hold.** Otherwise
   `members.manage` is Admin by another name.
+- **The rule binds workspace authority, not org authority.** An org admin may seat a person
+  in any workspace with any role, and the act is audited. They already create workspaces,
+  so the rule would stop no escalation there, and someone must be able to seat a
+  workspace's first Admin.
 - **A workspace keeps at least one active person who holds `members.manage`.** The guard is
   stated as a permission for the same reason every check is.
 
@@ -216,6 +235,9 @@ records the person who installed it. *This account is lent to it* needs
   or reconfiguring it needs `connectors.manage`. Removal runs the app's own removal handler
   over records the workspace shares, and an update swaps the record a loosening is believed
   from.
+
+- **Installing spends nothing.** An app that can spend puts the spending behind a tool
+  with a permission of its own, so `connectors.install` is never a way to commit money.
 
 An install by a person who holds `connectors.install` and not `connectors.manage`:
 
@@ -242,6 +264,8 @@ An install by a person who holds `connectors.install` and not `connectors.manage
 - **A task's tool patterns are intersected with what its owner can call now.** A task that
   names a specific tool its owner can no longer call is skipped, not run in part. Both are
   decidable at the door, and a partial run spends and then fails.
+- **Reducing your own unattended work needs no more than a seat:** cancelling, pausing or
+  deleting your own task. A permission gates what widens or spends, and these do neither.
 
 ### Admission: is this person still in the org
 
@@ -271,13 +295,30 @@ Permissions answer what a person may do here. Admission is the question before i
 - **The local deactivation mark stays, for the product's own action** of deactivating a
   user. It is not used to mirror the provider.
 
-### Roles live in the kernel
+### The kernel defines a role, the identity provider says who holds it
 
-- **The identity provider says who is in the org and which groups they are in. The kernel
-  holds the roles, with the seat.** What a role grants then has one authority, and it does
-  not depend on which provider an installation runs.
-- **A directory group maps to a role in a workspace.** Where two groups map one person to
-  different roles, the mapping's order decides, because roles are not ranked.
+"Where do roles live" is three facts with three owners.
+
+- **What a role holds is the kernel's.** Permissions are defined by the kernel and by each
+  installed app, and that set changes with every install. A provider that defined roles
+  would need a copy of every app's permissions, kept in step by something. The runtime
+  must also run on a provider that has no roles at all.
+- **Who holds which role is the identity provider's to say, when it can.** It is a fact
+  about people, and the org already manages its people there. The provider declares
+  through a capability that it can answer, and the installation chooses to take the
+  answer from it.
+- **The kernel asks as it asks about admission:** one question on the provider interface,
+  the role this person holds in this workspace, through the same cache and the same stale
+  limit. Nothing is copied and nothing reconciles. How a provider arrives at the answer,
+  from a role on the person or from the groups they are in, is the provider's own.
+- **The answer is one role or none.** An answer the kernel cannot read as one role it
+  knows holds nothing.
+- **An installation takes the assignment from one place.** Where the provider answers, the
+  kernel stores no role. Where it cannot, the kernel keeps the role on the seat, as it
+  does for the two roles that exist. Two places would be a union again.
+- **The roster stays the kernel's under either.** Membership decides reach, and a
+  workspace is the kernel's own object.
+- **Refusing a call is the kernel's**, as everything above says.
 
 ## Consequences
 
@@ -291,7 +332,15 @@ Permissions answer what a person may do here. Admission is the question before i
 - **A read is attested, not checked.** The declaration is about a tool's name when it was
   reviewed; a remote server can change what the name does. The kernel guarantees the
   declaration is honoured, not that it is true.
-- **One role per seat costs an org one defined role per combination it wants.**
+- **A combination the roles do not cover has no role.** An app's named permission is
+  held by Admin alone until roles beyond these exist.
+- **An org with an identity provider that assigns roles manages access in one place**, and
+  the product needs no invitation, assignment or group-mapping screen of its own for it.
+  A change there takes effect when the cache next refreshes.
+- **A role is then only as available as the provider.** Past the stale limit there is no
+  verdict, as there is none for sign-in.
+- **An installation whose provider cannot assign roles assigns them in the product**, as
+  it does now.
 - **A person who should not see another's systems needs another workspace.** Every seat
   reads every app, and a connection is one shared credential.
 - **A lender can take an account back while others' work depends on it.**
@@ -307,20 +356,17 @@ Permissions answer what a person may do here. Admission is the question before i
 
 ## Not decided here
 
-- **Org-defined roles:** where a definition is stored and the screen that edits it. An
-  org admin writes them, under the same assign rule.
-- **Directory groups:** when a mapping writes a seat, and whether it creates one or only
-  sets the role where one exists.
+- **Roles an org defines for itself.** Whether there are any, and where a definition
+  would be stored, given that a provider cannot hold one without a copy of every app's
+  permissions.
+- **What a provider answers when its own records give one person several roles in a
+  workspace.** The kernel takes one role or none.
+- **How a provider's org-wide role and the org role (admin, member) sit together** on one
+  person's record.
 - **Approval of a single call** (ADR-0079).
 - **Record-level and argument-level grants.** Permissions stop at the workspace.
-- **Inviting a person and seating them before their first sign-in.**
-- **Which permission a change to shared read-state needs**, such as marking a workspace
-  notification read. It is a change to shared state.
-- **How the assign rule applies to an org admin who manages a roster without a seat.**
-- **How two named permissions compare** when the installed record and the current listing
-  name different ones, since neither is stricter by rank.
-- **Whether a connector whose install itself commits the workspace to cost** needs
-  `connectors.manage` to install.
+- **Seating a person before their first sign-in.** Admitting them to the org is the
+  identity provider's.
 
 ## Alternatives considered
 
@@ -333,9 +379,16 @@ Permissions answer what a person may do here. Admission is the question before i
   per person.
 - **A union of bindings across scopes**, org-wide and per workspace. A restricted seat is
   then no ceiling, and explaining a decision means reading every binding a person holds.
-- **Roles defined in the identity provider.** Two authorities for what a role grants:
-  revoking in one can leave it granted in the other. It also ties the model to one
-  provider's access-control features, which most providers do not have.
+- **Roles defined in the identity provider.** A role is built from permissions the
+  kernel and each installed app define, so the provider would hold a copy that every
+  install has to update, and "read on every app" cannot be written there as a rule. It
+  also ties the model to one provider's access-control features, which most providers do
+  not have.
+- **Every assignment held by the kernel.** A second place to manage people beside the
+  provider the org already uses, with its own invitations, assignment and group mapping
+  to build and keep right.
+- **Ask the provider to decide each call.** It would put the provider on the path of every
+  tool call, and it cannot know an app's permissions without the same copy.
 - **A per-workspace install list as the primary control** on what a person without
   `connectors.manage` may install. A second list to keep beside the catalog its operator
   already vouches for. The effects of an install are bounded instead, and the list stays as
@@ -350,5 +403,9 @@ Permissions answer what a person may do here. Admission is the question before i
   runs its removal handler.
 - **Believe every requirement from the installed record alone.** A tightening would then
   wait on each workspace to update.
+- **Take the stricter of the record's and the listing's requirement.** It needs an order
+  among permissions, and sets have none.
+- **A catalog flag that makes an entry installable only by a manager**, for an app whose
+  install commits cost. Simpler to hold that installing spends nothing.
 - **Govern a person's own records by role too.** It needs an exemption per tool a
   restricted person still uses, and protects nothing shared.
