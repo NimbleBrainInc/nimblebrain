@@ -855,6 +855,26 @@ describe("GET /v1/mcp-auth/callback — outcome logging (#1244)", () => {
     expect(loggedFields()).toMatchObject({ outcome: "provider_error", flowEnded: false });
   });
 
+  test("a refusal retried on the flow's fallback logs its outcome at info, with the flow id", async () => {
+    const state = "fallback-state-abcdef";
+    const retry = `https://vendor.test/authorize?state=${state}&scope=mcp+openid&client_id=cid`;
+    registerFlow(state, WS_OWNER, "granola", DEFAULT_FLOW_TTL_MS, (error) =>
+      error === "invalid_request" ? retry : null,
+    ).catch(() => {});
+
+    await app.request(
+      `http://localhost/v1/mcp-auth/callback?error=invalid_request&state=${state}`,
+      { headers: { cookie: boundCookie(state) } },
+    );
+
+    expect(warn).not.toHaveBeenCalled();
+    expect(loggedFields()).toMatchObject({
+      event: "mcp_auth.callback",
+      outcome: "login_fallback",
+      flow: state.slice(0, 8),
+    });
+  });
+
   test("a hostile error param cannot write an unbounded log field", async () => {
     const huge = "x".repeat(5000);
     await app.request(`http://localhost/v1/mcp-auth/callback?error=${huge}&state=y`);

@@ -249,7 +249,7 @@ NimbleBrain-specific fields under `_meta["ai.nimblebrain/connector"]`:
 | `defaultScope` | recommended | `"workspace"` (shared identity) or `"user"` (per-user account). Defaults to `workspace`. `auth: composio` is workspace-scope only, and `auth: smithery` installs into a workspace only. |
 | `auth` | required for `remotes[]` | `"dcr"`, `"static"` or `"provider"` (the runtime-native kinds), or the id of a configured brokered provider — `"composio"` / `"smithery"` today. See [auth kinds](/using/connectors/#the-auth-kinds). Defaults to `dcr`. An entry that names `dcr` or `static` and binds no `secretHeaders` always signs in, even when the server answers discovery and tool listing without a token; one that leaves `auth` out may connect without signing in. A brokered entry carries that provider's config **under a key of the same name** (`composio:`, `smithery:`), which is how the platform hands a provider its own coordinates without knowing their shape. |
 | `requiredScopes` | no | OAuth scopes the connection requests. When set, they are exactly the scopes on the authorize request, even where the server advertises more — use it to hold a connector to a narrower grant (read-only, no deletes). Pinning `offline_access` also asks for consent. A `dcr` client is still registered with the scopes the server advertises, so pin only scopes from that set against a server that enforces registered scope. The pin also blocks step-up: a tool the server refuses for insufficient scope fails, and on a connection holding no refresh token it sends the connector to reauthorization, where reconnecting grants the same pin. Omit it to request the scopes the server names in its challenge or advertises; a server that names none gets no `scope` at all. |
-| `additionalAuthorizationParams` | no | Extra authorize-URL params (e.g. Google's `access_type: offline`). Reserved keys (`client_id`, `state`, `redirect_uri`, `response_type`, `code_challenge`, `code_challenge_method`, `scope`, etc.) are rejected. A `prompt` set here is sent as written; see [Choosing the account at sign-in](#choosing-the-account-at-sign-in). |
+| `additionalAuthorizationParams` | no | Extra authorize-URL params (e.g. Google's `access_type: offline`). Reserved keys (`client_id`, `state`, `redirect_uri`, `response_type`, `code_challenge`, `code_challenge_method`, `scope`, etc.) are rejected. A `prompt` set here keeps the automatic `login` off the request; see [Choosing the account at sign-in](#choosing-the-account-at-sign-in). |
 | `inBandAuthErrors` | no | Text the server puts in a tool error when it rejects the access token without a 401. A matching error is handled like a 401: refresh once and retry, else the connection asks to reconnect. See [Servers that reject a token without a 401](#servers-that-reject-a-token-without-a-401). |
 | `oauthClientSetup` | required when `auth: static` | `{ portalUrl, hint, clientSecretKey }`. |
 | `secretHeaders` | no, `auth: provider` only | Header name → `{ ref: credential, key, label?, help? }`, for a connection that must present the *workspace's* own secret as well as its own credential. Resolved on every request at that workspace's scope. Only references are accepted — a literal is refused at install, naming the header. The install dialog asks the user for each value, using `label` / `help` when the entry sets them and a label derived from the key's last segment otherwise; both are display-only and never reach the transport. Nothing carries the field on any other auth kind, where it is silently ignored. See [per-workspace credentials](/config/secrets/#when-the-connection-also-has-to-say-who-is-calling). |
@@ -354,11 +354,15 @@ Set the param via `additionalAuthorizationParams`:
 
 The param is added to the authorize request only, so existing connections do **not** retroactively gain a refresh token — users must **reconnect once** after the catalog change ships.
 
+<Aside type="tip">
+  The runtime warns at connect time when a token exchange returns no refresh token: `[oauth] <connector> token exchange returned NO refresh_token …`. If you see that line — or a connector that repeatedly asks to reconnect — it's almost always a missing offline-access param.
+</Aside>
+
 ### Choosing the account at sign-in
 
 A sign-in a person starts adds `login` to the authorize request's `prompt` when the request is an OpenID Connect one: `requiredScopes` includes `openid`, or, with no `requiredScopes`, the server advertises `openid`. The server then shows its sign-in instead of resuming the session the browser holds there, so signing out and connecting again can change the account. A server that answers `invalid_request` is retried once without it.
 
-Set `prompt` in `additionalAuthorizationParams` to decide this for one connector. It is sent as written, with no `login` added:
+Set `prompt` in `additionalAuthorizationParams` to decide this for one connector. No `login` is added to it. A `requiredScopes` that pins `offline_access` still joins `consent` to it, unless it is `consent` or `none`.
 
 | `prompt` | Effect |
 |----------|--------|
@@ -366,10 +370,6 @@ Set `prompt` in `additionalAuthorizationParams` to decide this for one connector
 | `consent` | Consent only: the vendor may resume the browser's session |
 
 A vendor that shows its own error page for `prompt=login`, instead of redirecting back, never reaches the retry. Give its entry a `prompt` it accepts.
-
-<Aside type="tip">
-  The runtime warns at connect time when a token exchange returns no refresh token: `[oauth] <connector> token exchange returned NO refresh_token …`. If you see that line — or a connector that repeatedly asks to reconnect — it's almost always a missing offline-access param.
-</Aside>
 
 ### Servers that reject a token without a 401
 
