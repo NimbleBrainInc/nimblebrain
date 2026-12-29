@@ -238,9 +238,26 @@ export function BlockTimeline({
           </div>
         );
       })}
-      {isCurrentMessage && <LiveCursor streamingState={streamingState} />}
+      {isCurrentMessage && (
+        <LiveCursor streamingState={streamingState} tailText={tailTextOf(items)} />
+      )}
     </>
   );
+}
+
+/**
+ * The text the message ends in, or null while a chip at its end still shows
+ * activity. Blank text renders no item, so a message that shows nothing, or
+ * ends in finished tools, ends in "".
+ */
+function tailTextOf(items: ReadonlyArray<TimelineItem>): string | null {
+  const last = items[items.length - 1];
+  if (last === undefined) return "";
+  if (last.kind === "text") return last.text;
+  const active =
+    lastRow(last.rows)?.kind !== "tool" ||
+    collectToolCalls(last.rows).some((call) => call.status === "running");
+  return active ? null : "";
 }
 
 function lastRow(rows: ReadonlyArray<ActivityRow>): ActivityRow | undefined {
@@ -262,7 +279,9 @@ function collectToolCalls(rows: ReadonlyArray<ActivityRow>): ToolCallDisplay[] {
  * state. `streamingState` tells us which case we're in:
  *
  *   - `streaming` → text/reasoning block receiving deltas; that block's own
- *     active state covers it → cursor hides.
+ *     active state covers it → cursor hides. Text that goes quiet has no
+ *     active state left, while the model may still write a tool call or the
+ *     turn may still be ending → cursor shows "Still working…".
  *   - `working`   → a tool call has status="running"; the chip spins →
  *     cursor hides.
  *   - `thinking`  → pre-first-block warm-up; cursor shows "Thinking…".
@@ -270,8 +289,15 @@ function collectToolCalls(rows: ReadonlyArray<ActivityRow>): ToolCallDisplay[] {
  *     cursor shows "Analyzing…".
  *   - `null`      → turn done; cursor hides.
  */
-function LiveCursor({ streamingState }: { streamingState: StreamingState }) {
-  const label = liveCursorLabel(streamingState);
+function LiveCursor({
+  streamingState,
+  tailText,
+}: {
+  streamingState: StreamingState;
+  tailText: string | null;
+}) {
+  const quiet = useWentQuiet(streamingState === "streaming" ? tailText : null);
+  const label = quiet ? "Still working…" : liveCursorLabel(streamingState);
   const elapsed = useElapsedSeconds(label);
   if (label === null) return null;
   return (
@@ -283,6 +309,27 @@ function LiveCursor({ streamingState }: { streamingState: StreamingState }) {
       )}
     </div>
   );
+}
+
+/**
+ * How long text must stop growing before the cursor says the turn is still
+ * going: longer than a slow model takes between words, or the cursor flashes.
+ */
+const TEXT_QUIET_AFTER_MS = 2500;
+
+/** Whether `text` has stood unchanged for {@link TEXT_QUIET_AFTER_MS}; never for null. */
+function useWentQuiet(text: string | null): boolean {
+  const [quietText, setQuietText] = useState<string | null>(null);
+  useEffect(() => {
+    if (text === null) return;
+    const id = setTimeout(() => setQuietText(text), TEXT_QUIET_AFTER_MS);
+    return () => {
+      clearTimeout(id);
+      // The same words can come again later, and count afresh.
+      setQuietText(null);
+    };
+  }, [text]);
+  return text !== null && text === quietText;
 }
 
 /** Seconds a state must hold before the cursor starts counting out loud. */

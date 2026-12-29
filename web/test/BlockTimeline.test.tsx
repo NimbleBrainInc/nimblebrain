@@ -1,4 +1,4 @@
-import { describe, expect, it, jest } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
 import { act, fireEvent, render } from "@testing-library/react";
 import { BlockTimeline } from "../src/components/BlockTimeline.tsx";
 import type { ContentBlock, StreamingState, ToolCallDisplay } from "../src/hooks/chat-store.ts";
@@ -342,6 +342,103 @@ describe("LiveCursor", () => {
       streamingState: "streaming",
     });
     expect(liveCursorLabel(container)).toBeNull();
+  });
+
+  describe("when text stops before the turn ends", () => {
+    const tail = (value: string, streamingState: StreamingState = "streaming") => (
+      <BlockTimeline
+        blocks={[text(value)]}
+        isCurrentMessage
+        streamingState={streamingState}
+        displayDetail="balanced"
+      />
+    );
+    const wait = (ms: number) =>
+      act(() => {
+        jest.advanceTimersByTime(ms);
+      });
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it("says the turn is still going once the text has been quiet", () => {
+      const { container } = render(tail("All done."));
+      wait(2000);
+      expect(liveCursorLabel(container)).toBeNull();
+      wait(500);
+      expect(liveCursorLabel(container)).toBe("Still working…");
+    });
+
+    it("steps aside for more text, and counts the quiet afresh from it", () => {
+      const { container, rerender } = render(tail("First"));
+      wait(2500);
+      expect(liveCursorLabel(container)).toBe("Still working…");
+      rerender(tail("First, second"));
+      expect(liveCursorLabel(container)).toBeNull();
+      wait(2000);
+      rerender(tail("First, second, third"));
+      wait(2000);
+      expect(liveCursorLabel(container)).toBeNull();
+      wait(500);
+      expect(liveCursorLabel(container)).toBe("Still working…");
+    });
+
+    const stream = (...blocks: ContentBlock[]) => (
+      <BlockTimeline
+        blocks={blocks}
+        isCurrentMessage
+        streamingState="streaming"
+        displayDetail="balanced"
+      />
+    );
+
+    it("counts afresh when later text reads the same as text that went quiet", () => {
+      const { container, rerender } = render(stream(text("Let me check")));
+      wait(2500);
+      expect(liveCursorLabel(container)).toBe("Still working…");
+      const between = [text("Let me check"), reasoning("hmm")];
+      rerender(stream(...between));
+      expect(liveCursorLabel(container)).toBeNull();
+      rerender(stream(...between, text("Let me check")));
+      expect(liveCursorLabel(container)).toBeNull();
+      wait(2500);
+      expect(liveCursorLabel(container)).toBe("Still working…");
+    });
+
+    it("speaks up after blank text, which shows nothing of its own", () => {
+      const { container } = render(stream(tool(done("a", "search")), text("\n")));
+      wait(2500);
+      expect(liveCursorLabel(container)).toBe("Still working…");
+    });
+
+    it("leaves a tool that still runs to its chip, though a later one is done", () => {
+      const { container } = render(
+        stream(tool(running("a", "search")), tool(done("b", "fetch")), text("\n")),
+      );
+      wait(5000);
+      expect(liveCursorLabel(container)).toBeNull();
+    });
+
+    it("goes when the turn ends", () => {
+      const { container, rerender } = render(tail("All done."));
+      wait(2500);
+      rerender(tail("All done.", null));
+      expect(liveCursorLabel(container)).toBeNull();
+    });
+
+    it("leaves quiet reasoning to its own chip, which is still running", () => {
+      const { container } = renderTimeline({
+        blocks: [text("Let me check"), reasoning("hmm")],
+        isCurrentMessage: true,
+        streamingState: "streaming",
+      });
+      wait(5000);
+      expect(liveCursorLabel(container)).toBeNull();
+    });
   });
 
   it("hides during 'working' (tool chip is spinning)", () => {
