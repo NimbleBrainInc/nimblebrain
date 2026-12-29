@@ -364,8 +364,8 @@ How the kernel takes the answer:
   name, the stored role type and its generated copies have to move first.
 - **Classification is real work, and unclassified means `write`.** A person whose role
   holds no `write` on an app, as Client and Read-only hold none without an extra, can use
-  nothing of it until its reads are declared, and a connector we did not write is opaque
-  to them until its catalog entry classifies it.
+  none of its unclassified tools, and a connector we did not write is opaque to them until
+  its catalog entry classifies it.
 - **A read is attested, not checked.** The declaration is about a tool's name when it was
   reviewed; a remote server can change what the name does. The kernel guarantees the
   declaration is honoured, not that it is true.
