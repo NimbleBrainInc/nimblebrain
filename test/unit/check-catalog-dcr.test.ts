@@ -133,6 +133,67 @@ describe("check-catalog-dcr checkEntry at /authorize", () => {
     );
   });
 
+  test("a redirect to the vendor's own error page fails, with what the vendor said", async () => {
+    globalThis.fetch = vendor(
+      () =>
+        new Response(null, {
+          status: 302,
+          headers: {
+            location:
+              "https://mcp.example.com/error?error=invalid_request&error_description=The+redirect_uri+does+not+match",
+          },
+        }),
+    );
+    const r = await checkEntry(entry, REDIRECT);
+    expect(r.pass).toBe(false);
+    expect(r.prompt).toBeUndefined();
+    expect(formatStatus(r)).toBe(
+      "✗ FAIL — /authorize answered with an error: HTTP 302 → https://mcp.example.com/error with error=invalid_request: The redirect_uri does not match",
+    );
+  });
+
+  test("a redirect back to our callback with an error fails: nothing retries the plain request", async () => {
+    globalThis.fetch = vendor(
+      () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: `${REDIRECT}?error=unauthorized_client&state=s` },
+        }),
+    );
+    const r = await checkEntry(entry, REDIRECT);
+    expect(formatStatus(r)).toBe(
+      "✗ FAIL — /authorize answered with an error: HTTP 302 → our callback with error=unauthorized_client",
+    );
+  });
+
+  test("a description that spans lines is quoted on one", async () => {
+    globalThis.fetch = vendor(
+      () =>
+        new Response(null, {
+          status: 302,
+          headers: {
+            location: `${REDIRECT}?error=invalid_request&error_description=Bad+request.%0D%0A++Unknown+client.`,
+          },
+        }),
+    );
+    const r = await checkEntry(entry, REDIRECT);
+    expect(formatStatus(r)).toBe(
+      "✗ FAIL — /authorize answered with an error: HTTP 302 → our callback with error=invalid_request: Bad request. Unknown client.",
+    );
+  });
+
+  test("a redirect onward that names no error passes", async () => {
+    globalThis.fetch = vendor(
+      () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://mcp.example.com/login?next=%2Fauthorize" },
+        }),
+    );
+    const r = await checkEntry(entry, REDIRECT);
+    expect(formatStatus(r)).toBe("✓ ok (DCR + authorize end-to-end)");
+  });
+
   test("sends a state the length sign-in sends, so a vendor that rejects a short one passes", async () => {
     globalThis.fetch = vendor((url) => {
       const state = url.searchParams.get("state") ?? "";
@@ -208,9 +269,12 @@ describe("check-catalog-dcr signInPrompt", () => {
     });
   });
 
-  test("an entry's own prompt is the one sent", () => {
+  test("an entry's own prompt stands, so sign-in adds none", () => {
     const meta = { additionalAuthorizationParams: { prompt: "select_account" } };
-    expect(signInPrompt(meta, oidc)).toEqual({ source: "entry", value: "select_account" });
+    expect(signInPrompt(meta, oidc)).toEqual({
+      source: "none",
+      reason: "the entry's own prompt=select_account is on the authorize request",
+    });
   });
 });
 
@@ -446,23 +510,6 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
     );
   });
 
-  test("an error the plain request got too is reported, not blamed on the prompt", async () => {
-    const v = vendor(
-      ["openid"],
-      () =>
-        new Response(null, {
-          status: 302,
-          headers: { location: "https://mcp.example.com/error?error=invalid_request" },
-        }),
-    );
-    globalThis.fetch = v.fetchImpl;
-    const r = await checkEntry(entryWith(), REDIRECT);
-    expect(r.pass).toBe(true);
-    expect(formatPromptCheck(r.prompt!)).toBe(
-      "⚠ prompt=login: refused (HTTP 302 → https://mcp.example.com/error with error=invalid_request; the request without it got the same)",
-    );
-  });
-
   test("an answer that differs from the plain request's shows both", async () => {
     const v = vendor(["openid"], (prompt) =>
       prompt
@@ -501,42 +548,178 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
     expect(r.prompt).toEqual({ sent: "login", outcome: "unverified", detail: "connection reset" });
   });
 
-  test("an entry's own prompt is sent as written, with no login", async () => {
-    const v = vendor(["openid"], login);
-    globalThis.fetch = v.fetchImpl;
-    const r = await checkEntry(
-      entryWith({ additionalAuthorizationParams: { prompt: "select_account" } }),
-      REDIRECT,
-    );
-    expect(v.prompts).toEqual([null, "select_account"]);
-    expect(r.prompt?.outcome).toBe("accepted");
+  describe("an entry's own prompt is on the authorize request, the one request it gets", () => {
+    const own = entryWith({ additionalAuthorizationParams: { prompt: "select_account" } });
+
+    test("it is sent as written, with no login and no second request", async () => {
+      const v = vendor(["openid"], login);
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(own, REDIRECT);
+      expect(v.prompts).toEqual(["select_account"]);
+      expect(formatStatus(r)).toBe("✓ ok (DCR + authorize end-to-end)");
+      expect(formatPromptCheck(r.prompt!)).toBe(
+        "· not asked (the entry's own prompt=select_account is on the authorize request)",
+      );
+    });
+
+    test("a vendor that requires it passes", async () => {
+      const v = vendor(["openid"], (prompt) =>
+        prompt === "select_account" ? login() : new Response("prompt is required", { status: 400 }),
+      );
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(own, REDIRECT);
+      expect(formatStatus(r)).toBe("✓ ok (DCR + authorize end-to-end)");
+    });
+
+    test("it has no retry, so a redirect back with invalid_request fails the entry", async () => {
+      const v = vendor(["openid"], (_prompt, request) => refusal("invalid_request", request));
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(own, REDIRECT);
+      expect(v.prompts).toEqual(["select_account"]);
+      expect(formatStatus(r)).toBe(
+        "✗ FAIL — /authorize answered with an error: HTTP 302 → our callback with error=invalid_request",
+      );
+    });
+
+    test("the vendor's own error page for it fails the entry", async () => {
+      const v = vendor(["openid"], () => new Response("Bad prompt", { status: 400 }));
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(own, REDIRECT);
+      expect(formatStatus(r)).toBe(
+        "✗ FAIL — /authorize rejected our redirect URI: HTTP 400: Bad prompt",
+      );
+    });
   });
 
-  test("an entry's own prompt has no retry, so invalid_request is a refusal", async () => {
-    const v = vendor(["openid"], (prompt, request) =>
-      prompt ? refusal("invalid_request", request) : login(),
-    );
-    globalThis.fetch = v.fetchImpl;
-    const r = await checkEntry(
-      entryWith({ additionalAuthorizationParams: { prompt: "select_account" } }),
-      REDIRECT,
-    );
-    expect(r.pass).toBe(true);
-    expect(r.prompt?.outcome).toBe("refused");
+  describe("what the entry configures is on both requests", () => {
+    /** A vendor that grants `granted` and answers any other scope with `invalid_scope`. */
+    function grants(granted: string) {
+      const scopes: (string | null)[] = [];
+      const v = vendor(
+        ["openid", "read", "write"],
+        (_prompt, request) => {
+          const scope = request.searchParams.get("scope");
+          scopes.push(scope);
+          return scope === granted ? login() : refusal("invalid_scope", request);
+        },
+        { challenge: "read write" },
+      );
+      return { ...v, scopes };
+    }
+
+    test("requiredScopes replace the discovered scope, so a vendor that refuses the discovered ones passes", async () => {
+      const v = grants("openid read");
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(entryWith({ requiredScopes: ["openid", "read"] }), REDIRECT);
+      expect(v.scopes).toEqual(["openid read", "openid read"]);
+      expect(v.prompts).toEqual([null, "login"]);
+      expect(formatStatus(r)).toBe("✓ ok (DCR + authorize end-to-end)");
+      expect(r.prompt?.outcome).toBe("accepted");
+    });
+
+    test("an entry that configures no scopes asks for the discovered ones, and their refusal fails it", async () => {
+      const v = grants("openid read");
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(entryWith(), REDIRECT);
+      expect(v.scopes).toEqual(["read write"]);
+      expect(formatStatus(r)).toBe(
+        "✗ FAIL — /authorize answered with an error: HTTP 302 → our callback with error=invalid_scope",
+      );
+    });
+
+    test("additionalAuthorizationParams are sent, so a vendor that requires one passes", async () => {
+      const v = vendor(["openid"], (_prompt, request) =>
+        request.searchParams.get("audience") === "mcp"
+          ? login()
+          : new Response("audience is required", { status: 400 }),
+      );
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(
+        entryWith({ additionalAuthorizationParams: { audience: "mcp" } }),
+        REDIRECT,
+      );
+      expect(v.prompts).toEqual([null, "login"]);
+      expect(formatStatus(r)).toBe("✓ ok (DCR + authorize end-to-end)");
+      expect(r.prompt?.outcome).toBe("accepted");
+    });
   });
 
-  test("an entry's own prompt that the vendor answers with an error page fails", async () => {
-    const v = vendor(["openid"], (prompt) =>
-      prompt ? new Response("Bad prompt", { status: 400 }) : login(),
-    );
-    globalThis.fetch = v.fetchImpl;
-    const r = await checkEntry(
-      entryWith({ additionalAuthorizationParams: { prompt: "select_account" } }),
-      REDIRECT,
-    );
-    expect(formatStatus(r)).toBe(
-      "✗ FAIL — /authorize answers the entry's prompt=select_account with its own error page: HTTP 400: Bad prompt",
-    );
+  describe("scope and prompt are resolved in sign-in's order", () => {
+    /** A vendor that records each request's `scope` beside its `prompt`. */
+    function recording(scopes: string[], challenge: string) {
+      const sent: { scope: string | null; prompt: string | null }[] = [];
+      const v = vendor(
+        scopes,
+        (prompt, request) => {
+          sent.push({ scope: request.searchParams.get("scope"), prompt });
+          return login();
+        },
+        { challenge },
+      );
+      return { ...v, sent };
+    }
+
+    test("scopes pinned narrower than a discovered offline_access keep the SDK's consent", async () => {
+      const v = recording(["read"], "read offline_access");
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(entryWith({ requiredScopes: ["read"] }), REDIRECT);
+      expect(v.sent).toEqual([{ scope: "read", prompt: "consent" }]);
+      expect(r.pass).toBe(true);
+    });
+
+    test("a vendor that refuses that consent fails, as its sign-in does", async () => {
+      const v = vendor(
+        ["read"],
+        (prompt) => (prompt ? new Response("consent is not supported", { status: 400 }) : login()),
+        { challenge: "read offline_access" },
+      );
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(entryWith({ requiredScopes: ["read"] }), REDIRECT);
+      expect(formatStatus(r)).toBe(
+        "✗ FAIL — /authorize rejected our redirect URI: HTTP 400: consent is not supported",
+      );
+    });
+
+    test("a pinned offline_access joins consent to the entry's own prompt, on one request", async () => {
+      const v = recording(["read"], "read");
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(
+        entryWith({
+          requiredScopes: ["read", "offline_access"],
+          additionalAuthorizationParams: { prompt: "select_account" },
+        }),
+        REDIRECT,
+      );
+      expect(v.sent).toEqual([{ scope: "read offline_access", prompt: "select_account consent" }]);
+      expect(r.pass).toBe(true);
+    });
+
+    test("the entry's own prompt replaces the SDK's consent", async () => {
+      const v = recording(["read"], "read offline_access");
+      globalThis.fetch = v.fetchImpl;
+      await checkEntry(
+        entryWith({ additionalAuthorizationParams: { prompt: "select_account" } }),
+        REDIRECT,
+      );
+      expect(v.sent).toEqual([{ scope: "read offline_access", prompt: "select_account" }]);
+    });
+
+    test("a server that advertises offline_access is asked for it, with consent, as the SDK asks", async () => {
+      const v = recording(["read", "offline_access"], "read");
+      globalThis.fetch = v.fetchImpl;
+      await checkEntry(entryWith(), REDIRECT);
+      expect(v.sent).toEqual([{ scope: "read offline_access", prompt: "consent" }]);
+    });
+
+    test("pinned scopes on such a server keep the consent and leave offline_access out", async () => {
+      const v = recording(["read", "offline_access"], "read write");
+      globalThis.fetch = v.fetchImpl;
+      await checkEntry(entryWith({ requiredScopes: ["openid", "read"] }), REDIRECT);
+      expect(v.sent).toEqual([
+        { scope: "openid read", prompt: "consent" },
+        { scope: "openid read", prompt: "login consent" },
+      ]);
+    });
   });
 
   test("configured scopes without openid are not asked, though the server advertises it", async () => {

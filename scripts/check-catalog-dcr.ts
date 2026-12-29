@@ -27,30 +27,38 @@
  *      host (Intercom, Vercel pattern: "redirect URI ... not in the
  *      allowlist").
  *   5. **Authorize probe** — GET the `authorization_endpoint` with the
- *      client_id from step 4 and the same redirect URI. Catches
+ *      client_id from step 4, the same redirect URI, and what the entry
+ *      configures for sign-in, applied in sign-in's order: the scope the
+ *      SDK resolves and the `prompt=consent` it pairs with
+ *      `offline_access`, then the entry's `additionalAuthorizationParams`,
+ *      its own `prompt` included, then its `requiredScopes` in place of
+ *      that scope. Catches
  *      vendors that accept DCR registration but reject the redirect
  *      URI at the authorize step (Canva pattern: "Invalid redirect
  *      URI. It must be from an allowed host."). A successful authorize
  *      probe responds with a redirect (302/303) to the vendor login
  *      flow, or a 200 login page; a 4xx with a "redirect URI" error
- *      string is the trapdoor.
- *   6. **Prompt probe** — the same authorize request again, carrying the
- *      `prompt` a sign-in a person starts sends: `login` joined to it when
- *      the request is an OpenID Connect one (`requiredScopes` carry `openid`,
- *      or, with none, the server advertises it), or the entry's own `prompt`
- *      (`additionalAuthorizationParams`), which sign-in sends as written. An
- *      entry sign-in sends neither for is not asked. The answer is reported
+ *      string is the trapdoor. So is a redirect that carries `error`: to a
+ *      page of the vendor's own, where the person is left, or back to our
+ *      callback, where sign-in ends with it. Nothing retries this request.
+ *   6. **Prompt probe** — the same authorize request again, with the
+ *      `login` a sign-in a person starts joins to its `prompt` when the
+ *      request is an OpenID Connect one (`requiredScopes` carry `openid`,
+ *      or, with none, the server advertises it). `login` is the one value
+ *      sign-in can retry without. An entry that sets its own `prompt`
+ *      (`additionalAuthorizationParams`) gets no `login`, and step 5 already
+ *      sent that `prompt`, so it is not asked; nor is an entry sign-in adds
+ *      no `login` for. The answer is reported
  *      per entry, beside the answer step 5 got without it. A redirect back
- *      with `error=invalid_request` to `login`, carrying the request's
+ *      with `error=invalid_request`, carrying the request's
  *      `state`, is one sign-in retries without it, so it passes. The vendor's
  *      own error page (a 4xx or 5xx, or a redirect to a page of its own
  *      carrying `error`) never reaches that retry and fails the entry: it
- *      needs a `prompt` the vendor accepts on its entry. An error step 5 got
- *      too is not the prompt's, and is reported. An error page served with a
- *      2xx, or one a script draws, reads as accepted. The request is step
- *      5's with a `state` and PKCE challenge of its own, and no other
+ *      needs a `prompt` the vendor accepts on its entry. An error page served
+ *      with a 2xx, or one a script draws, reads as accepted. The request is
+ *      step 5's with a `state` and PKCE challenge of its own, and no other
  *      parameter but `prompt` changes, so the answer is the prompt's: the
- *      scopes an entry configures and the identity scopes sign-in adds are
+ *      identity scopes sign-in adds to an entry that configures none are
  *      not sent, and a vendor that refuses the prompt only beside them is
  *      not seen.
  *
@@ -100,6 +108,7 @@ import {
   type ServerDetail,
 } from "../src/connectors/catalog/server-detail.ts";
 import { discoverIdentityMetadata, type IdentityMetadata } from "../src/tools/oauth-identity.ts";
+import { applyConfiguredScopes } from "../src/tools/workspace-oauth-provider.ts";
 
 const REQUEST_TIMEOUT_MS = 10_000;
 
@@ -161,18 +170,16 @@ export interface CheckResult {
   prompt?: PromptCheck;
 }
 
-/** The `prompt` a sign-in a person starts puts on an entry's authorize request. */
+/** What a sign-in a person starts adds to the `prompt` of an entry's authorize request. */
 export type SignInPrompt =
   /** Sign-in joins `login` to the request's `prompt`, and retries without it on `invalid_request`. */
   | { source: "sign-in" }
-  /** The entry's own `prompt`, sent as written, with no retry. */
-  | { source: "entry"; value: string }
   /** Sign-in adds none, for `reason`. */
   | { source: "none"; reason: string };
 
 /** How a vendor answered the authorize request that carries the sign-in prompt. */
 export interface PromptCheck {
-  /** The `prompt` sent. Absent when sign-in sends none of its own. */
+  /** The `prompt` sent. Absent when sign-in adds nothing to the request's. */
   sent?: string;
   outcome:
     | "not-asked"
@@ -180,7 +187,7 @@ export interface PromptCheck {
     | "accepted"
     /** Redirected back with `error=invalid_request` to `login`: sign-in retries without it. */
     | "retried"
-    /** An error sign-in does not retry, or one the request without the prompt got too. */
+    /** Redirected back with an error sign-in does not retry. */
     | "refused"
     /** The vendor's own error page: nothing comes back, so sign-in never hears of it. */
     | "error-page"
@@ -191,7 +198,7 @@ export interface PromptCheck {
 
 /**
  * The rule `WorkspaceOAuthProvider.askForFreshLogin` applies to a sign-in a
- * person starts, read from the catalog entry: an entry's own `prompt` is sent
+ * person starts, read from the catalog entry: an entry's own `prompt` stands
  * as written, and otherwise `login` is joined when the request is an OpenID
  * Connect one. `identity` is the authorization server's identity metadata,
  * read only when the entry configures no scopes.
@@ -201,7 +208,12 @@ export function signInPrompt(
   identity: IdentityMetadata | undefined,
 ): SignInPrompt {
   const own = meta.additionalAuthorizationParams?.prompt;
-  if (own !== undefined) return { source: "entry", value: own };
+  if (own !== undefined) {
+    return {
+      source: "none",
+      reason: `the entry's own prompt=${own} is on the authorize request`,
+    };
+  }
   if (meta.requiredScopes && meta.requiredScopes.length > 0) {
     return meta.requiredScopes.includes("openid")
       ? { source: "sign-in" }
@@ -374,9 +386,15 @@ export async function checkEntry(
   ) {
     result.client = "metadata-document";
     result.authorizationEndpoint = asMetadata.authorization_endpoint;
-    const authResult = await probeAuthorize(discovered, clientMetadataUrl, redirectUri);
+    const authResult = await probeAuthorize(
+      s,
+      discovered,
+      clientMetadataUrl,
+      redirectUri,
+      "our client metadata document",
+    );
     if (!authResult.ok) {
-      result.failureReason = `/authorize rejected our client metadata document: ${authResult.message}`;
+      result.failureReason = authResult.reason;
       return result;
     }
     result.pass = true;
@@ -414,9 +432,15 @@ export async function checkEntry(
     result.pass = true;
     return result;
   }
-  const authResult = await probeAuthorize(discovered, regResult.clientId, redirectUri);
+  const authResult = await probeAuthorize(
+    s,
+    discovered,
+    regResult.clientId,
+    redirectUri,
+    "our redirect URI",
+  );
   if (!authResult.ok) {
-    result.failureReason = `/authorize rejected our redirect URI: ${authResult.message}`;
+    result.failureReason = authResult.reason;
     return result;
   }
 
@@ -429,9 +453,10 @@ export async function checkEntry(
 }
 
 /**
- * Step 6. Sends step 5's request again with the `prompt` sign-in sends for this
- * entry and records the answer on `result`, failing it when the vendor shows its
- * own error page. `plain` is step 5's answer, the request without that `prompt`.
+ * Step 6. Sends step 5's request again with the `login` sign-in joins to its
+ * `prompt` for this entry and records the answer on `result`, failing it when
+ * the vendor shows its own error page. `plain` is step 5's answer, the request
+ * without `login`.
  */
 async function checkPrompt(
   result: CheckResult,
@@ -456,16 +481,17 @@ async function checkPrompt(
   let state: string | null;
   let answer: AuthorizeAnswer;
   try {
-    const url = await authorizeUrl(discovered, clientId, redirectUri);
+    const url = await authorizeUrl(s, discovered, clientId, redirectUri);
     const carried = url.searchParams.get("prompt")?.split(" ").filter(Boolean) ?? [];
-    sent = promptSent(prompt, carried);
-    if (sent === undefined) {
+    // Sign-in leaves a request that carries `none` or `login` as it is.
+    if (carried.includes("none") || carried.includes("login")) {
       result.prompt = {
         outcome: "not-asked",
         detail: `the request already carries prompt=${carried.join(" ")}`,
       };
       return;
     }
+    sent = ["login", ...carried].join(" ");
     url.searchParams.set("prompt", sent);
     state = url.searchParams.get("state");
     answer = await sendAuthorize(url);
@@ -478,37 +504,18 @@ async function checkPrompt(
     };
     return;
   }
-  result.prompt = { sent, ...classifyPromptAnswer(prompt, answer, plain, redirectUri, state) };
+  result.prompt = { sent, ...classifyPromptAnswer(answer, plain, redirectUri, state) };
   if (result.prompt.outcome === "error-page") {
     result.pass = false;
-    result.failureReason =
-      prompt.source === "entry"
-        ? `/authorize answers the entry's prompt=${sent} with its own error page: ${describeAnswer(answer, redirectUri)}`
-        : `/authorize answers prompt=${sent} with its own error page, which sign-in's retry never sees: ${describeAnswer(answer, redirectUri)}. Set a prompt the vendor accepts in the entry's additionalAuthorizationParams`;
+    result.failureReason = `/authorize answers prompt=${sent} with its own error page, which sign-in's retry never sees: ${describeAnswer(answer, redirectUri)}. Set a prompt the vendor accepts in the entry's additionalAuthorizationParams`;
   }
 }
 
 /**
- * The `prompt` sign-in sends on a request that carries `carried`, as
- * `redirectToAuthorization` sets it: an entry's own replaces the request's, and
- * `login` joins whatever the request carries. Undefined when that is already
- * `none` or `login`, which sign-in leaves as it is.
- */
-function promptSent(
-  prompt: Exclude<SignInPrompt, { source: "none" }>,
-  carried: string[],
-): string | undefined {
-  if (prompt.source === "entry") return prompt.value;
-  if (carried.includes("none") || carried.includes("login")) return undefined;
-  return ["login", ...carried].join(" ");
-}
-
-/**
- * Read a vendor's answer to the request that carries the sign-in prompt. `state`
+ * Read a vendor's answer to the request that carries sign-in's `login`. `state`
  * is the one that request sent.
  */
 function classifyPromptAnswer(
-  prompt: Exclude<SignInPrompt, { source: "none" }>,
   answer: AuthorizeAnswer,
   plain: AuthorizeAnswer,
   redirectUri: string,
@@ -526,13 +533,9 @@ function classifyPromptAnswer(
       detail: got === without ? got : `${got}; without it, ${without}`,
     };
   }
-  // The plain request was refused the same way, so the prompt is not the cause.
-  if (got === without) {
-    return { outcome: "refused", detail: `${got}; the request without it got the same` };
-  }
   if (!refusal.toCallback) return { outcome: "error-page", detail: got };
-  // Only `login` is sign-in's own addition, so only it has a retry that leaves it out.
-  if (refusal.error === "invalid_request" && prompt.source === "sign-in") {
+  // `login` is sign-in's own addition, so sign-in retries once without it.
+  if (refusal.error === "invalid_request") {
     // The callback finds the flow to retry by the `state` it is handed.
     if (state === null || answer.location?.searchParams.get("state") !== state) {
       return { outcome: "refused", detail: `${got}, without the request's state` };
@@ -549,13 +552,20 @@ function classifyPromptAnswer(
 function redirectError(
   answer: AuthorizeAnswer,
   redirectUri: string,
-): { error: string; toCallback: boolean } | undefined {
+): { error: string; description?: string; toCallback: boolean } | undefined {
   const error = answer.location?.searchParams.get("error");
   if (!answer.location || !error) return undefined;
   const callback = new URL(redirectUri);
   const toCallback =
     answer.location.origin === callback.origin && answer.location.pathname === callback.pathname;
-  return { error, toCallback };
+  // One line, long enough for a generic preamble and the sentence after it that
+  // names the cause.
+  const description = answer.location.searchParams
+    .get("error_description")
+    ?.replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 300);
+  return { error, toCallback, ...(description ? { description } : {}) };
 }
 
 /** One answer in a line: the status, and where it redirects or what it says. */
@@ -771,15 +781,37 @@ interface AuthorizeAnswer {
 }
 
 /**
- * The authorization request sign-in would send: built by the MCP SDK's
- * `startAuthorization`, as `auth()` builds it, with the discovered `resource` and
- * scope and a real PKCE pair.
+ * The authorization request sign-in sends for `s`, before the `login` sign-in
+ * may join to its `prompt`, built in sign-in's order. The MCP SDK's
+ * `startAuthorization` builds the URL, as `auth()` does, with the discovered
+ * `resource`, a real PKCE pair, and the scope `auth()` resolves, which the SDK
+ * pairs with `prompt=consent` when it carries `offline_access`. Then, as
+ * `redirectToAuthorization` does, every `additionalAuthorizationParams` key is
+ * set as written, `prompt` included, and `applyConfiguredScopes` makes
+ * `requiredScopes` the scope and keeps the consent pairing. A vendor can refuse
+ * the discovered scopes and grant the configured ones, or require or refuse a
+ * parameter or a `prompt`, so a request built another way fails an entry
+ * sign-in reaches or passes one it does not.
  */
 async function authorizeUrl(
+  s: ServerDetail,
   discovered: Discovered,
   clientId: string,
   redirectUri: string,
 ): Promise<URL> {
+  const meta = getNimbleBrainConnectorMeta(s);
+  // The scope `auth()` resolves (its `determineScope`, which the SDK does not
+  // export): the discovered one, else the configured one, with `offline_access`
+  // joined where the server advertises it, since sign-in's client registers
+  // the `refresh_token` grant.
+  let scope = discovered.scope || meta?.requiredScopes?.join(" ") || undefined;
+  if (
+    scope &&
+    discovered.metadata.scopes_supported?.includes("offline_access") &&
+    !scope.split(" ").includes("offline_access")
+  ) {
+    scope = `${scope} offline_access`;
+  }
   const { authorizationUrl } = await startAuthorization(discovered.authorizationServerUrl, {
     metadata: discovered.metadata,
     clientInformation: { client_id: clientId },
@@ -788,9 +820,13 @@ async function authorizeUrl(
     // base64url. Some vendors reject a short state as missing, which would fail
     // an entry real sign-in reaches.
     state: randomBytes(32).toString("base64url"),
-    ...(discovered.scope ? { scope: discovered.scope } : {}),
+    ...(scope ? { scope } : {}),
     ...(discovered.resource ? { resource: discovered.resource } : {}),
   });
+  for (const [key, value] of Object.entries(meta?.additionalAuthorizationParams ?? {})) {
+    authorizationUrl.searchParams.set(key, value);
+  }
+  applyConfiguredScopes(authorizationUrl, meta?.requiredScopes);
   return authorizationUrl;
 }
 
@@ -827,26 +863,44 @@ async function sendAuthorize(url: URL): Promise<AuthorizeAnswer> {
 /**
  * Step 5's reading of the authorize answer. A spec-compliant vendor redirects to
  * a login page (302/303) or renders one (200). A vendor with a parallel host
- * allowlist returns 4xx with a "redirect URI ... not allowed" body.
+ * allowlist returns 4xx with a "redirect URI ... not allowed" body, or redirects
+ * with `error`. `presented` names what the client was identified by, for the
+ * failure's wording.
  */
 async function probeAuthorize(
+  s: ServerDetail,
   discovered: Discovered,
   clientId: string,
   redirectUri: string,
-): Promise<{ ok: true; answer: AuthorizeAnswer } | { ok: false; message: string }> {
+  presented: "our redirect URI" | "our client metadata document",
+): Promise<{ ok: true; answer: AuthorizeAnswer } | { ok: false; reason: string }> {
   try {
-    const answer = await sendAuthorize(await authorizeUrl(discovered, clientId, redirectUri));
-    // 2xx (login page) or 3xx (redirect to vendor login) = pass. A bot challenge
-    // passes too: the vendor never saw the request, so it is not a rejection. For
-    // a registered client, registration already accepted the redirect URI, which
-    // is the step most allowlists check.
-    if (answer.status < 400 || answer.challenged) return { ok: true, answer };
-    return { ok: false, message: `HTTP ${answer.status}: ${answer.body}` };
+    const answer = await sendAuthorize(await authorizeUrl(s, discovered, clientId, redirectUri));
+    // A bot challenge passes: the vendor never saw the request, so it is not a
+    // rejection. For a registered client, registration already accepted the
+    // redirect URI, which is the step most allowlists check.
+    if (answer.challenged) return { ok: true, answer };
+    if (answer.status >= 400) {
+      return {
+        ok: false,
+        reason: `/authorize rejected ${presented}: HTTP ${answer.status}: ${answer.body}`,
+      };
+    }
+    // A redirect that carries `error` is a refusal wherever it goes: the request
+    // is the one a person's sign-in sends, and nothing retries it.
+    const refusal = redirectError(answer, redirectUri);
+    if (refusal) {
+      const said = refusal.description ? `: ${refusal.description}` : "";
+      return {
+        ok: false,
+        reason: `/authorize answered with an error: ${describeAnswer(answer, redirectUri)}${said}`,
+      };
+    }
+    // 2xx (login page) or 3xx (redirect to vendor login) = pass.
+    return { ok: true, answer };
   } catch (err) {
-    return {
-      ok: false,
-      message: err instanceof Error ? err.message : String(err),
-    };
+    const message = err instanceof Error ? err.message : String(err);
+    return { ok: false, reason: `/authorize rejected ${presented}: ${message}` };
   }
 }
 
