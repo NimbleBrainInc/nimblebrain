@@ -71,6 +71,15 @@ function asMetadata(issuer: string) {
   };
 }
 
+/** A response body that fails as it is read, as a connection reset mid-page does. */
+function brokenBody(): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    start(controller) {
+      controller.error(new Error("connection reset"));
+    },
+  });
+}
+
 describe("check-catalog-dcr checkEntry at /authorize", () => {
   const origFetch = globalThis.fetch;
   afterEach(() => {
@@ -140,6 +149,18 @@ describe("check-catalog-dcr checkEntry at /authorize", () => {
     const r = await checkEntry(entry, REDIRECT);
     expect(formatStatus(r)).toBe("✓ ok (DCR + authorize end-to-end)");
   });
+
+  test("a page whose body breaks off still passes on its status", async () => {
+    globalThis.fetch = vendor(() => new Response(brokenBody(), { status: 200 }));
+    const r = await checkEntry(entry, REDIRECT);
+    expect(formatStatus(r)).toBe("✓ ok (DCR + authorize end-to-end)");
+  });
+
+  test("a 400 whose body breaks off still fails on its status", async () => {
+    globalThis.fetch = vendor(() => new Response(brokenBody(), { status: 400 }));
+    const r = await checkEntry(entry, REDIRECT);
+    expect(formatStatus(r)).toBe("✗ FAIL — /authorize rejected our redirect URI: HTTP 400: ");
+  });
 });
 
 describe("check-catalog-dcr signInPrompt", () => {
@@ -194,36 +215,49 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
     } as Parameters<typeof checkEntry>[0];
   }
 
-  /** A redirect back to our callback carrying `error`, as a spec-following refusal is. */
-  function refusal(error: string): Response {
-    return new Response(null, {
-      status: 302,
-      headers: { location: `${REDIRECT}?error=${error}&state=s` },
-    });
+  /**
+   * A redirect back to our callback carrying `error` and the `state` of
+   * `request`, as a spec-following refusal is. `state` stands in for the
+   * request's when given, and `null` leaves it out.
+   */
+  function refusal(error: string, request: URL, state?: string | null): Response {
+    const back = new URL(REDIRECT);
+    back.searchParams.set("error", error);
+    const echoed = state === undefined ? request.searchParams.get("state") : state;
+    if (echoed !== null) back.searchParams.set("state", echoed);
+    return new Response(null, { status: 302, headers: { location: back.toString() } });
   }
 
   /**
    * A vendor whose discovery and registration succeed. `scopes` is what its
    * metadata advertises; `authorize` answers /authorize given the request's
-   * `prompt`; `challenge` is the scope its 401 asks for. Records each `prompt`
-   * it was sent.
+   * `prompt` and its URL; `challenge` is the scope its 401 asks for, and
+   * `authorizationEndpoint` replaces the endpoint its metadata names. Records
+   * each `prompt` it was sent.
    */
   function vendor(
     scopes: string[],
-    authorize: (prompt: string | null) => Response,
-    challenge?: string,
+    authorize: (prompt: string | null, request: URL) => Response,
+    {
+      challenge,
+      authorizationEndpoint,
+    }: { challenge?: string; authorizationEndpoint?: string } = {},
   ) {
     const prompts: (string | null)[] = [];
     const fetchImpl = (async (input: string | URL | Request) => {
       const url = new URL(input instanceof Request ? input.url : input.toString());
       if (url.pathname === "/.well-known/oauth-authorization-server") {
-        return Response.json({ ...asMetadata(ISSUER), scopes_supported: scopes });
+        return Response.json({
+          ...asMetadata(ISSUER),
+          scopes_supported: scopes,
+          ...(authorizationEndpoint ? { authorization_endpoint: authorizationEndpoint } : {}),
+        });
       }
       if (url.pathname === "/register") return Response.json({ client_id: "probe-client" });
       if (url.pathname === "/authorize") {
         const prompt = url.searchParams.get("prompt");
         prompts.push(prompt);
-        return authorize(prompt);
+        return authorize(prompt, url);
       }
       if (url.pathname === "/mcp") {
         return new Response(null, {
@@ -254,7 +288,7 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
 
   test("login joins the prompt the request already carries", async () => {
     // The SDK pairs `offline_access` with `prompt=consent`.
-    const v = vendor(["openid", "offline_access"], login, "read offline_access");
+    const v = vendor(["openid", "offline_access"], login, { challenge: "read offline_access" });
     globalThis.fetch = v.fetchImpl;
     await checkEntry(entryWith(), REDIRECT);
     expect(v.prompts).toEqual(["consent", "login consent"]);
@@ -269,8 +303,23 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
     expect(formatPromptCheck(r.prompt!)).toBe("· not asked (the server does not advertise openid)");
   });
 
+  test("a request that already carries prompt=none is not asked, as sign-in leaves it", async () => {
+    const v = vendor(["openid"], login, {
+      authorizationEndpoint: `${ISSUER}/authorize?prompt=none`,
+    });
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entryWith(), REDIRECT);
+    expect(v.prompts).toEqual(["none"]);
+    expect(r.pass).toBe(true);
+    expect(formatPromptCheck(r.prompt!)).toBe(
+      "· not asked (the request already carries prompt=none)",
+    );
+  });
+
   test("a redirect back with invalid_request passes: sign-in retries without login", async () => {
-    const v = vendor(["openid"], (prompt) => (prompt ? refusal("invalid_request") : login()));
+    const v = vendor(["openid"], (prompt, request) =>
+      prompt ? refusal("invalid_request", request) : login(),
+    );
     globalThis.fetch = v.fetchImpl;
     const r = await checkEntry(entryWith(), REDIRECT);
     expect(r.pass).toBe(true);
@@ -281,8 +330,28 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
     );
   });
 
+  test.each([
+    ["no state", null],
+    ["another state", "not-the-request's"],
+  ])(
+    "invalid_request back with %s is a refusal: sign-in cannot find the flow to retry",
+    async (_label, state) => {
+      const v = vendor(["openid"], (prompt, request) =>
+        prompt ? refusal("invalid_request", request, state) : login(),
+      );
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(entryWith(), REDIRECT);
+      expect(r.pass).toBe(true);
+      expect(formatPromptCheck(r.prompt!)).toBe(
+        "⚠ prompt=login: refused (HTTP 302 → our callback with error=invalid_request, without the request's state)",
+      );
+    },
+  );
+
   test("a redirect back with another error is reported, not failed", async () => {
-    const v = vendor(["openid"], (prompt) => (prompt ? refusal("access_denied") : login()));
+    const v = vendor(["openid"], (prompt, request) =>
+      prompt ? refusal("access_denied", request) : login(),
+    );
     globalThis.fetch = v.fetchImpl;
     const r = await checkEntry(entryWith(), REDIRECT);
     expect(r.pass).toBe(true);
@@ -304,6 +373,18 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
     );
     expect(formatPromptCheck(r.prompt!)).toBe(
       "✗ prompt=login: the vendor's own error page (HTTP 400: Unsupported prompt value)",
+    );
+  });
+
+  test("an error page whose body breaks off still fails the entry", async () => {
+    const v = vendor(["openid"], (prompt) =>
+      prompt ? new Response(brokenBody(), { status: 400 }) : login(),
+    );
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entryWith(), REDIRECT);
+    expect(r.pass).toBe(false);
+    expect(formatPromptCheck(r.prompt!)).toBe(
+      "✗ prompt=login: the vendor's own error page (HTTP 400: )",
     );
   });
 
@@ -368,6 +449,17 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
     );
   });
 
+  test("a prompt request that fails leaves the prompt unverified", async () => {
+    const v = vendor(["openid"], (prompt) => {
+      if (prompt) throw new TypeError("connection reset");
+      return login();
+    });
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entryWith(), REDIRECT);
+    expect(r.pass).toBe(true);
+    expect(r.prompt).toEqual({ sent: "login", outcome: "unverified", detail: "connection reset" });
+  });
+
   test("an entry's own prompt is sent as written, with no login", async () => {
     const v = vendor(["openid"], login);
     globalThis.fetch = v.fetchImpl;
@@ -380,7 +472,9 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
   });
 
   test("an entry's own prompt has no retry, so invalid_request is a refusal", async () => {
-    const v = vendor(["openid"], (prompt) => (prompt ? refusal("invalid_request") : login()));
+    const v = vendor(["openid"], (prompt, request) =>
+      prompt ? refusal("invalid_request", request) : login(),
+    );
     globalThis.fetch = v.fetchImpl;
     const r = await checkEntry(
       entryWith({ additionalAuthorizationParams: { prompt: "select_account" } }),
@@ -480,6 +574,23 @@ describe("check-catalog-dcr checkEntry with a client metadata document", () => {
     const r = await checkEntry(entry, REDIRECT, DOCUMENT);
     expect(r.pass).toBe(true);
     expect(formatStatus(r)).toStartWith("⚠ ok (client metadata document; ");
+  });
+
+  test("a document client's prompt request carries the document too, and its error page fails", async () => {
+    const v = vendor(true, (url) =>
+      url.searchParams.has("prompt")
+        ? new Response("Unsupported prompt value", { status: 400 })
+        : new Response("consent", { status: 200 }),
+    );
+    globalThis.fetch = v.fetchImpl;
+    const oidc = {
+      ...entry,
+      _meta: { "ai.nimblebrain/connector": { auth: "dcr", requiredScopes: ["openid"] } },
+    } as Parameters<typeof checkEntry>[0];
+    const r = await checkEntry(oidc, REDIRECT, DOCUMENT);
+    expect(r.pass).toBe(false);
+    expect(r.prompt?.outcome).toBe("error-page");
+    expect(v.seen).toEqual({ register: 0, clientIds: [DOCUMENT, DOCUMENT] });
   });
 
   test("with no document given, the same vendor registers, and its closed registration fails", async () => {
