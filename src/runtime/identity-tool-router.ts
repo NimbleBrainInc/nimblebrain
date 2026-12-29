@@ -163,24 +163,6 @@ function buildPerCallContext(
  */
 export const NOT_AGENT_CALLABLE = "tool_not_agent_callable";
 
-/**
- * A source's own tool listing, reconnecting the source once when it cannot
- * answer. `execute` reconnects a source whose connection dropped, and reading
- * the listing first would otherwise refuse the call before that happened;
- * nothing else reconnects a personal connector. Throws when the source still
- * cannot list.
- */
-async function listingOf(
-  source: RoutedToolCall["source"],
-): ReturnType<RoutedToolCall["source"]["tools"]> {
-  try {
-    return await source.tools();
-  } catch (err) {
-    if (!(await source.ensureConnected?.())) throw err;
-    return source.tools();
-  }
-}
-
 export class IdentityToolRouter implements ToolRouter {
   private readonly identityId: string;
   private readonly workspaceId: string;
@@ -278,7 +260,7 @@ export class IdentityToolRouter implements ToolRouter {
     // grammar every door shares (`src/util/tool-name.ts`).
     const { sourcePrefix, bareToolName } = splitInnerToolName(routed.toolName);
 
-    const notCallable = await this.dispatchVisibilityDenial(routed, call.name);
+    const notCallable = await this.dispatchVisibilityDenial(routed, call.name, signal);
     if (notCallable) return notCallable;
 
     const denied =
@@ -311,17 +293,21 @@ export class IdentityToolRouter implements ToolRouter {
    * source does not list, or a source that cannot list, is an error without a
    * refusal code, so the caller's retry policy applies: a source that is
    * restarting lists nothing for a moment, and that must not end a delivery.
-   * A source that is down is reconnected before it is given up on
-   * (`listingOf`).
+   * The read recovers a lost connection or session as the call itself would
+   * (`ToolSource.toolsForCall`): reading the listing first would otherwise
+   * refuse the call before `execute` could recover, and nothing else
+   * reconnects a personal connector.
    */
   private async dispatchVisibilityDenial(
     routed: RoutedToolCall,
     name: string,
+    signal?: AbortSignal,
   ): Promise<ToolResult | null> {
     if (this.caller !== "dispatch") return null;
+    const source = routed.source;
     let listed: Awaited<ReturnType<RoutedToolCall["source"]["tools"]>>;
     try {
-      listed = await listingOf(routed.source);
+      listed = await (source.toolsForCall?.(signal) ?? source.tools());
     } catch {
       return {
         content: textContent(

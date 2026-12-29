@@ -71,9 +71,9 @@ export class SharedSourceRef implements ToolSource {
   subscribeToolsChanged(listener: () => void): () => void {
     return this.inner.subscribeToolsChanged?.(listener) ?? (() => {});
   }
-  /** Forward to the shared underlying source; one with no connection to lose is connected. */
-  async ensureConnected(): Promise<boolean> {
-    return (await this.inner.ensureConnected?.()) ?? true;
+  /** Forward to the shared underlying source; one with no connection to lose answers `tools()`. */
+  toolsForCall(signal?: AbortSignal): Promise<Tool[]> {
+    return this.inner.toolsForCall?.(signal) ?? this.inner.tools();
   }
   /** Unwrap to the underlying source — used by task-aware dispatch. */
   unwrap(): ToolSource {

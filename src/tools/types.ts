@@ -158,14 +158,16 @@ export interface ToolSource {
    */
   subscribeServerNotifications?(listener: (notification: ServerNotification) => void): () => void;
   /**
-   * Reconnect a connection that dropped, and say whether the source is
-   * connected afterward. Never throws.
+   * `tools()` for a caller about to call one of them, recovering a lost
+   * connection or session as `execute` recovers one, so a read made before a
+   * call never fails where the call itself would have recovered. Throws when
+   * the source still cannot list. `signal` ends a wait for a source that is
+   * restarting.
    *
-   * Optional: only a source with a connection to lose implements it.
-   * `execute` reconnects on its own; this is for a caller that must read
-   * `tools()` before it calls, which a source that is down cannot answer.
+   * Optional: only a source with a connection to lose implements it; any
+   * other answers `tools()`.
    */
-  ensureConnected?(): Promise<boolean>;
+  toolsForCall?(signal?: AbortSignal): Promise<Tool[]>;
 }
 
 export type { ToolResult } from "../run/types.ts";

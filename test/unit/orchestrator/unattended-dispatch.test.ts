@@ -18,6 +18,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Client } from "@modelcontextprotocol/client";
+import { InMemoryTransport, Server } from "@modelcontextprotocol/server";
 import { NoopEventSink } from "../../../src/adapters/noop-events.ts";
 import { IdentityContext } from "../../../src/identity/context.ts";
 import type { UnattendedDispatchRuntime } from "../../../src/orchestrator/unattended-dispatch.ts";
@@ -606,10 +607,14 @@ describe("dispatchUnattended — a call that goes through", () => {
 
 /**
  * A real `McpSource` named `svc` with no connection and no memoized listing,
- * as a failed restart leaves it. Its next restart connects a server that lists
- * `do_thing` with `meta` and answers a call to it.
+ * as a failed restart leaves it. With `sessionLost` it holds a client instead,
+ * as a restart that succeeded leaves it, whose server has since forgotten the
+ * session and answers every request with `Session not found`. Its next restart
+ * connects a server that lists `do_thing` with `meta` and answers a call to it.
  */
-function downSource(opts: { meta?: Record<string, unknown>; comesBack?: boolean } = {}) {
+function downSource(
+  opts: { meta?: Record<string, unknown>; comesBack?: boolean; sessionLost?: boolean } = {},
+) {
   const source = new McpSource(
     "svc",
     { type: "remote", url: new URL("https://svc.example.com/mcp") },
@@ -634,6 +639,17 @@ function downSource(opts: { meta?: Record<string, unknown>; comesBack?: boolean 
     close: () => Promise.resolve(),
   });
   const internal = mcpSourceInternals(source);
+  if (opts.sessionLost) {
+    const forgotten = async (): Promise<never> => {
+      throw new Error("HTTP 404: Session not found");
+    };
+    internal.client = stub<Client>({
+      getServerCapabilities: () => ({}),
+      listTools: forgotten,
+      callTool: forgotten,
+      close: () => Promise.resolve(),
+    });
+  }
   const restart = mockTryRestart(source).mockImplementation(async () => {
     if (opts.comesBack === false) return false;
     internal.client = server;
@@ -707,6 +723,130 @@ describe("dispatchUnattended — a source whose connection is down", () => {
     expect(res.outcome).toBe("error");
     expect(res.classification).toBe("tool_error");
     expect(called).toEqual([]);
+  });
+});
+
+// ── A source whose session or transport was lost ──────────────────
+
+describe("dispatchUnattended — a source that holds a client it cannot use", () => {
+  // The client object outlives its session and its transport, and with no
+  // memoized listing the read goes to the server. A call recovers from either
+  // loss by restarting the source; the listing read made before the call
+  // recovers the same way, or every attempt of a delivery would reuse the
+  // client that cannot answer.
+  test("restarts a personal connector whose server forgot the session, then calls the tool", async () => {
+    const permissions = new PermissionStore(workDir);
+    await permissions.grantConnector(PRINCIPAL, "svc", WS);
+    const { source, called, restart } = downSource({ sessionLost: true });
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      identityConnectors: new Map([["svc", source]]),
+      permissions,
+    });
+
+    const res = await call(runtime, "my_svc__do_thing");
+
+    expect(res.outcome).toBe("ok");
+    expect(called).toEqual(["do_thing"]);
+    expect(restart).toHaveBeenCalledTimes(1);
+  });
+
+  test("restarts a workspace's shared source whose server forgot the session", async () => {
+    const { source, called, restart } = downSource({ sessionLost: true });
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [new SharedSourceRef(source)]]]),
+    });
+
+    const res = await call(runtime, "svc__do_thing");
+
+    expect(res.outcome).toBe("ok");
+    expect(called).toEqual(["do_thing"]);
+    expect(restart).toHaveBeenCalledTimes(1);
+  });
+
+  test("still refuses a tool only its app's view calls once the session is back", async () => {
+    const { source, called, restart } = downSource({
+      sessionLost: true,
+      meta: { ui: { visibility: ["app"] } },
+    });
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [source]]]),
+    });
+
+    const res = await call(runtime, "svc__do_thing");
+
+    expect(res.outcome).toBe("denied");
+    expect(res.classification).toBe("tool_not_allowed");
+    expect(called).toEqual([]);
+    expect(restart).toHaveBeenCalledTimes(1);
+  });
+
+  test("reports a session that does not come back as an error, to be tried again", async () => {
+    const { source, called } = downSource({ sessionLost: true, comesBack: false });
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [source]]]),
+    });
+
+    const res = await call(runtime, "svc__do_thing");
+
+    expect(res.outcome).toBe("error");
+    expect(res.classification).toBe("tool_error");
+    expect(called).toEqual([]);
+  });
+
+  test("restarts a source whose transport closed under its client", async () => {
+    const called: string[] = [];
+    const serverSides: InMemoryTransport[] = [];
+    const source = new McpSource(
+      "svc",
+      {
+        type: "inProcess",
+        createServer: async () => {
+          const server = new Server(
+            { name: "svc", version: "0.0.1" },
+            { capabilities: { tools: {} } },
+          );
+          server.setRequestHandler("tools/list", async () => ({
+            tools: [{ name: "do_thing", inputSchema: { type: "object" as const, properties: {} } }],
+          }));
+          server.setRequestHandler("tools/call", async (request) => {
+            called.push(request.params.name);
+            return { content: [{ type: "text" as const, text: "done" }] };
+          });
+          const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+          await server.connect(serverTransport);
+          serverSides.push(serverTransport);
+          return { server, clientTransport };
+        },
+      },
+      new NoopEventSink(),
+    );
+    await source.start();
+    try {
+      await serverSides[0]?.close();
+      expect(source.isAlive()).toBe(false);
+      expect(mcpSourceInternals(source).client).not.toBeNull();
+      const runtime = makeStubRuntime({
+        workDir,
+        members: [PRINCIPAL],
+        registries: new Map([[WS, [source]]]),
+      });
+
+      const res = await call(runtime, "svc__do_thing");
+
+      expect(res.outcome).toBe("ok");
+      expect(called).toEqual(["do_thing"]);
+      expect(serverSides).toHaveLength(2);
+    } finally {
+      await source.stop();
+    }
   });
 });
 
