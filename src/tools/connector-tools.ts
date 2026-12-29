@@ -1619,7 +1619,9 @@ async function installDirectUrl(
   const ws = await ctx.runtime.getWorkspaceStore().get(wsId);
   if (!ws) return errResult(`Workspace "${wsId}" not found.`);
 
-  const admission = workspaceInstallAdmission(ws, identity, entry);
+  // A server at a URL the caller names is not one a catalog offers, so adding
+  // it asks for the permission that changes the workspace's connectors.
+  const admission = workspaceInstallAdmission(ws, identity, entry, "workspace:manage");
   if (admission) return admission;
 
   return handleInstallDirectUrl(ctx, wsId, ws, install);
@@ -1758,7 +1760,7 @@ function pluginConnectorOps(ctx: ManageConnectorsContext, identity: UserIdentity
       if (owner.kind === "person") return handleInstallIdentity(ctx, identity, listing, opts);
       const ws = await workspace(owner.wsId);
       if (!ws) return errResult(`Workspace "${owner.wsId}" not found.`);
-      const admission = workspaceInstallAdmission(ws, identity, listing);
+      const admission = workspaceInstallAdmission(ws, identity, listing, "workspace:install");
       if (admission) return admission;
       return handleInstallRemoteOAuth(ctx, owner.wsId, ws, listing, opts);
     },
@@ -1857,18 +1859,22 @@ async function handlePluginAction(
 }
 
 /**
- * Gate a workspace-target install: admin role and the workspace connector
- * allow-list. Returns an error result to short-circuit on, or `null` to proceed.
+ * Gate a workspace-target install: the caller holds `permission` there, and
+ * the workspace connector allow-list admits the entry. Returns an error result
+ * to short-circuit on, or `null` to proceed.
  *
- * Admin role gates every install — workspace connectors widen the workspace's
- * tool / credential surface for every member.
+ * Installing what a catalog offers asks `workspace:install`; adding a server
+ * by URL asks `workspace:manage`. Either widens the workspace's tool and
+ * credential surface for every member, and of the roles a seat stores the
+ * workspace admin's holds both.
  */
 function workspaceInstallAdmission(
   ws: Workspace,
   identity: UserIdentity,
   entry: CatalogListing,
+  permission: WorkspacePermission,
 ): ToolResult | null {
-  if (!holds(ws, identity, "workspace:install")) {
+  if (!holds(ws, identity, permission)) {
     return {
       content: textContent("Workspace admin role required to install connectors."),
       structuredContent: { error: "permission_denied" },

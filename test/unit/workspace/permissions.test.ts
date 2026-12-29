@@ -99,6 +99,41 @@ describe("baseRoleHolds", () => {
   });
 });
 
+describe("a value that is not a permission", () => {
+  const notPermissions: unknown[] = [
+    undefined,
+    null,
+    0,
+    true,
+    {},
+    [],
+    { app: "acme" },
+    { permission: "read" },
+    { app: 1, permission: "read" },
+    { app: "acme", permission: null },
+  ];
+
+  test("is held by no role, Admin included, and refuses without throwing", () => {
+    for (const role of BASE_ROLES) {
+      for (const value of notPermissions) {
+        // biome-ignore lint/plugin/double-cast: a value outside the type, as a resolver that found no permission would pass
+        expect(baseRoleHolds(role, value as unknown as Permission)).toBe(false);
+      }
+    }
+  });
+
+  test("is refused by can for a seated admin", () => {
+    const ws = workspace([{ userId: "u_admin", role: "admin" }]);
+    for (const value of notPermissions) {
+      // biome-ignore lint/plugin/double-cast: a value outside the type, as a resolver that found no permission would pass
+      expect(can(identity("u_admin"), ws, value as unknown as Permission)).toEqual({
+        allowed: false,
+        refusal: "missing_permission",
+      });
+    }
+  });
+});
+
 describe("the roles a seat stores", () => {
   test("admin and member name the base roles of the same name", () => {
     expect(baseRoleOfSeat("admin")).toBe("admin");

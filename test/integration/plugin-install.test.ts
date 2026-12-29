@@ -40,6 +40,14 @@ const ADMIN: UserIdentity = {
   preferences: {},
 };
 
+const MEMBER: UserIdentity = {
+  id: "usr_plugin_member",
+  email: "member@example.test",
+  displayName: "Member",
+  orgRole: "member",
+  preferences: {},
+};
+
 const NOTION: FixtureServer = {
   name: "com.notion/mcp",
   url: "https://mcp.notion.test/mcp",
@@ -498,6 +506,31 @@ describe("plugin install", () => {
     expect(updated.isError).toBe(false);
     expect(await deliveriesOf("com-acme-mail")).toEqual([offer]);
     expect((await mailPlugin())?.updateAvailable).toBeUndefined();
+  }, 30_000);
+
+  test("a member may not install, update or remove a workspace's plugin", async () => {
+    writeListing([publish("notion", notionPlugin()), bareConnectorEntry("linear", LINEAR)]);
+    const { rt, wsId, call } = await boot();
+    await call({ action: "install", address: "notion@test" });
+    const before = (await workspace(rt, wsId)).plugins;
+
+    await rt.getWorkspaceStore().addMember(wsId, MEMBER.id, "member");
+    const asMember = createManageConnectorsTool({
+      runtime: rt,
+      getIdentity: () => MEMBER,
+      getWorkspaceId: () => wsId,
+    });
+    for (const input of [
+      { action: "install", address: "linear@test" },
+      { action: "update_plugin", address: "notion@test" },
+      { action: "uninstall", address: "notion@test" },
+    ]) {
+      const refused = await asMember.handler(input);
+      expect(refused.isError).toBe(true);
+      expect(refused.structuredContent).toMatchObject({ error: "permission_denied" });
+    }
+    // Nothing the workspace holds moved: the same plugin, record for record.
+    expect((await workspace(rt, wsId)).plugins).toEqual(before);
   }, 30_000);
 
   test("an install that stopped before its record finishes on the next install", async () => {

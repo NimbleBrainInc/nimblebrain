@@ -89,15 +89,28 @@ function isAppBasePermission(value: string): value is AppBasePermission {
 }
 
 /**
+ * Whether `value` has the shape of a permission. The type says so at every
+ * call the compiler checks; this holds the same line for a value that reaches
+ * the table some other way, so a missing permission refuses.
+ */
+function isPermission(value: unknown): value is Permission {
+  if (typeof value === "string") return true;
+  if (typeof value !== "object" || value === null) return false;
+  const { app, permission } = value as Partial<AppPermission>;
+  return typeof app === "string" && typeof permission === "string";
+}
+
+/**
  * Whether `role` holds `permission`.
  *
- * A role outside the table holds nothing. A workspace permission the kernel
- * does not define is held by no role, Admin included, so a mistyped name
- * refuses. An area an app names for itself is held by a role that holds
+ * A role outside the table holds nothing, and a value that is not a
+ * permission is held by no role. A workspace permission the kernel does not
+ * define is held by no role, Admin included, so a mistyped name refuses. An area an app names for itself is held by a role that holds
  * everything on every app, and by no other base.
  */
 export function baseRoleHolds(role: BaseRole, permission: Permission): boolean {
   if (!Object.hasOwn(HOLDS, role)) return false;
+  if (!isPermission(permission)) return false;
   const holds = HOLDS[role];
   if (typeof permission === "string") {
     if (!isWorkspacePermission(permission)) return false;
