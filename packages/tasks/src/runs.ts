@@ -152,7 +152,10 @@ export function runView(run: RunRecord, input?: unknown): Record<string, unknown
 // ── Outcome → record ─────────────────────────────────────────────────────
 
 /** The status and error an outcome reads as, before what its tool calls say. */
-function baseStatus(outcome: Outcome): { status: RunStatus; error?: string; transient?: boolean } {
+function baseStatus(
+  outcome: Outcome,
+  askedDurationMs: number | undefined,
+): { status: RunStatus; error?: string; transient?: boolean } {
   const err = outcome.error;
   const message = err ? `${err.code}${err.message ? `: ${err.message}` : ""}` : undefined;
   switch (outcome.stopReason) {
@@ -163,7 +166,7 @@ function baseStatus(outcome: Outcome): { status: RunStatus; error?: string; tran
     case "timeout":
       return {
         status: "timeout",
-        error: message ?? "The run used its whole time allowance",
+        error: message ?? timeoutMessage(outcome, askedDurationMs),
         transient: false,
       };
     case "not_started":
@@ -181,6 +184,34 @@ function baseStatus(outcome: Outcome): { status: RunStatus; error?: string; tran
         transient: err?.transient,
       };
   }
+}
+
+/**
+ * What a run stopped at its time limit says: the limit it ran under, and the
+ * one its task asked for when the host lowered it, so a reader can tell a task
+ * that needs a longer limit from a host that allows no more.
+ */
+function timeoutMessage(outcome: Outcome, askedDurationMs: number | undefined): string {
+  const ranUnder = outcome.limits?.maxRunDurationMs;
+  if (ranUnder === undefined) return "The run used its whole time allowance";
+  const used = `The run used its whole time allowance of ${durationText(ranUnder)}`;
+  return askedDurationMs !== undefined && askedDurationMs > ranUnder
+    ? `${used}. The task asks for ${durationText(askedDurationMs)}, and this installation allows ${durationText(ranUnder)}`
+    : used;
+}
+
+/**
+ * A duration in the largest unit that states it exactly (minutes, seconds, then
+ * milliseconds), so two limits that differ never read the same.
+ */
+function durationText(ms: number): string {
+  const [count, unit] =
+    ms % 60_000 === 0
+      ? [ms / 60_000, "minute"]
+      : ms % 1000 === 0
+        ? [ms / 1000, "second"]
+        : [ms, "millisecond"];
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
 }
 
 /** A spend stop before the first model call never ran; one after it stopped at a limit. */
@@ -322,15 +353,16 @@ function startOf(run: RunRecord, outcome: Outcome): string {
 }
 
 /**
- * The ended record of `run` from the host's outcome, and its result. `outputSchema` is
- * the one its work spec carried.
+ * The ended record of `run` from the host's outcome, and its result. `outputSchema` and
+ * `askedDurationMs` (its `limits.maxRunDurationMs`) are the ones its work spec carried.
  */
 export function recordOutcome(
   run: RunRecord,
   outcome: Outcome,
   outputSchema: Record<string, unknown> | undefined,
+  askedDurationMs?: number,
 ): { record: RunRecord; result: RunResult } {
-  let { status, error, transient } = baseStatus(outcome);
+  let { status, error, transient } = baseStatus(outcome, askedDurationMs);
   if (status === "success") {
     const verdict = completeVerdict(outcome);
     if (verdict) ({ status, error } = verdict);

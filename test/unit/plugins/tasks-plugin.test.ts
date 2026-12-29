@@ -1312,3 +1312,48 @@ describe("delivery (CONTRACT.md §5.9)", () => {
     expect(later.completed).toBeUndefined();
   });
 });
+
+describe("a run stopped at its time limit", () => {
+  async function timedOut(name: string, asked: number | undefined, ranUnder: number | undefined) {
+    const limits = asked === undefined ? {} : { maxRunDurationMs: asked };
+    await ok("create", { manifest: { name, ...limits }, body: "p" });
+    const { runId } = await ok("run", { taskId: name.toLowerCase() });
+    const begun = await begin(`r:${runId}`, T0);
+    await end(
+      begun,
+      outcome(T0, {
+        output: "",
+        stopReason: "timeout",
+        ...(ranUnder === undefined ? {} : { limits: { maxRunDurationMs: ranUnder } }),
+      }),
+    );
+    return (await ok("run_result", { runId })).run.error as string;
+  }
+
+  test("names the limit it ran under and the task's own when the host lowered it", async () => {
+    expect(await timedOut("Long", 1_800_000, 600_000)).toBe(
+      "The run used its whole time allowance of 10 minutes. The task asks for 30 minutes, and this installation allows 10 minutes",
+    );
+  });
+
+  test("names only the limit it ran under when that is the task's own", async () => {
+    expect(await timedOut("Exact", 90_000, 90_000)).toBe(
+      "The run used its whole time allowance of 90 seconds",
+    );
+  });
+
+  test("states a limit exactly when it is no whole number of seconds", async () => {
+    expect(await timedOut("Brief", 250, 250)).toBe(
+      "The run used its whole time allowance of 250 milliseconds",
+    );
+    expect(await timedOut("Over", 600_001, 600_000)).toBe(
+      "The run used its whole time allowance of 10 minutes. The task asks for 600001 milliseconds, and this installation allows 10 minutes",
+    );
+  });
+
+  test("names no limit when the host reported none", async () => {
+    expect(await timedOut("Bare", undefined, undefined)).toBe(
+      "The run used its whole time allowance",
+    );
+  });
+});
