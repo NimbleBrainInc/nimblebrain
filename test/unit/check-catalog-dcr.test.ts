@@ -307,6 +307,40 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
     );
   });
 
+  test("a redirect to the vendor's own error page fails the entry", async () => {
+    const v = vendor(["openid"], (prompt) =>
+      prompt
+        ? new Response(null, {
+            status: 302,
+            headers: { location: "https://mcp.example.com/error?error=invalid_request" },
+          })
+        : login(),
+    );
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entryWith(), REDIRECT);
+    expect(r.pass).toBe(false);
+    expect(formatPromptCheck(r.prompt!)).toBe(
+      "✗ prompt=login: the vendor's own error page (HTTP 302 → https://mcp.example.com/error with error=invalid_request)",
+    );
+  });
+
+  test("an error the plain request got too is reported, not blamed on the prompt", async () => {
+    const v = vendor(
+      ["openid"],
+      () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://mcp.example.com/error?error=invalid_request" },
+        }),
+    );
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entryWith(), REDIRECT);
+    expect(r.pass).toBe(true);
+    expect(formatPromptCheck(r.prompt!)).toBe(
+      "⚠ prompt=login: refused (HTTP 302 → https://mcp.example.com/error with error=invalid_request; the request without it got the same)",
+    );
+  });
+
   test("an answer that differs from the plain request's shows both", async () => {
     const v = vendor(["openid"], (prompt) =>
       prompt

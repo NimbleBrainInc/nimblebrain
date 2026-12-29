@@ -42,10 +42,11 @@
  *      entry sign-in sends neither for is not asked. The answer is reported
  *      per entry, beside the answer step 5 got without it. A redirect back
  *      with `error=invalid_request` to `login` is one sign-in retries without
- *      it, so it passes. The vendor's own error page (a 4xx with no redirect)
- *      never reaches that retry and fails the entry: it needs a `prompt` the
- *      vendor accepts on its entry. A page served with a 2xx, or a redirect
- *      elsewhere, reads as accepted, so compare it with step 5's answer.
+ *      it, so it passes. The vendor's own error page (a 4xx, or a redirect to
+ *      a page of its own carrying `error`) never reaches that retry and fails
+ *      the entry: it needs a `prompt` the vendor accepts on its entry. An
+ *      error step 5 got too is not the prompt's, and is reported. An error
+ *      page served with a 2xx, or one a script draws, reads as accepted.
  *
  * Steps 4 and 5 are what catch "DCR theater" — vendors that ship the
  * RFC 7591 endpoints but enforce a parallel host allowlist that the
@@ -173,9 +174,9 @@ export interface PromptCheck {
     | "accepted"
     /** Redirected back with `error=invalid_request` to `login`: sign-in retries without it. */
     | "retried"
-    /** Redirected back with an error sign-in does not retry. */
+    /** An error sign-in does not retry, or one the request without the prompt got too. */
     | "refused"
-    /** The vendor's own error page: no redirect, so sign-in never hears of it. */
+    /** The vendor's own error page: nothing comes back, so sign-in never hears of it. */
     | "error-page"
     /** A bot challenge or a failed request: the vendor's answer was not seen. */
     | "unverified";
@@ -482,28 +483,39 @@ function classifyPromptAnswer(
   if (answer.challenged)
     return { outcome: "unverified", detail: "/authorize is behind a bot challenge" };
   if (answer.status >= 400) return { outcome: "error-page", detail: got };
-  const error = callbackError(answer, redirectUri);
-  if (error === undefined) {
+  const refusal = redirectError(answer, redirectUri);
+  if (!refusal) {
     return {
       outcome: "accepted",
       detail: got === without ? got : `${got}; without it, ${without}`,
     };
   }
-  const same = got === without ? "; the request without it got the same" : "";
+  // The plain request was refused the same way, so the prompt is not the cause.
+  if (got === without) {
+    return { outcome: "refused", detail: `${got}; the request without it got the same` };
+  }
+  if (!refusal.toCallback) return { outcome: "error-page", detail: got };
   // Only `login` is sign-in's own addition, so only it has a retry that leaves it out.
-  if (error === "invalid_request" && prompt.source === "sign-in" && !same) {
+  if (refusal.error === "invalid_request" && prompt.source === "sign-in") {
     return { outcome: "retried", detail: `without it, ${without}` };
   }
-  return { outcome: "refused", detail: `${got}${same}` };
+  return { outcome: "refused", detail: got };
 }
 
-/** The `error` a redirect back to our own callback carries, if the answer is one. */
-function callbackError(answer: AuthorizeAnswer, redirectUri: string): string | undefined {
-  if (!answer.location) return undefined;
+/**
+ * The `error` a redirect carries, and whether it goes back to our callback, where
+ * sign-in reads it, or to a page of the vendor's own, where only the person does.
+ */
+function redirectError(
+  answer: AuthorizeAnswer,
+  redirectUri: string,
+): { error: string; toCallback: boolean } | undefined {
+  const error = answer.location?.searchParams.get("error");
+  if (!answer.location || !error) return undefined;
   const callback = new URL(redirectUri);
-  const same =
+  const toCallback =
     answer.location.origin === callback.origin && answer.location.pathname === callback.pathname;
-  return same ? (answer.location.searchParams.get("error") ?? undefined) : undefined;
+  return { error, toCallback };
 }
 
 /** One answer in a line: the status, and where it redirects or what it says. */
@@ -511,10 +523,11 @@ function describeAnswer(answer: AuthorizeAnswer, redirectUri: string): string {
   if (answer.challenged) return `HTTP ${answer.status} bot challenge`;
   if (answer.status >= 400) return `HTTP ${answer.status}: ${answer.body}`;
   if (answer.location) {
-    const error = callbackError(answer, redirectUri);
-    return error === undefined
-      ? `HTTP ${answer.status} → ${answer.location.origin}${answer.location.pathname}`
-      : `HTTP ${answer.status} → our callback with error=${error}`;
+    const refusal = redirectError(answer, redirectUri);
+    const target = refusal?.toCallback
+      ? "our callback"
+      : `${answer.location.origin}${answer.location.pathname}`;
+    return `HTTP ${answer.status} → ${target}${refusal ? ` with error=${refusal.error}` : ""}`;
   }
   return answer.title ? `HTTP ${answer.status} "${answer.title}"` : `HTTP ${answer.status}`;
 }
