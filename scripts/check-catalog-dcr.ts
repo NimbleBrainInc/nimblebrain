@@ -176,9 +176,11 @@ export interface CheckResult {
   /** How the entry identified itself at /authorize. */
   client?: "registered" | "metadata-document";
   /**
-   * The server refused the identity scopes on the request a person's sign-in
-   * sends, so sign-in goes on without them and the connection may name no
-   * account.
+   * The server refused the identity scopes, so sign-in goes on without them
+   * and the connection may name no account. Read from the answer to the
+   * request a person's sign-in sends. Where that request is not sent, or its
+   * answer is not seen, read from the answer to the request without `login`,
+   * which carries the same scopes.
    */
   identityScopesRefused?: true;
   /** Step 6's answer. Absent when the entry did not reach it. */
