@@ -80,7 +80,8 @@ holds it, where it can.
 ### Whoever owns the action defines its permission
 
 One shape: `owner:word`. The owner is `workspace` for the kernel's permissions, the app's
-name for an app's, and `base` for the marker that names a base role. A name is read by a
+name for an app's, and `base` for the marker that names a base role. `workspace` and
+`base` are reserved owners: no app's permission carries either. A name is read by a
 person, in a provider's console and in a refusal, so the word is a plain one for what its
 holder may do. The kernel defines the workspace's permissions; each app defines its own.
 
@@ -98,8 +99,10 @@ holder may do. The kernel defines the workspace's permissions; each app defines 
   name; removing one that roles already hold is a migration. Only Admin holds any part of
   `workspace:manage`, so it is one permission, and a role that may write skills but not
   manage the roster waits for that line to be drawn.
-- **Starting and continuing a chat needs no more than a seat.** Every role would hold a
-  permission for it, so it would draw no line.
+- **Starting and continuing a chat has no permission of its own.** Every base role would
+  hold it, so it would draw no line between them. It asks the decision all the same, for a
+  seat and a role with one base the kernel knows, whichever base that is: the line an
+  app's reads draw. A chat spends, so a role that holds nothing starts none.
 
 **App permissions (each app's):**
 
@@ -140,8 +143,9 @@ holder may do. The kernel defines the workspace's permissions; each app defines 
 - **One function answers whether a person holds a permission in a workspace**, because
   only the kernel knows the person's seat and role. Every place that could disagree asks
   it: each tool listing, each place a person's tool call is dispatched, each kernel tool's
-  handler, the routes that are not tool calls (signing a connector in, reading an app's
-  resources, prompts and completions), and the start of a run with no request.
+  handler, the routes that are not tool calls (starting or continuing a chat, signing a
+  connector in, reading an app's resources, prompts and completions), and the start of a
+  run with no request.
 - **A check fails the build when a call is dispatched outside the decision.** A rule each
   new door must remember is a rule the next door forgets.
 - **A refusal names the permission's description, never a role**, so it stays true when
@@ -157,11 +161,12 @@ holder may do. The kernel defines the workspace's permissions; each app defines 
 ### Seeing is open, changing is permissioned
 
 - **Anyone seated in a workspace can read the workspace's own state:** its skills, the
-  assembled prompt, usage, the roster and the inbox. Starting a chat and stopping your
-  own run need no more than a seat.
+  assembled prompt, usage, the roster and the inbox. Stopping your own run needs no more
+  than a seat.
 - **An app's reads are a permission, `<app>:read`, and every base role holds it.** A
   person whose role has one base the kernel knows reads every app. A role that holds
-  nothing reads none.
+  nothing reads none. Starting or continuing a chat asks for the same thing, one base the
+  kernel knows, with no permission named.
 - **The exception is a value that is itself the ability to act:** a secret, a delivery
   URL. Reading one needs the permission that governs it.
 - **Marking a notification read needs `write` on the app that raised it.** Read state is
