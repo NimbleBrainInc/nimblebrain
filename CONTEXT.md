@@ -152,9 +152,10 @@ A route (ADR-0008) that may also hold equality conditions on an event's data and
 selections of single declared fields into a tool's input. Its own record on the
 workspace, with who approved it. Checked against the event type's schema and the
 tool's input schema when saved. A delivery is one tool call through the
-unattended dispatch door, queued on the work queue provider, at least once, with
-a host-minted idempotency key; one that cannot complete is kept as a dead letter
-an admin can re-drive. A subscription an admin wrote runs as its author.
+unattended dispatch door, queued on the work queue provider, at least once from
+when it is queued, with a host-minted idempotency key. Its outcome is a delivery
+row on the event's inbox record; one that cannot complete is a dead letter there
+that an admin can re-drive. A subscription an admin wrote runs as its author.
 
 ### Connector principal *(proposed, ADR-0089)*
 Who a subscription that a connector declared runs as: one principal per

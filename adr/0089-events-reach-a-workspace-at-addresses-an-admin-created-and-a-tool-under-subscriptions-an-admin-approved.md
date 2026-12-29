@@ -174,7 +174,9 @@ it is stored nor the wire a server speaks.
   constants, strings carrying the presentation placeholders routes already have,
   or a selection `{"$event": "<JSON Pointer>"}`. A selection is replaced by the
   one scalar at that pointer in the record (`/data/person/email`, `/time`,
-  `/id`). An object whose only member is `$event` is always a selection.
+  `/id`). In an input saved under this grammar, an object whose only member is
+  `$event` is always a selection. A route stored before it keeps its input as
+  constants (see *What this amends*).
 - **Nothing computes.** There are no expressions, conditionals, functions,
   concatenation, iteration, lookups or defaults, and the count of selections and
   conditions is bounded. Logic that needs more belongs in the target tool or in
@@ -195,16 +197,28 @@ it is stored nor the wire a server speaks.
 - **What approval shows.** The producing connector and type; every field read,
   with the schema's description of it shown as the producer's own text; the
   conditions; the target connector and tool, and where each field lands in its
-  input; the hourly ceiling; and that whoever can read the target's destination
-  will read what is mapped. The host enforces nothing past the tool call.
+  input; which of those fields the schema lets an event leave out, since the
+  tool is then called without that input; the hourly ceiling; and that whoever
+  can read the target's destination will read what is mapped. The host enforces
+  nothing past the tool call.
 
 ### Phase 1: delivery
 
 - **A delivery is an item on the work queue provider** (ADR-0076), keyed by
-  event, subscription and target, as a task's delivery is (ADR-0081). A dead
-  letter is an item that ended failed. There is no second ledger.
-- **At least once, on the attempt ladder routes have.** A tool that answers
-  `retryable: false` ends it.
+  event, subscription and target, as a task's delivery is (ADR-0081). The queue
+  is the retry state and nothing more: it forgets a settled item after its own
+  retention, and it has no listing and no way to re-open one. An item names its
+  event and its subscription and holds no event data, so the mapping is
+  evaluated from the inbox record at each attempt.
+- **The outcome is a delivery row on the event's inbox record**, the ledger a
+  route's deliveries already have. An item settles only after its row is
+  written. A dead letter is a row that ended failed. The row is the one ledger.
+- **At least once from when it is queued, on the attempt ladder routes have.** A
+  tool that answers `retryable: false` ends it.
+- **Matching is best-effort, as ADR-0008 holds everything past the inbox.** An
+  event is matched once, after it is logged. A process that stops between the
+  inbox write and the queue write leaves that event logged and undelivered, with
+  no dead letter.
 - **An attempt with no answer may have run.** It is retried, so a target that
   does not honour the key can act twice. A subscription marked `once` records
   such an attempt as a dead letter instead, for a person to re-drive: its
@@ -217,9 +231,11 @@ it is stored nor the wire a server speaks.
   proves the call is a delivery. A server is thereby told that a call is a
   delivery of a named event. It is told nothing else about what fired it. The
   block's schema is published with the host's other extensions.
-- **A dead letter is kept** for the inbox's retention with its reason. Settings
-  lists them by subscription, and an admin re-drives one, or all of a
-  subscription's, under the same key.
+- **A dead letter is kept** as long as its event is, with its reason, because it
+  is on the inbox record. Settings lists them by subscription, and an admin
+  re-drives one, or all of a subscription's. A re-drive is a new queue item,
+  since the queue keeps a settled item's key taken for its own retention; its
+  call carries the idempotency key every earlier attempt carried.
 - **A subscription starts from when it is approved.** It is not offered events
   logged earlier.
 - **No order is promised.** Deliveries in a workspace are made one at a time, in
@@ -319,9 +335,11 @@ registrations, each with its own URL.
   the fleet edge's ceiling. A labelled registration also gets a bucket keyed by
   `(workspace, connector, vendor, label)`, a quarter of the connector's. After
   admission the registration's bucket is consumed first and the connector's
-  second, and a refusal spends nothing. One flooding address therefore spends
-  its own allowance and none of the connector's; it takes four at once to empty
-  the connector's bucket.
+  second. A request the registration's bucket refuses spends no connector token,
+  an admitted request spends one of each, and a request the connector's bucket
+  refuses has spent its registration token, which is not returned. One flooding
+  address therefore draws at most its own allowance, a quarter, from the
+  connector's bucket; it takes four at once to empty it.
 
 **Who may call what.**
 
@@ -378,10 +396,12 @@ across releases, and one end that is the declaring connector's own.
   of the plugin that declared it. Nothing about it is stored in the catalog.
 - A condition a declaration carries is part of the request. An admin may remove
   one when approving, and the approval screen shows that they did.
-- **A release applies at once only if it narrows**: it removes selections, or
-  adds conditions, and changes nothing else. Any other change, a removed
-  condition included, waits for approval while the approved subscription keeps
-  running.
+- **A release applies at once only if it adds conditions and changes nothing
+  else.** Any other change waits for approval while the approved subscription
+  keeps running. That includes a removed condition and a removed selection: an
+  input without a value the tool was given before can make the tool act on more,
+  and a subscription left with no condition and no selection would be offered
+  events marked invalid.
 - When either end is uninstalled the subscription is held, not deleted. It
   resumes only when the connector that returns has the same catalog identity as
   the one approved. Any other server under that name waits for approval.
@@ -402,8 +422,14 @@ principal**. It is a kind of principal, not a user id with a reserved shape.
   reserved to workspace admins; and one the unattended policy refuses. It uses
   the workspace's credential for the connector it calls.
 - **A server sees what it is.** The host context's `principal` gains the value
-  `connector`, beside `host` and `person`, in a minor version of that contract.
-  A connector principal's call is never stamped `host` or `person`.
+  `connector`, beside `host` and `person`, in a new major of that contract. The
+  first major adds only optional fields, and its readers read a context with any
+  other `principal` as no context, so the value cannot arrive in a minor. A
+  connector principal's call is never stamped `host` or `person`. A server that
+  receives the context and reads only its first major is not called by a
+  connector principal: a declared subscription that targets one is refused at
+  approval. How a server states which major it reads is that contract's to
+  define.
 - **It makes one tool call per delivery**, with no model and no run.
 - **Every call writes the door's audit line**, naming the principal, the
   subscription and its approver.
@@ -433,14 +459,20 @@ budgets and a server-authored procedure.
 - **ADR-0041 is not amended.** What it decided for the engine's streams stands.
   Its envelope for a consumer outside our code now also describes a connector's
   event, and its attribute names are the record's.
-- **Routes carry over as they are.** A stored route is a subscription with no
-  conditions and no selections. The presentation placeholders keep their
-  meaning. An event name a server already emits becomes typed when its catalog
-  entry declares a schema for it.
+- **Routes carry over as they are.** A stored route runs as a subscription with
+  no conditions and no selections, and its input is read as it was saved:
+  constants and placeholders. An object in it whose only member is `$event`
+  stays the constant it is. It is read as a selection only after an admin saves
+  the route under this grammar, where it passes the checks a selection passes
+  and is shown for approval. The presentation placeholders keep their meaning.
+  An event name a server already emits becomes typed when its catalog entry
+  declares a schema for it.
 - **The inbox's bounds are unchanged**: its retention, the size cap on an event,
   the events taken per read and the poll budget. A workspace delete removes
-  registrations, subscriptions and queued deliveries with the rest of its
-  partition.
+  registrations, subscriptions, and the inbox with its delivery rows, with the
+  rest of its partition. A queue item left behind names an event and a
+  subscription that no longer exist, makes no call when it is claimed, and is
+  forgotten after the queue's retention.
 
 ### Not decided here
 
@@ -451,7 +483,8 @@ budgets and a server-authored procedure.
 | A hop count on events | A server would assert it, so it bounds nothing. The ceiling is the control |
 | A second, longer attempt ladder | Re-driving a subscription's dead letters covers an outage. Add a ladder on a measured miss |
 | A byte budget per source | The existing caps bound what one source can log. Add it before a source that emits an event per message is subscribed |
-| Keeping what a target returned, to change a delivered message in place later | Nothing reads it yet. A delivery is a queue item, which can hold a reference when a decision needs one |
+| Keeping what a target returned, to change a delivered message in place later | Nothing reads it yet. A delivery's row can hold a reference when a decision needs one |
+| Recovering a match lost between the inbox write and the queue write | ADR-0008 keeps everything past the inbox best-effort. The inbox's `seq` gives a matcher a place to resume from. Add it on a measured miss |
 | Reading `events/list` and `events/poll` | The descriptor and the occurrence are already the extension's, so reading them from the wire replaces the catalog copy and the outbox resource without changing a subscription |
 | An agent run owned by a connector principal (work a server brings on a schedule) | A separate decision that builds on the principal and adds runs, budgets and a server-authored procedure |
 
@@ -500,6 +533,8 @@ lets the view show what is set. It is the one to try first, in its own ADR.
   lookup or a join is a tool on the consuming connector or an agent task.
 - Latency stays one poll interval per hop, so this is not the mechanism for a
   sub-second reaction.
+- An event logged as a process stops can go unmatched, and no dead letter lists
+  it. The inbox still holds it.
 - A workspace can take events from any system that can POST to a URL, one
   registration per sender, each revocable without touching the others. No
   address exists for a sender nobody added.
@@ -534,14 +569,18 @@ lets the view show what is set. It is the one to try first, in its own ADR.
 - A workspace can swap the connector that reports a kind of fact. The admin
   binds the declared subscription to the new source and approves a mapping for
   its shape. The application does not change.
+- The host context gets a second major. A server that receives the context and
+  reads only the first cannot be the target of a declared subscription until it
+  reads the second.
 - The runtime gains a second kind of actor. A gap in any place that asks who a
   call is would be a gap in the wall, which is why each is enumerated and
   tested.
 - The door's change is what makes "exactly the tools it was approved for" true.
   A principal held to an allow-list by its caller would reach every workspace
   tool the router serves.
-- A release that changes a declared subscription in any way but narrowing waits
-  for an admin. An application cannot widen its own reach by shipping.
+- A release that changes a declared subscription in any way but adding a
+  condition waits for an admin. An application cannot widen its own reach by
+  shipping.
 - Binding a slot is a disclosure decision. An unbound slot is silent by design,
   and the host offers no default destination.
 - The declaration lives in the catalog's host block, so a server outside a
