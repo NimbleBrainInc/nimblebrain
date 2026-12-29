@@ -120,11 +120,20 @@ const PUBLIC: Handlers = {
 const PRIVATE: Handlers = {
   due: (tx, caller, args) => due(tx, caller.now, args),
   begin_run: (tx, caller, args) => beginRun(tx, caller.now, args),
-  end_run: (tx, _caller, args) => endRun(tx, args),
+  end_run: (tx, caller, args) => endRun(tx, args, { recorded: definedAt(caller, 1) }),
   offer_event: (tx, caller, args) => offerEvent(tx, caller, args),
   record_delivery: (tx, _caller, args) => recordDelivery(tx, args),
   delete_runs: (tx, caller, args) => deleteRuns(tx, caller.now, args),
 };
+
+/**
+ * Whether the call's `contractVersion` defines what minor `minor` added: a server answers
+ * nothing the version it is bound under does not define (host-context spec, §8). A call with no
+ * version is answered as at the major's first minor.
+ */
+function definedAt(caller: pub.Caller, minor: number): boolean {
+  return Number(caller.contractVersion?.split(".")[1] ?? 0) >= minor;
+}
 
 /** What a caller is told about a failure the contract has no code for; the detail goes to stderr. */
 const INTERNAL_ERROR = "the tasks server failed; its log has the detail";
@@ -170,7 +179,12 @@ function scopeOf(tool: string, ctx: CallContext): pub.Caller | { missing: Missin
   if (needsOwner && !ctx.ownerId) return { missing: "owner" };
   const now = instantOf(ctx.now);
   if (now === undefined) return { missing: "now" };
-  return { workspaceId: ctx.workspaceId, ownerId: ctx.ownerId ?? "", now };
+  return {
+    workspaceId: ctx.workspaceId,
+    ownerId: ctx.ownerId ?? "",
+    now,
+    ...(ctx.contractVersion ? { contractVersion: ctx.contractVersion } : {}),
+  };
 }
 
 /** The call's input once steps 2 to 4 pass, typed as its schema states it, or the refusal. */

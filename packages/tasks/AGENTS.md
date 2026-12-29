@@ -1,7 +1,7 @@
 # Tasks plugin
 
 Scope: `packages/tasks/`. An implementation of the tasks contract
-(`contracts/tasks/CONTRACT.md`, `ai.nimblebrain.tasks` 1.0): an Agent Plugin with one MCP
+(`contracts/tasks/CONTRACT.md`, `ai.nimblebrain.tasks` 1.1): an Agent Plugin with one MCP
 server, on the local filesystem, its screen and its skill. The runtime binds it by default as
 a system plugin (`src/config/plugins.ts`), starts its server over stdio, and runs its due work
 through its run worker (`src/runtime/AGENTS.md`, "The run worker"). How to run it standalone is
@@ -117,6 +117,14 @@ and nothing here removes a run by age.
   unrecovered tool failures, the output-schema verdict; then the task's state: run count,
   budget window usage, last run, the failure streak (backoff, auto-disable, the one run-failed
   notice per stretch), a once retired, the next occurrence; then the batch's item.
+  It answers the run as recorded (`recorded`: the task, the trigger, `execution` and
+  `degraded` as a read answers them, and the stored `stopReason` and error code), read from
+  the record alone, so a repeat answers what the first did whatever outcome it carried
+  (`endAnswer`). Only a host bound at 1.1 or later is answered it (`definedAt`,
+  `src/server.ts`). The host counts runs from that answer, so it must say what the run list
+  says. The outcome's error is kept on the record as `outcomeError` (`code` and `transient` as the host
+  sent them, no message) for it; `error` is the wording, and `transient` this plugin's own
+  reading for the failure policy, which differs from the host's for a timeout or a spend stop.
 - **`delete_runs`** (`deleteRuns`) removes what the host's cutoff reaches, at most 1000 runs and
   1000 one-offs a call, earliest first: ended runs with their blobs, fences and keys; skip fences
   and event-dedup entries recorded before it; one-offs last saved before it with no run left.

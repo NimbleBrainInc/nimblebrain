@@ -54,6 +54,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ValidateFunction } from "ajv/dist/2020";
+import { recordTaskRun, type TaskRunStatus } from "../api/metrics.ts";
 import type { EffectiveRunLimits } from "../config/runs.ts";
 import { AgentConnectionLostError } from "../execution/acp/connection-lost.ts";
 import { AgentRuntimeError } from "../execution/agent-runtime-error.ts";
@@ -189,6 +190,43 @@ export interface RunOutcome {
   skillsDelivered?: Array<{ name: string; loadedBy: string; status?: string }>;
   /** What its tool calls reported using, summed per server, meter, unit and currency. */
   toolUsage?: RunToolUsage[];
+}
+
+/** A run as `end_run` answers it recorded (`end_run_output`'s `recorded`). */
+export interface RecordedRun {
+  taskId: string;
+  trigger: "scheduled" | "manual" | "event";
+  execution: "skipped" | "completed" | "incomplete" | "failed" | "cancelled";
+  degraded?: boolean;
+  /** The stop reason and error of the outcome that stands, which may not be the one this host sent. */
+  stopReason: string;
+  error?: { code: string; transient: boolean };
+}
+
+/**
+ * How many counted runs the worker remembers, the oldest dropped first. A run's ends reach the
+ * implementation within one run's duration and an end's retries of each other, and far fewer
+ * runs than this end in that time.
+ */
+export const COUNTED_RUNS_MAX = 10_000;
+
+/**
+ * The last `max` keys added, for telling a first from a repeat: `add` answers whether the key
+ * is new, and drops the oldest key past `max`.
+ */
+export function createRecentKeys(max: number): { add(key: string): boolean } {
+  const keys = new Set<string>();
+  return {
+    add(key) {
+      if (keys.has(key)) return false;
+      keys.add(key);
+      if (keys.size > max) {
+        const oldest = keys.values().next();
+        if (!oldest.done) keys.delete(oldest.value);
+      }
+      return true;
+    },
+  };
 }
 
 /** The work spec of a run answer (`work_spec`, kind `agent`). */
@@ -414,6 +452,24 @@ function doorTrigger(trigger: WorkSpec["trigger"]): TaskRequest["trigger"] {
   if (trigger === "manual") return "manual";
   if (trigger === "event") return "event";
   return "schedule";
+}
+
+/**
+ * How a recorded run counts in `nb_task_runs_total`: the implementation's own reading of it
+ * (`execution`, `degraded`), with a run that used its whole time allowance named apart.
+ */
+export function runStatus(recorded: RecordedRun): TaskRunStatus {
+  switch (recorded.execution) {
+    case "completed":
+      return recorded.degraded ? "degraded" : "success";
+    case "skipped":
+    case "cancelled":
+      return recorded.execution;
+    case "incomplete":
+      return recorded.stopReason === "timeout" ? "timeout" : "incomplete";
+    default:
+      return recorded.stopReason === "timeout" ? "timeout" : "failure";
+  }
 }
 
 /** A run refused before its first model call. */
@@ -700,6 +756,8 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
   const claimTimes: number[] = [];
   /** Runs this process has in flight, by run id. */
   const running = new Map<string, { workspaceId: string; stop: (cause: StopCause) => void }>();
+  /** The runs counted in `nb_task_runs_total`, by workspace and run id: a later end of one answers the same record. */
+  const counted = createRecentKeys(COUNTED_RUNS_MAX);
   /** Exclusive keys held, as `<workspace>\0<key>`. */
   const exclusive = new Set<string>();
   /**
@@ -1455,20 +1513,52 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     }
     for (const wait of [...END_RUN_RETRY_MS, undefined]) {
       const answer = await sendEnd(workspaceId, runId, token, sent);
-      if (answer !== "retry") return answer;
+      if (answer !== "retry") {
+        if (answer.recorded) countEnd(workspaceId, runId, answer.recorded);
+        return answer.notices;
+      }
       if (wait === undefined || stopped) return null;
       await new Promise((resolve) => setTimeout(resolve, wait));
     }
     return null;
   }
 
-  /** One `end_run`: its notices, or `retry` when it may land on another attempt. */
+  /**
+   * Count a run in `nb_task_runs_total` as the implementation recorded it, and log one that
+   * failed or timed out. Every acknowledged `end_run` answers the same record (a retry after a
+   * lost reply, a second claim's end), so the count is taken once per run, and everything
+   * counted and logged is the record's, never the outcome this call sent. The line carries ids
+   * and codes only: an outcome's message can hold what the run was given.
+   */
+  function countEnd(workspaceId: string, runId: string, recorded: RecordedRun): void {
+    // Run ids are the implementation's, unique within a workspace only.
+    if (!counted.add(JSON.stringify([workspaceId, runId]))) return;
+    const status = runStatus(recorded);
+    recordTaskRun(status, recorded.trigger);
+    if (status !== "failure" && status !== "timeout") return;
+    log.warn("[run-worker] a run did not complete", {
+      workspaceId,
+      runId,
+      taskId: recorded.taskId,
+      trigger: recorded.trigger,
+      status,
+      stopReason: recorded.stopReason,
+      ...(recorded.error
+        ? { errorCode: recorded.error.code, transient: recorded.error.transient }
+        : {}),
+    });
+  }
+
+  /**
+   * One `end_run`: its notices and the run as it is recorded, or `retry` when it may land on
+   * another attempt.
+   */
   async function sendEnd(
     workspaceId: string,
     runId: string,
     token: number,
     outcome: RunOutcome,
-  ): Promise<RunNotice[] | "retry"> {
+  ): Promise<{ notices: RunNotice[]; recorded?: RecordedRun } | "retry"> {
     try {
       // No stop signal: a run stopped at shutdown still reports its end, within the grace.
       const answer = await deps.server.call(
@@ -1477,13 +1567,13 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
         scope(workspaceId),
         { deadlineMs: CLAIM_DEADLINE_MS },
       );
-      return answerAs<{ notices: RunNotice[] }>(answer).notices;
+      return answerAs<{ notices: RunNotice[]; recorded?: RecordedRun }>(answer);
     } catch (err) {
-      // The end landed; only its notices are refused.
-      if (err instanceof AnswerInvalidError) return [];
+      // The end landed; its answer is refused whole, notices and what it recorded alike.
+      if (err instanceof AnswerInvalidError) return { notices: [] };
       const code = codeOf(err);
       // The run is ended under another token, or was never begun: nothing to repeat.
-      if (code === "token_stale" || code === "run_not_found") return [];
+      if (code === "token_stale" || code === "run_not_found") return { notices: [] };
       log.warn("[run-worker] end_run failed", { workspaceId, runId, error: messageOf(err) });
       return "retry";
     }

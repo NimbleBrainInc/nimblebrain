@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Black-box conformance runner for `ai.nimblebrain.tasks` 1.0.
+ * Black-box conformance runner for `ai.nimblebrain.tasks` 1.1.
  *
  * It speaks only MCP (Streamable HTTP) to the URL it is given and reads only the contract's
  * published document (`schemas/contracts/tasks/v1/contract.json`: tools, visibility,
@@ -1973,6 +1973,7 @@ async function fencingCases(c: FullCtx): Promise<void> {
     );
   });
   let notices: unknown;
+  let recorded: unknown;
   await h.run(
     "end_run from the interrupted run's token replaces the provisional record",
     async () => {
@@ -1982,8 +1983,20 @@ async function fencingCases(c: FullCtx): Promise<void> {
         stop: "error",
         error: { code: "interrupted", transient: true },
       });
-      notices = (await host.end(runId, 3, o)).notices;
+      const ended = await host.end(runId, 3, o);
+      notices = ended.notices;
       eq(await execution(person, runId), "failed", "the run");
+      // The answer states the run as recorded: a read's own words, and how the outcome that
+      // stands stopped. A person's `run` asked for this one, so its trigger is manual.
+      const read = obj((await runResult(person, runId)).run, "run");
+      const rec = obj(ended.recorded, "recorded");
+      eq(
+        [rec.taskId, rec.trigger, rec.execution, rec.degraded ?? false, rec.stopReason, rec.error],
+        [read.taskId, "manual", "failed", false, "error", { code: "interrupted", transient: true }],
+        "what the end recorded",
+      );
+      if (read.trigger !== undefined) eq(rec.trigger, read.trigger, "the read's trigger");
+      recorded = ended.recorded;
       // The host's report closed it: a later claim names no interrupted run, and the run is
       // in no listing's cancel.
       const after = await host.begin(ref, 6, t + 3 * MINUTE);
@@ -1999,6 +2012,7 @@ async function fencingCases(c: FullCtx): Promise<void> {
     async () => {
       const again = await host.end(runId, 3, outcome({ start: t, output: "late success" }));
       eq(again.notices, notices, "notices");
+      eq(again.recorded, recorded, "recorded on a repeat that carried another outcome");
       eq(await execution(person, runId), "failed", "the run");
     },
   );

@@ -177,9 +177,23 @@ The runtime keeps chat, scheduled work and files in plugins it calls over MCP. E
 
 | Metric | Type | Labels | What it says |
 |---|---|---|---|
-| `nb_task_runs_total` | counter | `status` | Task runs recorded, by status: `success`, `degraded`, `failure`, `timeout`, `cancelled`, `skipped`. See [run history](/using/tasks/#run-history) for what each means. |
+| `nb_task_runs_total` | counter | `status`, `trigger` | Task runs ended, by how each reads in the run list: `success`, `degraded`, `incomplete`, `failure`, `timeout`, `cancelled`, `skipped`. |
 
-`degraded` counts runs that finished with a tool call that failed and was never retried to success: an email that was not sent, or a record that was not written. Alert on the ratio of `failure` to all runs. Leave `degraded` out of a paging alert and read it in the run list: most degraded runs are a task acting on something its user deleted, such as a draft or message that no longer exists, which the user fixes and on-call cannot. There is no task or workspace label: both are unbounded, and the run record names the task.
+`status` is the tasks plugin's own reading of the run, the one [run history](/using/tasks/#run-history) shows, so the metric and the run list agree:
+
+| `status` | The run |
+|---|---|
+| `success` | completed |
+| `degraded` | completed and may have left work undone: a tool call failed and was never retried to success, or it was told to wrap up at a limit |
+| `incomplete` | stopped at a limit (iterations, input tokens, spend, output length) and kept what it had produced |
+| `failure` | failed: an error, a limit with nothing produced, a tool it could not reach, or a refusal before it started |
+| `timeout` | used its whole time allowance, whether or not it kept output |
+| `cancelled` | was cancelled |
+| `skipped` | never had its turn: another run of the task was still going, its budget was spent, or its owner's access is gone |
+
+`trigger` is what woke the run: `scheduled`, `manual` (**Run now**, or a batch) or `event`. The counter covers the runs the runtime carried to their end, each once; a run the plugin ends on its own (one it skips when it comes due, a queued run cancelled) is in the run list and not in the counter.
+
+Every series is exported at 0 from start, so `increase()` counts a series' first failure once a scrape has recorded that 0; a failure before the first scrape after a restart is not in it. To hear about runs nobody started by hand that fail, alert on `increase(nb_task_runs_total{trigger!="manual", status=~"failure|timeout"}[15m]) > 0`. Leave `degraded` and `incomplete` out of a paging alert and read them in the run list: most are a task acting on something its user deleted, or a budget its owner set, which the owner fixes and on-call cannot. There is no task or workspace label: both are unbounded. Each `failure` or `timeout` also writes one `warn` log line, `[run-worker] a run did not complete`, with its `workspaceId`, `runId`, `taskId`, `trigger`, `status` and `stopReason`, which is how to get from the alert to the run. The line adds `errorCode` and `transient` when the run stopped on an error, and never carries the error's text.
 
 ### Agent runtime metrics
 
