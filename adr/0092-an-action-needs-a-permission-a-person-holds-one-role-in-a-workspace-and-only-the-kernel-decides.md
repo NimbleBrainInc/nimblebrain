@@ -285,8 +285,9 @@ Permissions answer what a person may do here. Admission is the question before i
 - **It is one question on the provider interface, answerable outside a request:** is this
   user id admitted. The gate asks it beside the roster check, so every caller of the gate
   gets it.
-- **Access follows the provider both ways.** A person removed is refused at their next
-  run. A person re-added runs again with no admin action, because no local state changed.
+- **Access follows the provider both ways.** A person removed is refused at the first run
+  after the cached answer expires. A person re-added runs again the same way, with no
+  admin action, because no local state changed.
 - **Three outcomes, kept apart**, because each needs a different response:
 
   | Outcome | What the run does |
@@ -330,6 +331,10 @@ How the kernel takes the answer:
 - **The answer is one base and a set of extras, or nothing.** An answer the kernel cannot
   read as exactly one base it knows holds nothing. An extra no installed app declares
   matches no tool.
+- **The kernel reads three things from what a provider says a role contains:** its base,
+  an app's named permission, and an app's `write`. Anything else there grants nothing, a
+  workspace permission and an app's `manage` included, so a provider cannot widen a role
+  past what an extra may be.
 - **An installation takes the assignment from one place.** Where the provider answers, the
   kernel stores no role. Where it cannot, the kernel keeps a base role on the seat, as it
   does for the two roles that exist, and there are no extras. Two places would be a union
