@@ -5,6 +5,7 @@
 ### Fixed
 
 - Installed workspace connectors whose record comes from an unpinned AI Catalog listing reconcile their host UI placements on `refreshMinutes` and refresh open web shells live without a restart or reinstall ([#2587](https://github.com/NimbleBrainInc/nimblebrain/issues/2587)).
+- A name the agent gives a conversation during its first turn stays, instead of being replaced by the automatic title ([#1038](https://github.com/NimbleBrainInc/nimblebrain/issues/1038)).
 
 ## [0.104.0] - 2026-12-29
 
