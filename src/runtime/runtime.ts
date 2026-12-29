@@ -5749,13 +5749,16 @@ export class Runtime {
     declared: Map<string, ConnectorGates>,
   ): Promise<ConnectorAdmission> {
     const ws = principal ? await this._workspaceStore.get(wsId) : null;
-    const managesEvery = [...declared.keys()].every(
-      (connector) => can(principal, ws, { app: connector, permission: "manage" }).allowed,
-    );
     const gates = [...declared.values()];
     const anyHostOnly = gates.some((g) => g.lifecycle !== undefined);
     const anyAdminTools = gates.some((g) => g.adminTools !== undefined);
-    if (!anyHostOnly && (managesEvery || !anyAdminTools)) return ADMIT_ALL;
+    // Asked last: it reads the roster once per connector, and only a catalog
+    // with admin tools and no lifecycle handler turns on the answer.
+    const managesEvery = () =>
+      [...declared.keys()].every(
+        (connector) => can(principal, ws, { app: connector, permission: "manage" }).allowed,
+      );
+    if (!anyHostOnly && (!anyAdminTools || managesEvery())) return ADMIT_ALL;
     return {
       admits: (serverName, toolName) => {
         const gate = declared.get(serverName);

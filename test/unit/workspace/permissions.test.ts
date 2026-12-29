@@ -84,6 +84,19 @@ describe("baseRoleHolds", () => {
     const unknown = "workspace:everything" as unknown as WorkspacePermission;
     for (const role of BASE_ROLES) expect(baseRoleHolds(role, unknown)).toBe(false);
   });
+
+  test("a role outside the table holds nothing", () => {
+    for (const name of ["owner", "Admin", "", "toString", "constructor"]) {
+      // biome-ignore lint/plugin/double-cast: a name outside the union, as a caller's cast would pass it
+      const role = name as unknown as BaseRole;
+      for (const permission of WORKSPACE_PERMISSIONS) {
+        expect(baseRoleHolds(role, permission)).toBe(false);
+      }
+      for (const word of [...APP_BASE_PERMISSIONS, "operations"]) {
+        expect(baseRoleHolds(role, app(word))).toBe(false);
+      }
+    }
+  });
 });
 
 describe("the roles a seat stores", () => {

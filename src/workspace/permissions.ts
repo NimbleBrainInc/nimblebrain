@@ -91,11 +91,13 @@ function isAppBasePermission(value: string): value is AppBasePermission {
 /**
  * Whether `role` holds `permission`.
  *
- * A workspace permission the kernel does not define is held by no role, Admin
- * included, so a mistyped name refuses. An area an app names for itself is
- * held by a role that holds everything on every app, and by no other base.
+ * A role outside the table holds nothing. A workspace permission the kernel
+ * does not define is held by no role, Admin included, so a mistyped name
+ * refuses. An area an app names for itself is held by a role that holds
+ * everything on every app, and by no other base.
  */
 export function baseRoleHolds(role: BaseRole, permission: Permission): boolean {
+  if (!Object.hasOwn(HOLDS, role)) return false;
   const holds = HOLDS[role];
   if (typeof permission === "string") {
     if (!isWorkspacePermission(permission)) return false;
