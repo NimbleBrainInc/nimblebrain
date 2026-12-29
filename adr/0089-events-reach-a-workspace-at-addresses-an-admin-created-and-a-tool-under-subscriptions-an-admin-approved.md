@@ -211,10 +211,14 @@ it is stored nor the wire a server speaks.
   event and its subscription and holds no event data, so the mapping is
   evaluated from the inbox record at each attempt.
 - **The outcome is a delivery row on the event's inbox record**, the ledger a
-  route's deliveries already have. An item settles only after its row is
-  written. A dead letter is a row that ended failed. The row is the one ledger.
-- **At least once from when it is queued, on the attempt ladder routes have.** A
-  tool that answers `retryable: false` ends it.
+  route's deliveries already have. While the inbox keeps the event, an item
+  settles only after its row is written. A dead letter is a row that ended
+  failed. The row is the one ledger.
+- **At least once from when it is queued, for as long as the inbox keeps the
+  event, on the attempt ladder routes have.** A tool that answers
+  `retryable: false` ends it. An item claimed after its event passed the inbox's
+  retention, as one waiting on a held subscription can be, has no record to map
+  from and none to write a row on: it makes no call and settles with no row.
 - **Matching is best-effort, as ADR-0008 holds everything past the inbox.** An
   event is matched once, after it is logged. A process that stops between the
   inbox write and the queue write leaves that event logged and undelivered, with
