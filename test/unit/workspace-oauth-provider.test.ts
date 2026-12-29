@@ -684,6 +684,66 @@ describe("WorkspaceOAuthProvider — Track A: pre-registered client + scopes + e
     });
     expect(params.getAll("prompt")).toEqual(["none"]);
   });
+
+  // The request a person is sent to: `redirectToAuthorization` on a sign-in a
+  // person started (interactive auth armed, no headless probe), read back from
+  // the URL Connect hands out.
+  async function signInParams(
+    scopes: string[],
+    additionalAuthorizationParams?: Record<string, string>,
+  ): Promise<URLSearchParams> {
+    const offered: string[] = [];
+    const p = new WorkspaceOAuthProvider({
+      owner: { type: "workspace", wsId: "ws_0076759dbbe19fcc" },
+      serverName: "crm",
+      callbackUrl: CALLBACK,
+      allowInsecureRemotes: true,
+      scopes,
+      ...(additionalAuthorizationParams ? { additionalAuthorizationParams } : {}),
+      onInteractiveAuthRequired: (url) => offered.push(url),
+    });
+    p.setInteractiveAuthAllowed(true);
+    const authUrl = new URL("http://localhost:39991/oauth/authorize");
+    authUrl.searchParams.set("state", p.state());
+    authUrl.searchParams.set("scope", scopes.join(" "));
+    // The SDK's own offline_access → consent pairing (startAuthorization).
+    if (scopes.includes("offline_access")) authUrl.searchParams.append("prompt", "consent");
+    try {
+      await p.redirectToAuthorization(authUrl);
+    } catch {
+      // expected: the SDK's UnauthorizedError, once the flow is registered.
+    } finally {
+      p.abandonPendingFlow();
+    }
+    return new URL(offered[0] ?? "http://missing.invalid/").searchParams;
+  }
+
+  it("a sign-in a person starts asks an OpenID Connect server for a fresh login", async () => {
+    const params = await signInParams(["mcp.read", "openid"]);
+    expect(params.getAll("prompt")).toEqual(["login"]);
+  });
+
+  it("the fresh login joins the consent an offline_access request carries", async () => {
+    const params = await signInParams(["mcp.read", "openid", "offline_access"]);
+    expect(params.getAll("prompt")).toEqual(["login consent"]);
+  });
+
+  it("configured scopes without openid are not an OpenID Connect request, so no fresh login is asked", async () => {
+    const params = await signInParams(["mcp.read", "offline_access"]);
+    expect(params.getAll("prompt")).toEqual(["consent"]);
+  });
+
+  it("an operator's own prompt is sent as configured, with no fresh login added", async () => {
+    const chosen = await signInParams(["mcp.read", "openid"], { prompt: "select_account" });
+    expect(chosen.getAll("prompt")).toEqual(["select_account"]);
+    const none = await signInParams(["mcp.read", "openid"], { prompt: "none" });
+    expect(none.getAll("prompt")).toEqual(["none"]);
+  });
+
+  it("the headless probe, which no person sees, asks for no fresh login", async () => {
+    const params = await authorizeParams(["mcp.read", "openid"], "mcp.read openid");
+    expect(params.getAll("prompt")).toEqual([]);
+  });
 });
 
 describe("WorkspaceOAuthProvider — revokeAndDeleteTokens", () => {

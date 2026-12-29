@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Connect and Reconnect ask an OpenID Connect server to show its sign-in, so the person picks the account instead of the browser's session at the vendor; a catalog entry's own `prompt` is sent as configured ([docs](https://docs.nimblebrain.ai/using/connectors/#choosing-the-account)).
+
+### Fixed
+
+- Signing out of a connector, or removing it, and connecting again no longer signs back in as the account just left ([#2580](https://github.com/NimbleBrainInc/nimblebrain/issues/2580)).
+
 ## [0.104.0] - 2026-12-29
 
 ### Breaking
