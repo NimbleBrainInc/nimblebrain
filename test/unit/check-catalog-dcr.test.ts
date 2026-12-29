@@ -161,6 +161,27 @@ describe("check-catalog-dcr checkEntry at /authorize", () => {
     const r = await checkEntry(entry, REDIRECT);
     expect(formatStatus(r)).toBe("✗ FAIL — /authorize rejected our redirect URI: HTTP 400: ");
   });
+
+  test("a redirect whose body breaks off still passes on its status", async () => {
+    globalThis.fetch = vendor(
+      () =>
+        new Response(brokenBody(), {
+          status: 302,
+          headers: { location: "https://mcp.example.com/login" },
+        }),
+    );
+    const r = await checkEntry(entry, REDIRECT);
+    expect(formatStatus(r)).toBe("✓ ok (DCR + authorize end-to-end)");
+  });
+
+  test("a bot challenge whose body breaks off is still a challenge", async () => {
+    globalThis.fetch = vendor(
+      () => new Response(brokenBody(), { status: 403, headers: { "cf-mitigated": "challenge" } }),
+    );
+    const r = await checkEntry(entry, REDIRECT);
+    expect(r.pass).toBe(true);
+    expect(r.unverified).toContain("bot challenge");
+  });
 });
 
 describe("check-catalog-dcr signInPrompt", () => {
@@ -303,18 +324,21 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
     expect(formatPromptCheck(r.prompt!)).toBe("· not asked (the server does not advertise openid)");
   });
 
-  test("a request that already carries prompt=none is not asked, as sign-in leaves it", async () => {
-    const v = vendor(["openid"], login, {
-      authorizationEndpoint: `${ISSUER}/authorize?prompt=none`,
-    });
-    globalThis.fetch = v.fetchImpl;
-    const r = await checkEntry(entryWith(), REDIRECT);
-    expect(v.prompts).toEqual(["none"]);
-    expect(r.pass).toBe(true);
-    expect(formatPromptCheck(r.prompt!)).toBe(
-      "· not asked (the request already carries prompt=none)",
-    );
-  });
+  test.each(["none", "login"])(
+    "a request that already carries prompt=%s is not asked, as sign-in leaves it",
+    async (carried) => {
+      const v = vendor(["openid"], login, {
+        authorizationEndpoint: `${ISSUER}/authorize?prompt=${carried}`,
+      });
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(entryWith(), REDIRECT);
+      expect(v.prompts).toEqual([carried]);
+      expect(r.pass).toBe(true);
+      expect(formatPromptCheck(r.prompt!)).toBe(
+        `· not asked (the request already carries prompt=${carried})`,
+      );
+    },
+  );
 
   test("a redirect back with invalid_request passes: sign-in retries without login", async () => {
     const v = vendor(["openid"], (prompt, request) =>
@@ -392,6 +416,23 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
     const v = vendor(["openid"], (prompt) =>
       prompt
         ? new Response(null, {
+            status: 302,
+            headers: { location: "https://mcp.example.com/error?error=invalid_request" },
+          })
+        : login(),
+    );
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entryWith(), REDIRECT);
+    expect(r.pass).toBe(false);
+    expect(formatPromptCheck(r.prompt!)).toBe(
+      "✗ prompt=login: the vendor's own error page (HTTP 302 → https://mcp.example.com/error with error=invalid_request)",
+    );
+  });
+
+  test("a redirect to the vendor's own error page whose body breaks off still fails the entry", async () => {
+    const v = vendor(["openid"], (prompt) =>
+      prompt
+        ? new Response(brokenBody(), {
             status: 302,
             headers: { location: "https://mcp.example.com/error?error=invalid_request" },
           })
