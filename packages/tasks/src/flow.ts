@@ -711,7 +711,7 @@ function recordedOf(run: RunRecord): RecordedRun | undefined {
     execution,
     ...(degraded ? { degraded: true as const } : {}),
     stopReason: run.stopReason,
-    ...(run.errorCode ? { error: { code: run.errorCode, transient: run.transient === true } } : {}),
+    ...(run.outcomeError ? { error: { ...run.outcomeError } } : {}),
   };
 }
 

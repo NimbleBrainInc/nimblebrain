@@ -757,6 +757,34 @@ describe("what end_run recorded (CONTRACT.md §5.4)", () => {
     });
   });
 
+  test("an error's transient is the host's own, whatever the failure policy reads it as", async () => {
+    // The plugin's failure policy reads a time limit and a spend stop as not transient, and a
+    // cancel as neither; the answer states what the host sent, on the first call and a repeat.
+    const stops: Array<[string, Record<string, unknown>]> = [
+      ["timeout", {}],
+      ["cancelled", {}],
+      ["spend_limit", { spendAccountId: "acct", spendStop: "exhausted" }],
+    ];
+    for (const [stopReason, extra] of stops) {
+      const name = `Stopped ${stopReason}`;
+      await ok("create", { manifest: { name }, body: "p" });
+      const { runId } = await ok("run", { taskId: name });
+      const begun = { ...(await begin(`r:${runId}`, T0)), __token: token - 1 };
+      const sent = outcome(T0, {
+        output: "",
+        stopReason,
+        error: { code: "internal", transient: true, message: "the door threw" },
+        ...extra,
+      });
+      const first = await end(begun, sent);
+      expect(first.recorded).toMatchObject({
+        stopReason,
+        error: { code: "internal", transient: true },
+      });
+      expect(await end(begun, outcome(T0))).toEqual(first);
+    }
+  });
+
   test("a retry of an end whose reply was lost is answered what the first was", async () => {
     await ok("create", { manifest: { name: "Retried" }, body: "p" });
     const { runId } = await ok("run", { taskId: "retried" });

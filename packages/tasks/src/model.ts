@@ -216,8 +216,12 @@ export interface RunRecord {
   sharedBy?: number;
   events?: OfferedEvent[];
   error?: string;
-  /** The code of the error the outcome carried, which `error` words for a reader. */
-  errorCode?: string;
+  /**
+   * The error the outcome that stands carried, as the host sent it and without its message.
+   * `error` words it for a reader, and `transient` is this implementation's own reading for
+   * its failure policy, which can differ from the host's.
+   */
+  outcomeError?: { code: string; transient: boolean };
   transient?: boolean;
   stopReason?: string;
   spendAccountId?: string;

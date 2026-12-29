@@ -122,7 +122,9 @@ and nothing here removes a run by age.
   the record alone, so a repeat answers what the first did whatever outcome it carried
   (`endAnswer`). Only a host bound at 1.1 or later is answered it (`definedAt`,
   `src/server.ts`). The host counts runs from that answer, so it must say what the run list
-  says. The error's code is kept on the record as `errorCode` for it; `error` is the wording.
+  says. The outcome's error is kept on the record as `outcomeError` (`code` and `transient` as the host
+  sent them, no message) for it; `error` is the wording, and `transient` this plugin's own
+  reading for the failure policy, which differs from the host's for a timeout or a spend stop.
 - **`delete_runs`** (`deleteRuns`) removes what the host's cutoff reaches, at most 1000 runs and
   1000 one-offs a call, earliest first: ended runs with their blobs, fences and keys; skip fences
   and event-dedup entries recorded before it; one-offs last saved before it with no run left.
