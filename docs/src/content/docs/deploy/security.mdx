@@ -323,6 +323,11 @@ Before that call runs:
   rule that already refuses it inside a scheduled task run. Ordinary
   writes — sending a message, updating a record — are not refused; that is what
   the door is for.
+- **The tool must be one an agent may call.** A tool that only its app's screen
+  calls is refused, as a run never has it in its tool list. The call reads this
+  from the connector's own tool listing. A connector that cannot list its tools
+  fails the call with an error, not a refusal, so the route or task delivery
+  that made it tries again.
 - **The per-connector permission table applies**, exactly as it does in chat: a
   tool set to *disallow* is refused here too.
 - **A personal connector needs its owner's grant** to the workspace. The

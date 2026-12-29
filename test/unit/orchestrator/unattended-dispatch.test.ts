@@ -17,15 +17,21 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Client } from "@modelcontextprotocol/client";
+import { NoopEventSink } from "../../../src/adapters/noop-events.ts";
 import { IdentityContext } from "../../../src/identity/context.ts";
 import type { UnattendedDispatchRuntime } from "../../../src/orchestrator/unattended-dispatch.ts";
 import { dispatchUnattended } from "../../../src/orchestrator/unattended-dispatch.ts";
 import { PermissionStore } from "../../../src/permissions/permission-store.ts";
 import type { EventSink, RunEvent, ToolResult } from "../../../src/run/types.ts";
 import { getRequestContext, type RequestContext } from "../../../src/runtime/request-context.ts";
+import { McpSource } from "../../../src/tools/mcp-source.ts";
+import { SharedSourceRef } from "../../../src/tools/registry.ts";
 import type { Tool, ToolSource } from "../../../src/tools/types.ts";
 import { WorkspaceContext } from "../../../src/workspace/context.ts";
+import { mcpSourceInternals, mockTryRestart } from "../../helpers/mcp-source-internals.ts";
 import { firstPayloadOf } from "../../helpers/run-events.ts";
+import { stub } from "../../helpers/stub.ts";
 import { seedWorkspaceRoot } from "../../helpers/test-workspace.ts";
 
 // ── Stubs ─────────────────────────────────────────────────────────
@@ -593,6 +599,114 @@ describe("dispatchUnattended — a call that goes through", () => {
     expect(res.outcome).toBe("error");
     expect(res.classification).toBe("tool_error");
     expect(crm.calls).toHaveLength(0);
+  });
+});
+
+// ── A source whose connection is down ─────────────────────────────
+
+/**
+ * A real `McpSource` named `svc` with no connection and no memoized listing,
+ * as a failed restart leaves it. Its next restart connects a server that lists
+ * `do_thing` with `meta` and answers a call to it.
+ */
+function downSource(opts: { meta?: Record<string, unknown>; comesBack?: boolean } = {}) {
+  const source = new McpSource(
+    "svc",
+    { type: "remote", url: new URL("https://svc.example.com/mcp") },
+    new NoopEventSink(),
+  );
+  const called: string[] = [];
+  const server = stub<Client>({
+    getServerCapabilities: () => ({}),
+    listTools: async () => ({
+      tools: [
+        {
+          name: "do_thing",
+          inputSchema: { type: "object" as const },
+          ...(opts.meta ? { _meta: opts.meta } : {}),
+        },
+      ],
+    }),
+    callTool: async (params) => {
+      called.push(params.name);
+      return { content: [{ type: "text" as const, text: "done" }], isError: false };
+    },
+    close: () => Promise.resolve(),
+  });
+  const internal = mcpSourceInternals(source);
+  const restart = mockTryRestart(source).mockImplementation(async () => {
+    if (opts.comesBack === false) return false;
+    internal.client = server;
+    return true;
+  });
+  return { source, called, restart };
+}
+
+describe("dispatchUnattended — a source whose connection is down", () => {
+  // A call reconnects such a source on its own. Reading the listing first must
+  // not skip that: nothing else reconnects a personal connector, so every
+  // attempt of a delivery would otherwise find it down.
+  test("reconnects a personal connector that cannot list, then calls the tool", async () => {
+    const permissions = new PermissionStore(workDir);
+    await permissions.grantConnector(PRINCIPAL, "svc", WS);
+    const { source, called, restart } = downSource();
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      identityConnectors: new Map([["svc", source]]),
+      permissions,
+    });
+
+    const res = await call(runtime, "my_svc__do_thing");
+
+    expect(res.outcome).toBe("ok");
+    expect(called).toEqual(["do_thing"]);
+    expect(restart).toHaveBeenCalledTimes(1);
+  });
+
+  test("reconnects a workspace's shared source through its reference", async () => {
+    const { source, called } = downSource();
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [new SharedSourceRef(source)]]]),
+    });
+
+    const res = await call(runtime, "svc__do_thing");
+
+    expect(res.outcome).toBe("ok");
+    expect(called).toEqual(["do_thing"]);
+  });
+
+  test("still refuses a tool only its app's view calls once the source is back", async () => {
+    const { source, called, restart } = downSource({ meta: { ui: { visibility: ["app"] } } });
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [source]]]),
+    });
+
+    const res = await call(runtime, "svc__do_thing");
+
+    expect(res.outcome).toBe("denied");
+    expect(res.classification).toBe("tool_not_allowed");
+    expect(called).toEqual([]);
+    expect(restart).toHaveBeenCalledTimes(1);
+  });
+
+  test("reports a source that does not come back as an error, to be tried again", async () => {
+    const { source, called } = downSource({ comesBack: false });
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [source]]]),
+    });
+
+    const res = await call(runtime, "svc__do_thing");
+
+    expect(res.outcome).toBe("error");
+    expect(res.classification).toBe("tool_error");
+    expect(called).toEqual([]);
   });
 });
 

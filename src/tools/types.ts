@@ -157,6 +157,15 @@ export interface ToolSource {
    * each to that server's views in that workspace.
    */
   subscribeServerNotifications?(listener: (notification: ServerNotification) => void): () => void;
+  /**
+   * Reconnect a connection that dropped, and say whether the source is
+   * connected afterward. Never throws.
+   *
+   * Optional: only a source with a connection to lose implements it.
+   * `execute` reconnects on its own; this is for a caller that must read
+   * `tools()` before it calls, which a source that is down cannot answer.
+   */
+  ensureConnected?(): Promise<boolean>;
 }
 
 export type { ToolResult } from "../run/types.ts";

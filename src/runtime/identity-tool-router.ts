@@ -163,6 +163,24 @@ function buildPerCallContext(
  */
 export const NOT_AGENT_CALLABLE = "tool_not_agent_callable";
 
+/**
+ * A source's own tool listing, reconnecting the source once when it cannot
+ * answer. `execute` reconnects a source whose connection dropped, and reading
+ * the listing first would otherwise refuse the call before that happened;
+ * nothing else reconnects a personal connector. Throws when the source still
+ * cannot list.
+ */
+async function listingOf(
+  source: RoutedToolCall["source"],
+): ReturnType<RoutedToolCall["source"]["tools"]> {
+  try {
+    return await source.tools();
+  } catch (err) {
+    if (!(await source.ensureConnected?.())) throw err;
+    return source.tools();
+  }
+}
+
 export class IdentityToolRouter implements ToolRouter {
   private readonly identityId: string;
   private readonly workspaceId: string;
@@ -293,6 +311,8 @@ export class IdentityToolRouter implements ToolRouter {
    * source does not list, or a source that cannot list, is an error without a
    * refusal code, so the caller's retry policy applies: a source that is
    * restarting lists nothing for a moment, and that must not end a delivery.
+   * A source that is down is reconnected before it is given up on
+   * (`listingOf`).
    */
   private async dispatchVisibilityDenial(
     routed: RoutedToolCall,
@@ -301,7 +321,7 @@ export class IdentityToolRouter implements ToolRouter {
     if (this.caller !== "dispatch") return null;
     let listed: Awaited<ReturnType<RoutedToolCall["source"]["tools"]>>;
     try {
-      listed = await routed.source.tools();
+      listed = await listingOf(routed.source);
     } catch {
       return {
         content: textContent(
