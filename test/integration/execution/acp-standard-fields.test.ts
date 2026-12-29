@@ -297,6 +297,24 @@ describe("providers without a gateway", () => {
     expect(log.prompts).toEqual([]);
   });
 
+  test("names the model and a new conversation when only its provider is not configured", async () => {
+    const { result, log } = await execute(
+      { providers: [provider("anthropic", ["anthropic"])] },
+      {
+        providerEndpoints: endpoints,
+        run: { config: { ...resolvedRun().config, model: "google:gemini-3-pro" } },
+      },
+    );
+    const refusal = await rejectionOf(result);
+    expect(refusal).toBeInstanceOf(ModelProviderNotConfiguredError);
+    expect(refusal).toMatchObject({
+      code: "model_unavailable",
+      message:
+        'The model "google:gemini-3-pro" cannot run: its provider, google, is not configured. Configure it and restart NimbleBrain, or change the run\'s model.',
+    });
+    expect(log.prompts).toEqual([]);
+  });
+
   test("refuses the run when the agent requires a provider the installation has not configured", async () => {
     const { result } = await execute(
       { providers: [provider("google", ["gemini"], true)] },
@@ -636,7 +654,12 @@ describe("a model call the provider failed, as the chat shows it", () => {
       true,
     ],
     [400, "model_request_refused", "The model provider refused the request (status 400).", false],
-    [404, "model_request_refused", "The model provider refused the request (status 404).", false],
+    [
+      404,
+      "model_unavailable",
+      'The model provider answered "not found" (status 404) for the model "anthropic:claude-sonnet-4-6". It may have been retired, or the provider\'s address may be wrong. To go on, change the run\'s model.',
+      false,
+    ],
   ] as const)("a %i fails as %s with a plain message", async (status, code, message, transient) => {
     const { error, runError } = await failedTurn(status);
     expect(error).toBeInstanceOf(ModelCallError);

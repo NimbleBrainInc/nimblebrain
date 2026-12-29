@@ -324,14 +324,18 @@ function plainModelFailure(
     ...(failure.kind !== undefined ? { kind: failure.kind } : {}),
     ...(failure.reason !== undefined ? { reason: failure.reason } : {}),
   });
-  return new ModelCallError(failure.status, { cause: err });
+  return new ModelCallError(
+    failure.status,
+    { model: run.config.model, conversationId: run.conversationId },
+    { cause: err },
+  );
 }
 
 /**
  * Refuse a run whose model's provider the installation did not configure, when
  * its model access goes to the installation's own providers: the agent was
  * turned off from it, so the turn could only fail, and the fix is the
- * operator's (`ModelProviderNotConfiguredError`, `model_auth_failed`).
+ * operator's, or a run on another model (`ModelProviderNotConfiguredError`).
  */
 function assertProviderRouted(
   run: ResolvedRun,
@@ -339,7 +343,11 @@ function assertProviderRouted(
 ): void {
   const provider = getProviderFromModel(run.config.model);
   if (Object.hasOwn(endpoints, provider)) return;
-  throw new ModelProviderNotConfiguredError(provider, Object.keys(endpoints).length === 0);
+  throw new ModelProviderNotConfiguredError(
+    { model: run.config.model, conversationId: run.conversationId },
+    provider,
+    Object.keys(endpoints).length === 0,
+  );
 }
 
 /**

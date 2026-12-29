@@ -90,6 +90,7 @@ import {
 } from "../conversation/types.ts";
 import { DATASETS_CONTRACT, TABLE_PREVIEW_BYTES } from "../datasets/contract.ts";
 import { createDatasetsLoader } from "../datasets/loader.ts";
+import { AgentConnectionLostError } from "../execution/acp/connection-lost.ts";
 import { AgentRuntimeError } from "../execution/agent-runtime-error.ts";
 import { collectSchemaReads } from "../execution/call-tool.ts";
 import {
@@ -403,6 +404,7 @@ import {
   DeclaredSkillsUnavailableError,
   DeclaredToolsUnavailableError,
   ModelNotAllowedError,
+  RunDeadlineExceededError,
   RunInProgressError,
   WorkspaceMembershipRevokedError,
 } from "./errors.ts";
@@ -2234,6 +2236,8 @@ export class Runtime {
               err instanceof ModelAuthError ||
               err instanceof ModelCallError ||
               err instanceof AgentRuntimeError ||
+              err instanceof AgentConnectionLostError ||
+              err instanceof RunDeadlineExceededError ||
               err instanceof BudgetNeedsGatewayError ||
               err instanceof BudgetNeedsGrantsError
                 ? err.code

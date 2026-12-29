@@ -345,6 +345,9 @@ afterEach(async () => {
   current = null;
 });
 
+/** A task run's model: no conversation holds it. */
+const TASK_MODEL = { model: "anthropic:claude-sonnet-4-6", conversationId: null };
+
 describe("run worker — exclusive keys", () => {
   it("two runs of one key whose membership checks resolve together: one runs, one is refused busy", async () => {
     const members: Array<(v: boolean) => void> = [];
@@ -929,7 +932,9 @@ describe("run worker — run consent", () => {
   it("a run whose model call the provider rate-limited ends model_error, a transient failure", async () => {
     const { end } = await runAnswered(run(), {
       execute: async () => {
-        throw new ModelCallError(429, { cause: new Error('{"type":"rate_limit_error"}') });
+        throw new ModelCallError(429, TASK_MODEL, {
+          cause: new Error('{"type":"rate_limit_error"}'),
+        });
       },
     });
     expect(end?.outcome.stopReason).toBe("error");
@@ -943,11 +948,25 @@ describe("run worker — run consent", () => {
   it("a run whose model call the provider refused ends model_error, a lasting failure", async () => {
     const { end } = await runAnswered(run(), {
       execute: async () => {
-        throw new ModelCallError(400);
+        throw new ModelCallError(400, TASK_MODEL);
       },
     });
     expect(end?.outcome.stopReason).toBe("error");
     expect(end?.outcome.error).toMatchObject({ code: "model_error", transient: false });
+  });
+
+  it("a run whose model the provider does not find ends model_error, naming what a task can change", async () => {
+    const { end } = await runAnswered(run(), {
+      execute: async () => {
+        throw new ModelCallError(404, TASK_MODEL);
+      },
+    });
+    expect(end?.outcome.error).toEqual({
+      code: "model_error",
+      transient: false,
+      message:
+        'The model provider answered "not found" (status 404) for the model "anthropic:claude-sonnet-4-6". It may have been retired, or the provider\'s address may be wrong. To go on, change the run\'s model.',
+    });
   });
 
   it("a budget the installation has no gateway to hold ends not_started, a lasting failure", async () => {

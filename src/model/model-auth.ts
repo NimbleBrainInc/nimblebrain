@@ -19,7 +19,7 @@
  */
 export class ModelAuthError extends Error {
   override readonly name = "ModelAuthError";
-  readonly code = "model_auth_failed";
+  readonly code: "model_auth_failed" | "model_unavailable" = "model_auth_failed";
 
   /** `provider` is the provider whose key failed. */
   constructor(provider: string, options?: ErrorOptions) {
@@ -30,16 +30,34 @@ export class ModelAuthError extends Error {
   }
 }
 
+/** The model a run asked for, and the conversation that holds the run to it, if one does. */
+export interface ModelUse {
+  model: string;
+  conversationId: string | null;
+}
+
+/** How to go on without a model that cannot run: a conversation keeps its model for life. */
+export function anotherModelAdvice(use: ModelUse): string {
+  return use.conversationId
+    ? "start a new conversation with another model"
+    : "change the run's model";
+}
+
 /**
- * The run's model names a provider the installation has no key or endpoint for,
- * with the same code as `ModelAuthError`, so the chat states the fix and offers
- * no retry. `noneConfigured` when the installation configured no provider at all.
+ * The run's model names a provider the installation has no key or endpoint for.
+ * With another provider configured it is `model_unavailable`: a run on another
+ * model can go on, and the chat offers the new conversation that takes one.
+ * `noneConfigured` when the installation configured no provider at all, which
+ * no conversation gets past, so it keeps `ModelAuthError`'s code.
  */
 export class ModelProviderNotConfiguredError extends ModelAuthError {
-  constructor(provider: string, noneConfigured: boolean) {
+  override readonly code: "model_auth_failed" | "model_unavailable";
+
+  constructor(use: ModelUse, provider: string, noneConfigured: boolean) {
     super(provider);
+    this.code = noneConfigured ? "model_auth_failed" : "model_unavailable";
     this.message = noneConfigured
       ? "No model provider is configured. Set a provider's API key, or providers.local for a model server you run, and restart NimbleBrain."
-      : `The model provider ${provider} is not configured. Set its API key, or choose a model of a configured provider, and restart NimbleBrain.`;
+      : `The model "${use.model}" cannot run: its provider, ${provider}, is not configured. Configure it and restart NimbleBrain, or ${anotherModelAdvice(use)}.`;
   }
 }

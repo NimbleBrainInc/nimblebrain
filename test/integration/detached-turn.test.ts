@@ -4,9 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChatResponse } from "../../src/api/schemas/responses.ts";
 import { conversationKey } from "../../src/conversation/contract-store.ts";
+import { AgentConnectionLostError } from "../../src/execution/acp/connection-lost.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { providerEndpoints } from "../../src/model/registry.ts";
-import { ConversationNotFoundError, RunInProgressError } from "../../src/runtime/errors.ts";
+import {
+  ConversationNotFoundError,
+  RunDeadlineExceededError,
+  RunInProgressError,
+} from "../../src/runtime/errors.ts";
 import type { BufferedRunEvent, RunStatus } from "../../src/runtime/run-bus.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
@@ -432,6 +437,27 @@ describe("a missing or rejected model key ends the turn with a structured error 
       "The model provider has no valid API key. Set one for anthropic and restart NimbleBrain.",
     );
   });
+
+  it("publishes `model_unavailable` for a conversation whose model's provider is gone", async () => {
+    const { id } = await rt.workspaceConversationStore(TEST_WORKSPACE_ID, DEV_IDENTITY.id).create({
+      model: "openai:gpt-5",
+      ownerId: DEV_IDENTITY.id,
+      workspaceId: TEST_WORKSPACE_ID,
+    });
+    const { conversationId } = await rt.startTurn({
+      identity: DEV_IDENTITY,
+      message: "Hello",
+      conversationId: id,
+      workspaceId: TEST_WORKSPACE_ID,
+    });
+    await waitFor(() => !rt.isTurnActive(SCOPE, conversationId));
+    const data = rt.getTurnReplay(SCOPE, conversationId, 0).at(-1)?.data;
+    expect(data).toEqual({
+      error: "model_unavailable",
+      message:
+        'The model "openai:gpt-5" cannot run: its provider, openai, is not configured. Configure it and restart NimbleBrain, or start a new conversation with another model.',
+    });
+  });
 });
 
 describe("a provider's rate limit ends the turn with a plain message", () => {
@@ -476,6 +502,40 @@ describe("a provider's rate limit ends the turn with a plain message", () => {
       "The model provider is rate-limiting requests. Try again in a moment.",
     );
     expect(data.message).not.toContain("rate_limit_error");
+  });
+});
+
+describe("a turn that ends with a failure the runtime words itself", () => {
+  it.each([
+    ["agent_connection_lost", () => new AgentConnectionLostError(new Error("socket closed"))],
+    ["run_deadline_exceeded", () => new RunDeadlineExceededError("agent", 60_000)],
+  ])("publishes %s, not engine_error", async (code, failure) => {
+    const dir = join(tmpdir(), `nimblebrain-worded-${code}-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    const rt = await Runtime.start({
+      identityProvider: devProvider,
+      ...onScriptedAgent(),
+      logging: { disabled: true },
+      workDir: dir,
+    });
+    await provisionTestWorkspace(rt);
+    try {
+      const error = failure();
+      rt.chat = () => Promise.reject(error);
+      const { conversationId } = await rt.startTurn({
+        identity: DEV_IDENTITY,
+        message: "Hello",
+        workspaceId: TEST_WORKSPACE_ID,
+      });
+      await waitFor(() => !rt.isTurnActive(SCOPE, conversationId));
+      expect(rt.getTurnReplay(SCOPE, conversationId, 0).at(-1)?.data).toEqual({
+        error: code,
+        message: error.message,
+      });
+    } finally {
+      await rt.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

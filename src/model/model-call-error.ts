@@ -9,12 +9,15 @@
  * refused request until the agent classifies it.
  */
 
+import { anotherModelAdvice, type ModelUse } from "./model-auth.ts";
+
 /** The `code` on the chat's error frame, by what the status says happened. */
 export type ModelCallErrorCode =
   | "model_rate_limited"
   | "model_overloaded"
   | "model_request_too_large"
   | "model_provider_error"
+  | "model_unavailable"
   | "model_request_refused";
 
 /**
@@ -29,17 +32,24 @@ export class ModelCallError extends Error {
   /** Whether the same call can succeed later: a rate limit or a provider's own failure. */
   readonly transient: boolean;
 
-  constructor(status: number, options?: ErrorOptions) {
-    const { code, message } = describeStatus(status);
+  /** `use` is the model the failed call asked for. */
+  constructor(status: number, use: ModelUse, options?: ErrorOptions) {
+    const { code, message } = describeStatus(status, use);
     super(message, options);
     this.code = code;
     this.status = status;
-    this.transient = code !== "model_request_refused" && code !== "model_request_too_large";
+    this.transient =
+      code !== "model_request_refused" &&
+      code !== "model_request_too_large" &&
+      code !== "model_unavailable";
   }
 }
 
 /** What a failed call's status says happened, as a code and the sentence the chat shows. */
-function describeStatus(status: number): { code: ModelCallErrorCode; message: string } {
+function describeStatus(
+  status: number,
+  use: ModelUse,
+): { code: ModelCallErrorCode; message: string } {
   if (status === 429) {
     return {
       code: "model_rate_limited",
@@ -58,6 +68,14 @@ function describeStatus(status: number): { code: ModelCallErrorCode; message: st
       code: "model_request_too_large",
       message:
         "This request is too large for the model provider, often because of large attachments or a long conversation. Remove attachments or start a new conversation.",
+    };
+  }
+  // A model id the provider does not serve, or a wrong address for the provider:
+  // the status alone cannot tell, so the sentence names both.
+  if (status === 404) {
+    return {
+      code: "model_unavailable",
+      message: `The model provider answered "not found" (status 404) for the model "${use.model}". It may have been retired, or the provider's address may be wrong. To go on, ${anotherModelAdvice(use)}.`,
     };
   }
   if (status >= 500) {

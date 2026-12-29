@@ -289,6 +289,14 @@ export const ChatPanel = forwardRef<ChatPanelRef, ChatPanelProps>(function ChatP
   const { models, runsOn, boundModel, defaultModel, pendingModel, setPendingModel } =
     useComposerModel();
 
+  // A new chat opens on the default model: a way on only for a chat known to be
+  // bound to another, and not on a runtime that brings its own model to every chat.
+  const newChatRunsAnother =
+    boundModel !== undefined &&
+    defaultModel !== undefined &&
+    boundModel !== defaultModel &&
+    (!runsOn || runsOn.choosesModel === true);
+
   const handleNewChatWithModel = useCallback(
     (model: string) => {
       handleNewChat();
@@ -344,6 +352,7 @@ export const ChatPanel = forwardRef<ChatPanelRef, ChatPanelProps>(function ChatP
             displayDetail={displayDetail}
             compact={compact}
             onRetry={onRetry}
+            onNewChat={newChatRunsAnother && !isStreaming ? handleNewChat : undefined}
           />
         </ChatAnswerContext>
       </ChatPluginsProvider>

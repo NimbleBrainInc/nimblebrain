@@ -195,14 +195,16 @@ export type CancelledEvent = Record<string, never>;
 export interface StreamErrorEvent {
     /**
      * Machine-readable error code: `model_auth_failed` when the agent called one
-     * of the installation's model providers and its API key was rejected
-     * (retrying cannot succeed), a model call the provider failed by what its
-     * status says: `model_rate_limited` (429), `model_overloaded` (503, 529),
-     * `model_request_too_large` (413, retrying cannot fix it),
-     * `model_provider_error` (any other 5xx) or `model_request_refused` (any
-     * other status), each with a plain message and never the provider's body,
-     * `buffer_overflow` when the turn hit the per-run
-     * event cap, `agent_unreachable` when the runtime's agent worker did not
+     * of the installation's model providers and its API key was rejected, or no
+     * provider is configured (retrying cannot succeed), `model_unavailable` when
+     * the conversation's model cannot run: its provider is not configured or
+     * answered 404, so a new conversation on another model can go on, a model
+     * call the provider failed by what its status says: `model_rate_limited`
+     * (429), `model_overloaded` (503, 529), `model_request_too_large` (413,
+     * retrying cannot fix it), `model_provider_error` (any other 5xx) or
+     * `model_request_refused` (any other status), each with a plain
+     * message and never the provider's body, `buffer_overflow` when the turn hit
+     * the per-run event cap, `agent_unreachable` when the runtime's agent worker did not
      * answer, `agent_busy` when every agent worker stayed at its session cap
      * (retrying in a moment can succeed), `agent_model_unavailable` when the
      * agent refuses the conversation's model (retrying cannot fix it),
@@ -211,7 +213,9 @@ export interface StreamErrorEvent {
      * when the run has a spend budget and the installation has no model gateway
      * to hold it (retrying cannot fix it), `budget_needs_grants` when it has one
      * and the installation's model gateway does not hold the run to a grant
-     * (retrying cannot fix it), `engine_error` otherwise.
+     * (retrying cannot fix it), `agent_connection_lost` when the agent worker went
+     * away mid-turn, `run_deadline_exceeded` when the run reached its time limit,
+     * `engine_error` otherwise, whose message is any error the runtime caught.
      */
     error: string;
     message: string;
