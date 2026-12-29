@@ -272,7 +272,7 @@ function canonicalEndpoint(u: URL): string {
  * configured the SDK's scope stands, and `redirectToAuthorization` adds only
  * the OIDC identity scopes (`addIdentityScopes`).
  */
-function applyConfiguredScopes(url: URL, scopes: string[] | undefined): void {
+export function applyConfiguredScopes(url: URL, scopes: string[] | undefined): void {
   if (!scopes || scopes.length === 0) return;
   url.searchParams.set("scope", scopes.join(" "));
   const prompt = url.searchParams.get("prompt")?.split(" ") ?? [];
