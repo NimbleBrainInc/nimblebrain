@@ -387,7 +387,7 @@ across releases, and one end that is the declaring connector's own.
   than one destination. An offering whose slot is unbound delivers nothing, and
   its events are logged as always.
 - A server added by URL has no catalog entry and declares none. An admin writes
-  its subscriptions by hand, under ADR-0089.
+  its subscriptions by hand, as phase 1 allows.
 
 **The approval.**
 
