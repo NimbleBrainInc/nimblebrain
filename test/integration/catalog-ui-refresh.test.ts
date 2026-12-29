@@ -9,6 +9,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { aiCatalogFromServers } from "../../scripts/lib/connector-list-to-ai-catalog.ts";
+import { RETRY_MS } from "../../src/catalogs/plain-records.ts";
 import { readCatalogEntries } from "../../src/connectors/catalog/read.ts";
 import { slugifyServerName } from "../../src/connectors/runtime/paths.ts";
 import type { ConnectorRef, PlacementDeclaration } from "../../src/connectors/runtime/types.ts";
@@ -16,7 +17,9 @@ import type { EventSink, RunEvent } from "../../src/run/types.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
 import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
+import { listingBytes } from "../helpers/ai-catalog.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
+import { artifactEntry, pluginZip } from "../helpers/plugin-artifacts.ts";
 
 const ID = "ai.example.outbound/mcp";
 const SERVER_NAME = slugifyServerName(ID);
@@ -433,8 +436,161 @@ ${lines}`;
       await runtime.reconcileCatalogUiIfRunning();
       expect(routesByServer()).toEqual([`${serverA}:alpha`, `${serverA}:beta`]);
       expect(placementEvents).toEqual([ws.id]);
+
+      // 3. Split route swap across two reconciles: A moves to B's route while B still holds it,
+      // then B releases that route on the next reconcile and A claims it.
+      writeListing(yamlDir, listingDir, twoServerYaml([routeAlpha], [routeBeta]));
+      await runtime.getCatalogListings().refresh();
+      await runtime.reconcileCatalogUiIfRunning();
+      expect(routesByServer()).toEqual([`${serverA}:alpha`, `${serverB}:beta`]);
+
+      // First pass: B is temporarily absent (keeps beta); A switches to beta and loses to B.
+      placementEvents.length = 0;
+      writeListing(
+        yamlDir,
+        listingDir,
+        `servers:\n  - name: ${idA}\n    title: Alpha\n    description: Test connector\n    version: "1.0.0"\n    remotes:\n      - type: streamable-http\n        url: ${urlA}\n    _meta:\n      ai.nimblebrain/connector:\n        auth: dcr\n      ai.nimblebrain/host:\n        hostVersion: "1.4"\n        placements:\n          - slot: ${routeBeta.slot}\n            resourceUri: ${routeBeta.resourceUri}\n            route: ${routeBeta.route}\n            label: ${routeBeta.label}\n`,
+      );
+      await runtime.getCatalogListings().refresh();
+      await runtime.reconcileCatalogUiIfRunning();
+      expect(routesByServer()).toEqual([`${serverB}:beta`]);
+
+      // Second pass: B switches to alpha, releasing beta so A re-registers beta.
+      writeListing(yamlDir, listingDir, twoServerYaml([routeBeta], [routeAlpha]));
+      await runtime.getCatalogListings().refresh();
+      await runtime.reconcileCatalogUiIfRunning();
+      expect(routesByServer()).toEqual([`${serverA}:beta`, `${serverB}:alpha`]);
     } finally {
       await runtime.shutdown();
+    }
+  }, 30_000);
+
+  test("wakes catalogs.refresh within RETRY_MS when a plain connector's plugin artifact fails after a listing edit", async () => {
+    const plainId = "ai.example.plain-wake/mcp";
+    const plainServer = slugifyServerName(plainId);
+    const plainEndpoint = "http://127.0.0.1:19/mcp";
+
+    const zipV1 = pluginZip({
+      name: "plain-wake-plugin",
+      servers: {
+        plain: {
+          name: plainId,
+          url: plainEndpoint,
+          meta: { auth: "dcr" },
+          host: { hostVersion: "1.4", placements: [mainPlacement] },
+        },
+      },
+    });
+    const zipV2 = pluginZip({
+      name: "plain-wake-plugin",
+      servers: {
+        plain: {
+          name: plainId,
+          url: plainEndpoint,
+          meta: { auth: "dcr" },
+          host: { hostVersion: "1.4", placements: [companiesPlacement] },
+        },
+      },
+    });
+
+    let currentListing: Uint8Array = new Uint8Array();
+    let entryV1Path = "";
+    let entryV2Path = "";
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path === "/.well-known/ai-catalog.json") {
+          return new Response(currentListing, {
+            headers: { "content-type": "application/ai-catalog+json" },
+          });
+        }
+        if (path === entryV1Path) return new Response(zipV1, { status: 200 });
+        if (path === entryV2Path) return new Response("unavailable", { status: 503 });
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    const base = `http://127.0.0.1:${server.port}`;
+    const entryV1 = artifactEntry({
+      name: "plain-wake-plugin",
+      bytes: zipV1,
+      base,
+      servers: { plain: { name: plainId, auth: "dcr" } },
+    });
+    const entryV2 = artifactEntry({
+      name: "plain-wake-plugin",
+      bytes: zipV2,
+      base,
+      servers: { plain: { name: plainId, auth: "dcr" } },
+    });
+    entryV1Path = entryV1.path;
+    entryV2Path = entryV2.path;
+    currentListing = listingBytes([entryV1.entry]);
+
+    const store = new WorkspaceStore(workDir);
+    const ws = await store.create("Plain Retry");
+    await store.update(ws.id, {
+      connectors: [
+        {
+          url: plainEndpoint,
+          serverName: plainServer,
+          transport: { type: "streamable-http", auth: { type: "bearer", token: "tok" } },
+          oauthScope: "workspace",
+          ui: { placements: [mainPlacement] },
+        },
+      ],
+    });
+
+    const placementEvents: string[] = [];
+    const runtime = await Runtime.start({
+      catalogs: [
+        {
+          source: `${base}/.well-known/ai-catalog.json`,
+          policy: "available",
+          name: "test",
+          refreshMinutes: 15,
+        },
+      ],
+      events: [
+        {
+          emit(event: RunEvent) {
+            if (event.type === "placements.changed") placementEvents.push(event.data.wsId);
+          },
+        },
+      ],
+      identityProvider: devProvider,
+      ...onScriptedAgent(),
+      logging: { disabled: true },
+      allowInsecureRemotes: true,
+      workDir,
+    });
+
+    try {
+      const initialJob = runtime
+        .getScheduler()
+        .status()
+        .find((j) => j.name === "catalogs.refresh");
+      expect(initialJob?.nextAt).toBeDefined();
+      expect(initialJob!.nextAt!).toBeGreaterThan(Date.now() + RETRY_MS * 2);
+
+      // Listing updates to v2 whose artifact returns 503; runtime must wake catalogs.refresh within RETRY_MS.
+      currentListing = listingBytes([entryV2.entry]);
+      const before = Date.now();
+      await runtime.getCatalogListings().refresh();
+      await runtime.reconcileCatalogUiIfRunning();
+
+      const afterJob = runtime
+        .getScheduler()
+        .status()
+        .find((j) => j.name === "catalogs.refresh");
+      expect(afterJob?.nextAt).toBeDefined();
+      expect(afterJob!.nextAt!).toBeGreaterThanOrEqual(before);
+      expect(afterJob!.nextAt!).toBeLessThanOrEqual(Date.now() + RETRY_MS);
+      expect(placementEvents).toEqual([]);
+    } finally {
+      await runtime.shutdown();
+      await server.stop(true);
     }
   }, 30_000);
 });

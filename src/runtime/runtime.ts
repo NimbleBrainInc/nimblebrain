@@ -414,7 +414,7 @@ import {
   type ModelGatewayAccess,
   watchGatewayProviders,
 } from "./model-gateway-providers.ts";
-import { PlacementRegistry } from "./placement-registry.ts";
+import { PlacementRegistry, placementRouteKey } from "./placement-registry.ts";
 import {
   callMayUseTool,
   getRequestContext,
@@ -7716,10 +7716,13 @@ interface CatalogUiReconcileRow {
 }
 
 /**
- * Apply refreshed catalog UI values to still-live instances in two passes so a
- * route transferred or swapped between two connectors in the same workspace is
- * unregistered from the old holder before the new holder registers it. Returns
- * the workspace ids whose sanitized placements actually changed.
+ * Apply refreshed catalog UI values to still-live instances in three passes:
+ * unregister changed holders first so same-pass route transfers/swaps succeed,
+ * register changed instances next (preserving unchanged holders), and finally
+ * re-register live instances in workspaces that released a route when a
+ * desired route is now free (so a route swap split across a transient failure
+ * and its scheduled retry converges). Returns the workspace ids whose
+ * sanitized placements actually changed.
  */
 export function applyCatalogUiChanges(
   prevRows: readonly CatalogUiReconcileRow[],
@@ -7729,14 +7732,26 @@ export function applyCatalogUiChanges(
 ): Set<string> {
   const changed = updateLiveInstanceUis(prevRows, nextRows, lifecycle);
   const affected = new Set<string>();
+  const releasedByWs = new Map<string, Set<string>>();
   for (const row of changed) {
     placementRegistry.unregister(row.serverName, row.wsId);
     affected.add(row.wsId);
+    if (row.releasedRoutes.length > 0) {
+      let released = releasedByWs.get(row.wsId);
+      if (!released) {
+        released = new Set<string>();
+        releasedByWs.set(row.wsId, released);
+      }
+      for (const key of row.releasedRoutes) released.add(key);
+    }
   }
   for (const row of changed) {
     if (row.nextSafe.length > 0) {
       placementRegistry.register(row.serverName, row.nextSafe, row.wsId);
     }
+  }
+  if (releasedByWs.size > 0) {
+    claimReleasedRoutes(releasedByWs, lifecycle, placementRegistry);
   }
   return affected;
 }
@@ -7745,8 +7760,18 @@ function updateLiveInstanceUis(
   prevRows: readonly CatalogUiReconcileRow[],
   nextRows: readonly CatalogUiReconcileRow[],
   lifecycle: ConnectorLifecycleManager,
-): Array<{ wsId: string; serverName: string; nextSafe: PlacementDeclaration[] }> {
-  const changed: Array<{ wsId: string; serverName: string; nextSafe: PlacementDeclaration[] }> = [];
+): Array<{
+  wsId: string;
+  serverName: string;
+  nextSafe: PlacementDeclaration[];
+  releasedRoutes: string[];
+}> {
+  const changed: Array<{
+    wsId: string;
+    serverName: string;
+    nextSafe: PlacementDeclaration[];
+    releasedRoutes: string[];
+  }> = [];
   for (let i = 0; i < prevRows.length; i++) {
     const prevRow = prevRows[i]!;
     const nextRow = nextRows[i]!;
@@ -7760,10 +7785,63 @@ function updateLiveInstanceUis(
       lifecycle.setInstanceUi(prevRow.serverName, prevRow.wsId, nextUi);
     }
     if (JSON.stringify(prevSafe) !== JSON.stringify(nextSafe)) {
-      changed.push({ wsId: prevRow.wsId, serverName: prevRow.serverName, nextSafe });
+      const nextRouteKeys = new Set(
+        nextSafe.flatMap((p) => (p.route !== undefined ? [placementRouteKey(p.route)] : [])),
+      );
+      const releasedRoutes = prevSafe.flatMap((p) => {
+        if (p.route === undefined) return [];
+        const key = placementRouteKey(p.route);
+        return nextRouteKeys.has(key) ? [] : [key];
+      });
+      changed.push({
+        wsId: prevRow.wsId,
+        serverName: prevRow.serverName,
+        nextSafe,
+        releasedRoutes,
+      });
     }
   }
   return changed;
+}
+
+function claimReleasedRoutes(
+  releasedByWs: ReadonlyMap<string, ReadonlySet<string>>,
+  lifecycle: ConnectorLifecycleManager,
+  placementRegistry: PlacementRegistry,
+): void {
+  const liveInstances = lifecycle.getInstances();
+  for (const [wsId, released] of releasedByWs) {
+    claimReleasedRoutesInWorkspace(wsId, released, liveInstances, placementRegistry);
+  }
+}
+
+function claimReleasedRoutesInWorkspace(
+  wsId: string,
+  released: ReadonlySet<string>,
+  liveInstances: readonly ConnectorInstance[],
+  placementRegistry: PlacementRegistry,
+): void {
+  const held = new Set(
+    placementRegistry
+      .forWorkspace(wsId)
+      .flatMap((e) => (e.route !== undefined ? [placementRouteKey(e.route)] : [])),
+  );
+  if (![...released].some((key) => !held.has(key))) return;
+  for (const inst of liveInstances) {
+    if (inst.wsId !== wsId) continue;
+    const safe = sanitizePlacements(inst.ui?.placements);
+    const claimsFree = safe.some(
+      (p) =>
+        p.route !== undefined &&
+        released.has(placementRouteKey(p.route)) &&
+        !held.has(placementRouteKey(p.route)),
+    );
+    if (!claimsFree) continue;
+    placementRegistry.register(inst.serverName, safe, wsId);
+    for (const p of safe) {
+      if (p.route !== undefined) held.add(placementRouteKey(p.route));
+    }
+  }
 }
 
 /**
