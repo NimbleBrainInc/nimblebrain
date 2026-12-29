@@ -99,6 +99,8 @@ function holdCall(options: LanguageModelV4CallOptions) {
 
 /** A final message that introduces its JSON with a sentence. */
 const INTRODUCED_JSON = 'All three are saved.\n\n```json\n{"n":3}\n```';
+/** One whose JSON does not match the output schema. */
+const INTRODUCED_MISMATCH = 'All three are saved.\n\n{"n":"three"}';
 
 const model = createMockModel((options: LanguageModelV4CallOptions) => {
   const last = options.prompt[options.prompt.length - 1];
@@ -129,6 +131,9 @@ const model = createMockModel((options: LanguageModelV4CallOptions) => {
     }
     if (asked.includes("narrate then introduce the JSON")) {
       return { content: [{ type: "text", text: INTRODUCED_JSON }] };
+    }
+    if (asked.includes("narrate then introduce a mismatch")) {
+      return { content: [{ type: "text", text: INTRODUCED_MISMATCH }] };
     }
     return { content: [{ type: "text", text: "done" }] };
   }
@@ -368,6 +373,14 @@ describe("a task from chat-equivalent calls", () => {
     expect(introduced).toMatchObject({
       run: { assessment: { verdict: "pass" } },
       result: { output: INTRODUCED_JSON, structured: { n: 3 } },
+    });
+
+    const mismatch = await ended("Introduced mismatch", "narrate then introduce a mismatch");
+    expect(mismatch).toMatchObject({
+      run: {
+        assessment: { verdict: "fail", schema: { valid: false, errors: ["/n: must be number"] } },
+      },
+      result: { output: INTRODUCED_MISMATCH, structured: { n: "three" } },
     });
 
     const prose = await ended("Narrated prose", "narrate then answer in prose");
