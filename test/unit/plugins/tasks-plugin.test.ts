@@ -80,6 +80,9 @@ const aliasOf = (name: string) =>
 /** The id of the task this test saved as `name`. */
 const idOf = (name: string) => ids.get(aliasOf(name)) ?? name;
 
+/** The contract version the host binds the server under, stamped on every call; none when undefined. */
+let boundAt: string | undefined = "1.1";
+
 /**
  * A call as the host makes it: a person's names a saved task by the name this test gave it,
  * and a definition with no tools runs with every tool.
@@ -89,10 +92,11 @@ async function call(
   args: Record<string, unknown>,
   principal: "host" | "person" = "person",
 ) {
+  const version = boundAt === undefined ? {} : { contractVersion: boundAt };
   const ctx = (who: "host" | "person") =>
     who === "host"
-      ? { principal: who, workspaceId: WS, now: iso(clock) }
-      : { principal: who, workspaceId: WS, ownerId: OWNER, now: iso(clock) };
+      ? { principal: who, workspaceId: WS, now: iso(clock), ...version }
+      : { principal: who, workspaceId: WS, ownerId: OWNER, now: iso(clock), ...version };
   const given = principal === "person" ? asHostWould(tool, args) : args;
   const r = (await callTool({ store }, tool, given, ctx(principal))) as Result;
   const task = (r.structuredContent as { task?: { id?: string } } | undefined)?.task;
@@ -690,6 +694,147 @@ describe("an interrupted run", () => {
     const { run } = await ok("run_result", { runId });
     expect(run.startedAt).toBe(iso(T0));
     expect(run.completedAt).toBe(iso(closedAt + MIN));
+  });
+});
+
+describe("what end_run recorded (CONTRACT.md §5.4)", () => {
+  afterEach(() => {
+    boundAt = "1.1";
+  });
+
+  const interrupted = (at: number) =>
+    outcome(at, {
+      output: "",
+      stopReason: "error",
+      error: { code: "interrupted", transient: true, message: "the claim was lost" },
+    });
+
+  test("a completed run is answered with its task, its trigger, how it reads and how it stopped", async () => {
+    await ok("create", { manifest: { name: "Plain" }, body: "p" });
+    const answer = await runOnce("plain", T0, outcome(T0));
+    expect(answer.recorded).toEqual({
+      taskId: idOf("plain"),
+      trigger: "manual",
+      execution: "completed",
+      stopReason: "complete",
+    });
+    const [run] = (await ok("runs", { taskId: "plain" })).runs;
+    expect(run).toMatchObject({ execution: "completed", trigger: "manual" });
+  });
+
+  test("a completed run that left work undone is answered degraded, as the run list reads it", async () => {
+    await ok("create", { manifest: { name: "Sender" }, body: "p" });
+    const answer = await runOnce(
+      "sender",
+      T0,
+      outcome(T0, {
+        toolCalls: [{ name: "gmail__send", ok: false, errorReason: "tool_error", ms: 1 }],
+      }),
+    );
+    expect(answer.recorded).toMatchObject({ execution: "completed", degraded: true });
+    const [run] = (await ok("runs", { taskId: "sender" })).runs;
+    expect(run).toMatchObject({ execution: "completed", degraded: true });
+  });
+
+  test("a run stopped at its time limit is answered incomplete with output and failed without", async () => {
+    await ok("create", { manifest: { name: "Kept" }, body: "p" });
+    const kept = await runOnce("kept", T0, outcome(T0, { stopReason: "timeout" }));
+    expect(kept.recorded).toMatchObject({ execution: "incomplete", stopReason: "timeout" });
+    await ok("create", { manifest: { name: "Empty" }, body: "p" });
+    const empty = await runOnce("empty", T0, outcome(T0, { output: "", stopReason: "timeout" }));
+    expect(empty.recorded).toMatchObject({ execution: "failed", stopReason: "timeout" });
+  });
+
+  test("an error is answered by its code and transient, never its message", async () => {
+    await ok("create", { manifest: { name: "Broke" }, body: "p" });
+    const answer = await runOnce("broke", T0, interrupted(T0));
+    expect(answer.recorded).toEqual({
+      taskId: idOf("broke"),
+      trigger: "manual",
+      execution: "failed",
+      stopReason: "error",
+      error: { code: "interrupted", transient: true },
+    });
+  });
+
+  test("an error's transient is the host's own, whatever the failure policy reads it as", async () => {
+    // The plugin's failure policy reads a time limit and a spend stop as not transient, and a
+    // cancel as neither; the answer states what the host sent, on the first call and a repeat.
+    const stops: Array<[string, Record<string, unknown>]> = [
+      ["timeout", {}],
+      ["cancelled", {}],
+      ["spend_limit", { spendAccountId: "acct", spendStop: "exhausted" }],
+    ];
+    for (const [stopReason, extra] of stops) {
+      const name = `Stopped ${stopReason}`;
+      await ok("create", { manifest: { name }, body: "p" });
+      const { runId } = await ok("run", { taskId: name });
+      const begun = { ...(await begin(`r:${runId}`, T0)), __token: token - 1 };
+      const sent = outcome(T0, {
+        output: "",
+        stopReason,
+        error: { code: "internal", transient: true, message: "the door threw" },
+        ...extra,
+      });
+      const first = await end(begun, sent);
+      expect(first.recorded).toMatchObject({
+        stopReason,
+        error: { code: "internal", transient: true },
+      });
+      expect(await end(begun, outcome(T0))).toEqual(first);
+    }
+  });
+
+  test("a retry of an end whose reply was lost is answered what the first was", async () => {
+    await ok("create", { manifest: { name: "Retried" }, body: "p" });
+    const { runId } = await ok("run", { taskId: "retried" });
+    const begun = { ...(await begin(`r:${runId}`, T0)), __token: token - 1 };
+    const first = await end(begun, interrupted(T0));
+    const retry = await end(begun, interrupted(T0));
+    expect(first.recorded).toMatchObject({ execution: "failed", stopReason: "error" });
+    expect(retry).toEqual(first);
+  });
+
+  test("of two ends under one token, both are answered the one that stands", async () => {
+    await ok("create", { manifest: { name: "Raced" }, body: "p" });
+    const { runId } = await ok("run", { taskId: "raced" });
+    await begin(`r:${runId}`, T0);
+    const skip = await begin(`r:${runId}`, T0 + MIN);
+    const claim = { runId, __token: skip.interrupted.token };
+    // The original claim's end lands first: it stands.
+    const first = await end(claim, outcome(T0));
+    expect(first.recorded).toMatchObject({ execution: "completed", stopReason: "complete" });
+    // The later claim's interrupted close repeats under the same token and records nothing.
+    const repeat = await end(claim, interrupted(T0 + 2 * MIN));
+    expect(repeat).toEqual(first);
+    expect((await ok("run_result", { runId })).run.execution).toBe("completed");
+  });
+
+  test("an interrupted close that lands first stands, and the run's own end is answered it", async () => {
+    await ok("create", { manifest: { name: "Lost" }, body: "p" });
+    const { runId } = await ok("run", { taskId: "lost" });
+    await begin(`r:${runId}`, T0);
+    const skip = await begin(`r:${runId}`, T0 + MIN);
+    const claim = { runId, __token: skip.interrupted.token };
+    const first = await end(claim, interrupted(T0 + 2 * MIN));
+    expect(first.recorded).toEqual({
+      taskId: idOf("lost"),
+      trigger: "manual",
+      execution: "failed",
+      stopReason: "error",
+      error: { code: "interrupted", transient: true },
+    });
+    const repeat = await end(claim, outcome(T0));
+    expect(repeat).toEqual(first);
+    expect((await ok("run_result", { runId })).run.execution).toBe("failed");
+  });
+
+  test("a call bound under 1.0, or under no version, is answered without it", async () => {
+    await ok("create", { manifest: { name: "Older" }, body: "p" });
+    boundAt = "1.0";
+    expect(await runOnce("older", T0, outcome(T0))).toEqual({ notices: [] });
+    boundAt = undefined;
+    expect(await runOnce("older", T0 + 10 * MIN, outcome(T0 + 10 * MIN))).toEqual({ notices: [] });
   });
 });
 

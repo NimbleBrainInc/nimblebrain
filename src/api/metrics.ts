@@ -234,22 +234,66 @@ export const artifactResolutionsTotal = new Counter({
   registers: [metricsRegistry],
 });
 
+/** The `status` values of `nb_task_runs_total`. */
+export const TASK_RUN_STATUSES = [
+  "success",
+  "degraded",
+  "incomplete",
+  "failure",
+  "timeout",
+  "cancelled",
+  "skipped",
+] as const;
+export type TaskRunStatus = (typeof TASK_RUN_STATUSES)[number];
+
+/** The `trigger` values of `nb_task_runs_total`: what woke the run. */
+export const TASK_RUN_TRIGGERS = ["scheduled", "manual", "event"] as const;
+export type TaskRunTrigger = (typeof TASK_RUN_TRIGGERS)[number];
+
 /**
- * Task runs recorded, by terminal status: `success`, `degraded`,
- * `failure`, `timeout`, `cancelled`, or `skipped`. `degraded` is a run that
- * finished with a failed tool call no later call made good, so part of its
- * work did not happen; the ratio of `degraded` plus `failure` to the total is
- * the task health signal. Counted where the run record is written, so
- * every run the run list shows is counted once. No task or workspace
- * label: both are tenant-unbounded, and one pod per tenant already attributes
- * it. The run record names the task.
+ * Task runs the host ended, by `status` and by `trigger` (what woke the run):
+ *
+ *   `success`    — the run completed.
+ *   `degraded`   — it completed and may have left work undone: a tool call
+ *                  failed and no later call made it good, or it was told to
+ *                  wrap up at a limit.
+ *   `incomplete` — it stopped at a limit (iterations, input tokens, spend,
+ *                  output length) and kept what it had produced.
+ *   `failure`    — it failed: an error, a limit with nothing produced, a tool
+ *                  it could not reach, or a refusal before it started.
+ *   `timeout`    — it used its whole time allowance, with or without output.
+ *   `cancelled`  — it was cancelled.
+ *   `skipped`    — it never had its turn.
+ *
+ * The status is the tasks implementation's own reading of the run, the one the
+ * run list shows: the run worker counts what `end_run` answers is recorded
+ * (`contracts/tasks/CONTRACT.md` §5.4), never its own reading of the outcome
+ * it sent. Every acknowledged `end_run` answers the same record, so a retry
+ * after a lost reply still counts the run, and the worker counts each run
+ * once, by workspace and run id. A run the implementation ends on its own (a
+ * skip it decides at `begin_run`, a queued run cancelled) never reaches
+ * `end_run` and is not counted, and neither is one whose end landed with every
+ * reply lost before the process stopped. No task or workspace label: both are
+ * tenant-unbounded, and one pod per tenant already attributes it; the worker's
+ * log line for a failed run names them. Every series starts at 0, so
+ * `increase()` counts a series' first failure once a scrape has recorded the 0.
  */
 export const taskRunsTotal = new Counter({
   name: "nb_task_runs_total",
-  help: "Task runs recorded, by terminal status.",
-  labelNames: ["status"] as const,
+  help: "Task runs the host ended, by status (success, degraded, incomplete, failure, timeout, cancelled, skipped) and trigger (scheduled, manual, event).",
+  labelNames: ["status", "trigger"] as const,
   registers: [metricsRegistry],
 });
+for (const status of TASK_RUN_STATUSES) {
+  for (const trigger of TASK_RUN_TRIGGERS) {
+    taskRunsTotal.inc({ status, trigger }, 0);
+  }
+}
+
+/** Count one ended task run. */
+export function recordTaskRun(status: TaskRunStatus, trigger: TaskRunTrigger): void {
+  taskRunsTotal.inc({ status, trigger });
+}
 
 // ---------------------------------------------------------------------------
 // Agent runtimes (`src/execution/`) — the runtime a run executes on, and how

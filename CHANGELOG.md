@@ -6,6 +6,16 @@
 
 - Creating a user under WorkOS adds them to the organization in the role picked and lists them at once, so they can sign in and be added to a workspace; a refusal shows WorkOS's reason ([docs](https://docs.nimblebrain.ai/using/users/#managing-users)).
 
+## [0.104.0] - 2026-12-29
+
+### Breaking
+
+- The tasks contract is `ai.nimblebrain.tasks` 1.1: `end_run` answers the run as recorded, which is what the runtime counts. A tasks plugin other than the built-in one must implement 1.1 to bind ([contract](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/tasks/CONTRACT.md)).
+
+### Fixed
+
+- `nb_task_runs_total` counts task runs, which it had not since v0.88.0, as the run list reads them (`status`, now with `incomplete`) and by what woke them (a new `trigger` label); a failed or timed-out run writes one `warn` log line naming its run and task ([observability](https://docs.nimblebrain.ai/deploy/observability/#task-run-metrics)).
+
 ## [0.103.0] - 2026-12-29
 
 ### Breaking

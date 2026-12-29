@@ -612,7 +612,13 @@ const EXECUTIONS = [
 ] as const;
 
 /** The executions of a run that has ended. */
-const ENDED_EXECUTIONS = ["skipped", "completed", "incomplete", "failed", "cancelled"] as const;
+export const ENDED_EXECUTIONS = [
+  "skipped",
+  "completed",
+  "incomplete",
+  "failed",
+  "cancelled",
+] as const;
 
 /** The verdicts a run's assessment can hold. `uncertain` is reserved for judging (CONTRACT.md §15). */
 const ASSESSMENT_VERDICTS = ["pass", "fail", "uncertain", "not_assessed"] as const;

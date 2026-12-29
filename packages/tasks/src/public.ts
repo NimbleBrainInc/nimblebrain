@@ -63,6 +63,8 @@ export interface Caller {
   ownerId: string;
   /** The context's `now`, as an ISO instant: every record and decision of the call uses it. */
   now: string;
+  /** The contract version the host binds this server under; none is the major's first minor. */
+  contractVersion?: string;
 }
 
 /** The most saved tasks one owner keeps in a workspace: past it, `create` is `quota_exceeded`. */

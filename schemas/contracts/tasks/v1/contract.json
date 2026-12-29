@@ -4,7 +4,7 @@
   "title": "Tasks contract",
   "description": "The ai.nimblebrain.tasks contract: its identity, version, cardinality, its tools with their visibility, unattended marking, consent marking, annotations and schemas, the schemas tools share, and the closed list of errors. Every tool error is a tools/call result with isError: true whose first text content is JSON {code, error}. A private tool's code is from errors.private; a public tool's code, and the answer to a tool name the server does not have, is from errors.public. code is the API; error is free text for people and models, never matched on. A request refused before any tool runs is the transport's answer and outside this list. Normative rules: contracts/tasks/CONTRACT.md in the NimbleBrain repository.",
   "contract": "ai.nimblebrain.tasks",
-  "version": "1.0",
+  "version": "1.1",
   "cardinality": "singleton",
   "tools": {
     "create": {
@@ -5196,6 +5196,94 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/notice"
+          }
+        },
+        "recorded": {
+          "additionalProperties": false,
+          "description": "The run as it is recorded: the same on the call that recorded it and on every repeat, whichever outcome the call carried.",
+          "type": "object",
+          "required": [
+            "taskId",
+            "trigger",
+            "execution",
+            "stopReason"
+          ],
+          "properties": {
+            "taskId": {
+              "minLength": 1,
+              "description": "The id of the definition the run belongs to.",
+              "type": "string"
+            },
+            "trigger": {
+              "type": "string",
+              "enum": [
+                "scheduled",
+                "manual",
+                "event"
+              ],
+              "description": "What woke the run."
+            },
+            "execution": {
+              "type": "string",
+              "enum": [
+                "skipped",
+                "completed",
+                "incomplete",
+                "failed",
+                "cancelled"
+              ],
+              "description": "How the run ended, as a read of the run answers it."
+            },
+            "degraded": {
+              "description": "The run completed and may have left work undone, as a read of the run answers it.",
+              "type": "boolean"
+            },
+            "stopReason": {
+              "type": "string",
+              "enum": [
+                "complete",
+                "max_iterations",
+                "max_input_tokens",
+                "spend_limit",
+                "length",
+                "content_filter",
+                "timeout",
+                "cancelled",
+                "error",
+                "other",
+                "not_started"
+              ],
+              "description": "The stopReason of the outcome that stands."
+            },
+            "error": {
+              "additionalProperties": false,
+              "description": "The error of the outcome that stands, without its message.",
+              "type": "object",
+              "required": [
+                "code",
+                "transient"
+              ],
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "enum": [
+                    "consent_missing",
+                    "membership_revoked",
+                    "exclusive_busy",
+                    "tools_unavailable",
+                    "skills_unavailable",
+                    "work_invalid",
+                    "spend_limit",
+                    "model_error",
+                    "interrupted",
+                    "internal"
+                  ]
+                },
+                "transient": {
+                  "type": "boolean"
+                }
+              }
+            }
           }
         }
       }
