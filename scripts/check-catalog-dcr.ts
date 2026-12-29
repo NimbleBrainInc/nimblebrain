@@ -33,7 +33,9 @@
  *      URI. It must be from an allowed host."). A successful authorize
  *      probe responds with a redirect (302/303) to the vendor login
  *      flow, or a 200 login page; a 4xx with a "redirect URI" error
- *      string is the trapdoor.
+ *      string is the trapdoor. So is a redirect that carries `error`: to a
+ *      page of the vendor's own, where the person is left, or back to our
+ *      callback, where sign-in ends with it. Nothing retries this request.
  *   6. **Prompt probe** — the same authorize request again, carrying the
  *      `prompt` a sign-in a person starts sends: `login` joined to it when
  *      the request is an OpenID Connect one (`requiredScopes` carry `openid`,
@@ -45,8 +47,7 @@
  *      it, so it passes. The vendor's own error page (a 4xx, or a redirect to
  *      a page of its own carrying `error`) never reaches that retry and fails
  *      the entry: it needs a `prompt` the vendor accepts on its entry. An
- *      error step 5 got too is not the prompt's, and is reported. An error
- *      page served with a 2xx, or one a script draws, reads as accepted.
+ *      error page served with a 2xx, or one a script draws, reads as accepted.
  *
  * Steps 4 and 5 are what catch "DCR theater" — vendors that ship the
  * RFC 7591 endpoints but enforce a parallel host allowlist that the
@@ -174,7 +175,7 @@ export interface PromptCheck {
     | "accepted"
     /** Redirected back with `error=invalid_request` to `login`: sign-in retries without it. */
     | "retried"
-    /** An error sign-in does not retry, or one the request without the prompt got too. */
+    /** Redirected back with an error sign-in does not retry. */
     | "refused"
     /** The vendor's own error page: nothing comes back, so sign-in never hears of it. */
     | "error-page"
@@ -368,9 +369,14 @@ export async function checkEntry(
   ) {
     result.client = "metadata-document";
     result.authorizationEndpoint = asMetadata.authorization_endpoint;
-    const authResult = await probeAuthorize(discovered, clientMetadataUrl, redirectUri);
+    const authResult = await probeAuthorize(
+      discovered,
+      clientMetadataUrl,
+      redirectUri,
+      "our client metadata document",
+    );
     if (!authResult.ok) {
-      result.failureReason = `/authorize rejected our client metadata document: ${authResult.message}`;
+      result.failureReason = authResult.reason;
       return result;
     }
     result.pass = true;
@@ -408,9 +414,14 @@ export async function checkEntry(
     result.pass = true;
     return result;
   }
-  const authResult = await probeAuthorize(discovered, regResult.clientId, redirectUri);
+  const authResult = await probeAuthorize(
+    discovered,
+    regResult.clientId,
+    redirectUri,
+    "our redirect URI",
+  );
   if (!authResult.ok) {
-    result.failureReason = `/authorize rejected our redirect URI: ${authResult.message}`;
+    result.failureReason = authResult.reason;
     return result;
   }
 
@@ -490,10 +501,6 @@ function classifyPromptAnswer(
       detail: got === without ? got : `${got}; without it, ${without}`,
     };
   }
-  // The plain request was refused the same way, so the prompt is not the cause.
-  if (got === without) {
-    return { outcome: "refused", detail: `${got}; the request without it got the same` };
-  }
   if (!refusal.toCallback) return { outcome: "error-page", detail: got };
   // Only `login` is sign-in's own addition, so only it has a retry that leaves it out.
   if (refusal.error === "invalid_request" && prompt.source === "sign-in") {
@@ -509,13 +516,15 @@ function classifyPromptAnswer(
 function redirectError(
   answer: AuthorizeAnswer,
   redirectUri: string,
-): { error: string; toCallback: boolean } | undefined {
+): { error: string; description?: string; toCallback: boolean } | undefined {
   const error = answer.location?.searchParams.get("error");
   if (!answer.location || !error) return undefined;
   const callback = new URL(redirectUri);
   const toCallback =
     answer.location.origin === callback.origin && answer.location.pathname === callback.pathname;
-  return { error, toCallback };
+  // Long enough for a generic preamble and the sentence after it that names the cause.
+  const description = answer.location.searchParams.get("error_description")?.slice(0, 300);
+  return { error, toCallback, ...(description ? { description } : {}) };
 }
 
 /** One answer in a line: the status, and where it redirects or what it says. */
@@ -783,26 +792,43 @@ async function sendAuthorize(url: URL): Promise<AuthorizeAnswer> {
 /**
  * Step 5's reading of the authorize answer. A spec-compliant vendor redirects to
  * a login page (302/303) or renders one (200). A vendor with a parallel host
- * allowlist returns 4xx with a "redirect URI ... not allowed" body.
+ * allowlist returns 4xx with a "redirect URI ... not allowed" body, or redirects
+ * with `error`. `presented` names what the client was identified by, for the
+ * failure's wording.
  */
 async function probeAuthorize(
   discovered: Discovered,
   clientId: string,
   redirectUri: string,
-): Promise<{ ok: true; answer: AuthorizeAnswer } | { ok: false; message: string }> {
+  presented: "our redirect URI" | "our client metadata document",
+): Promise<{ ok: true; answer: AuthorizeAnswer } | { ok: false; reason: string }> {
   try {
     const answer = await sendAuthorize(await authorizeUrl(discovered, clientId, redirectUri));
-    // 2xx (login page) or 3xx (redirect to vendor login) = pass. A bot challenge
-    // passes too: the vendor never saw the request, so it is not a rejection. For
-    // a registered client, registration already accepted the redirect URI, which
-    // is the step most allowlists check.
-    if (answer.status < 400 || answer.challenged) return { ok: true, answer };
-    return { ok: false, message: `HTTP ${answer.status}: ${answer.body}` };
+    // A bot challenge passes: the vendor never saw the request, so it is not a
+    // rejection. For a registered client, registration already accepted the
+    // redirect URI, which is the step most allowlists check.
+    if (answer.challenged) return { ok: true, answer };
+    if (answer.status >= 400) {
+      return {
+        ok: false,
+        reason: `/authorize rejected ${presented}: HTTP ${answer.status}: ${answer.body}`,
+      };
+    }
+    // A redirect that carries `error` is a refusal wherever it goes: the request
+    // is the one a person's sign-in sends, and nothing retries it.
+    const refusal = redirectError(answer, redirectUri);
+    if (refusal) {
+      const said = refusal.description ? `: ${refusal.description}` : "";
+      return {
+        ok: false,
+        reason: `/authorize answered with an error: ${describeAnswer(answer, redirectUri)}${said}`,
+      };
+    }
+    // 2xx (login page) or 3xx (redirect to vendor login) = pass.
+    return { ok: true, answer };
   } catch (err) {
-    return {
-      ok: false,
-      message: err instanceof Error ? err.message : String(err),
-    };
+    const message = err instanceof Error ? err.message : String(err);
+    return { ok: false, reason: `/authorize rejected ${presented}: ${message}` };
   }
 }
 

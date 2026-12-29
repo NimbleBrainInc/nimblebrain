@@ -124,6 +124,51 @@ describe("check-catalog-dcr checkEntry at /authorize", () => {
     );
   });
 
+  test("a redirect to the vendor's own error page fails, with what the vendor said", async () => {
+    globalThis.fetch = vendor(
+      () =>
+        new Response(null, {
+          status: 302,
+          headers: {
+            location:
+              "https://mcp.example.com/error?error=invalid_request&error_description=The+redirect_uri+does+not+match",
+          },
+        }),
+    );
+    const r = await checkEntry(entry, REDIRECT);
+    expect(r.pass).toBe(false);
+    expect(r.prompt).toBeUndefined();
+    expect(formatStatus(r)).toBe(
+      "✗ FAIL — /authorize answered with an error: HTTP 302 → https://mcp.example.com/error with error=invalid_request: The redirect_uri does not match",
+    );
+  });
+
+  test("a redirect back to our callback with an error fails: nothing retries the plain request", async () => {
+    globalThis.fetch = vendor(
+      () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: `${REDIRECT}?error=unauthorized_client&state=s` },
+        }),
+    );
+    const r = await checkEntry(entry, REDIRECT);
+    expect(formatStatus(r)).toBe(
+      "✗ FAIL — /authorize answered with an error: HTTP 302 → our callback with error=unauthorized_client",
+    );
+  });
+
+  test("a redirect onward that names no error passes", async () => {
+    globalThis.fetch = vendor(
+      () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://mcp.example.com/login?next=%2Fauthorize" },
+        }),
+    );
+    const r = await checkEntry(entry, REDIRECT);
+    expect(formatStatus(r)).toBe("✓ ok (DCR + authorize end-to-end)");
+  });
+
   test("sends a state the length sign-in sends, so a vendor that rejects a short one passes", async () => {
     globalThis.fetch = vendor((url) => {
       const state = url.searchParams.get("state") ?? "";
@@ -321,23 +366,6 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
     expect(r.pass).toBe(false);
     expect(formatPromptCheck(r.prompt!)).toBe(
       "✗ prompt=login: the vendor's own error page (HTTP 302 → https://mcp.example.com/error with error=invalid_request)",
-    );
-  });
-
-  test("an error the plain request got too is reported, not blamed on the prompt", async () => {
-    const v = vendor(
-      ["openid"],
-      () =>
-        new Response(null, {
-          status: 302,
-          headers: { location: "https://mcp.example.com/error?error=invalid_request" },
-        }),
-    );
-    globalThis.fetch = v.fetchImpl;
-    const r = await checkEntry(entryWith(), REDIRECT);
-    expect(r.pass).toBe(true);
-    expect(formatPromptCheck(r.prompt!)).toBe(
-      "⚠ prompt=login: refused (HTTP 302 → https://mcp.example.com/error with error=invalid_request; the request without it got the same)",
     );
   });
 
