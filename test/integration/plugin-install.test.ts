@@ -8,7 +8,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CatalogListing } from "../../src/connectors/catalog/types.ts";
@@ -509,10 +509,25 @@ describe("plugin install", () => {
   }, 30_000);
 
   test("a member may not install, update or remove a workspace's plugin", async () => {
-    writeListing([publish("notion", notionPlugin()), bareConnectorEntry("linear", LINEAR)]);
+    // Plugins that carry a skill and no server: no connector's gate stands
+    // behind the plugin's, so each refusal below is the plugin gate's own.
+    const style = (body: string) =>
+      pluginZip({ name: "style", skills: { writing: skillMd("writing", { body }) } });
+    const glossary = pluginZip({ name: "glossary", skills: { terms: skillMd("terms") } });
+    writeListing([publish("style", style("Write well.")), publish("glossary", glossary)]);
     const { rt, wsId, call } = await boot();
-    await call({ action: "install", address: "notion@test" });
+    const installed = await call({ action: "install", address: "style@test" });
+    expect(installed.isError).toBe(false);
+    // The catalog lists a newer style: an update is there to be taken.
+    writeListing([publish("style", style("Write better.")), publish("glossary", glossary)]);
+    await rt.getCatalogListings().refresh();
+
+    const skillsDir = join(workDir, "workspaces", wsId, "plugin-skills");
+    const skill = join(skillsDir, "style@test", "writing.md");
     const before = (await workspace(rt, wsId)).plugins;
+    const skillBefore = readFileSync(skill, "utf-8");
+    expect(before?.map((p) => p.address)).toEqual(["style@test"]);
+    expect(skillBefore).toContain("Write well.");
 
     await rt.getWorkspaceStore().addMember(wsId, MEMBER.id, "member");
     const asMember = createManageConnectorsTool({
@@ -521,16 +536,19 @@ describe("plugin install", () => {
       getWorkspaceId: () => wsId,
     });
     for (const input of [
-      { action: "install", address: "linear@test" },
-      { action: "update_plugin", address: "notion@test" },
-      { action: "uninstall", address: "notion@test" },
+      { action: "install", address: "glossary@test" },
+      { action: "update_plugin", address: "style@test" },
+      { action: "uninstall", address: "style@test" },
     ]) {
       const refused = await asMember.handler(input);
       expect(refused.isError).toBe(true);
       expect(refused.structuredContent).toMatchObject({ error: "permission_denied" });
     }
-    // Nothing the workspace holds moved: the same plugin, record for record.
+    // Nothing the workspace holds moved: the same plugin, record for record,
+    // its skill as installed, and no skill from the plugin that was refused.
     expect((await workspace(rt, wsId)).plugins).toEqual(before);
+    expect(readFileSync(skill, "utf-8")).toBe(skillBefore);
+    expect(existsSync(join(skillsDir, "glossary@test"))).toBe(false);
   }, 30_000);
 
   test("an install that stopped before its record finishes on the next install", async () => {

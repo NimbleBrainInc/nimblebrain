@@ -91,13 +91,15 @@ function isAppBasePermission(value: string): value is AppBasePermission {
 /**
  * Whether `value` has the shape of a permission. The type says so at every
  * call the compiler checks; this holds the same line for a value that reaches
- * the table some other way, so a missing permission refuses.
+ * the table some other way, so a missing permission refuses. An app
+ * permission names an app and a permission, so an empty string is neither.
  */
 function isPermission(value: unknown): value is Permission {
   if (typeof value === "string") return true;
   if (typeof value !== "object" || value === null) return false;
   const { app, permission } = value as Partial<AppPermission>;
-  return typeof app === "string" && typeof permission === "string";
+  if (typeof app !== "string" || typeof permission !== "string") return false;
+  return app.length > 0 && permission.length > 0;
 }
 
 /**

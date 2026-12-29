@@ -111,6 +111,9 @@ describe("a value that is not a permission", () => {
     { permission: "read" },
     { app: 1, permission: "read" },
     { app: "acme", permission: null },
+    { app: "", permission: "read" },
+    { app: "acme", permission: "" },
+    { app: "", permission: "" },
   ];
 
   test("is held by no role, Admin included, and refuses without throwing", () => {
