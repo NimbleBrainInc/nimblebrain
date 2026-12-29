@@ -433,7 +433,8 @@ async function checkAuthorize(
   }
   // A person's sign-in sends step 6's request, so its answer says whether that
   // sign-in keeps the identity scopes. Step 5's stands where step 6 sent no
-  // request of its own or saw no answer.
+  // request of its own or saw no answer: its request carried the same scopes,
+  // so what the vendor said to it is the nearest answer there is.
   const refused =
     (await checkPrompt(result, target, authResult.answer)) ?? authResult.identityScopesRefused;
   if (refused) result.identityScopesRefused = true;
@@ -445,7 +446,9 @@ async function checkAuthorize(
  * records the answer on `result`, failing it when the vendor shows its own
  * error page. `plain` is step 5's answer, the request without `login`. Returns
  * whether the vendor refused that request's identity scopes, or undefined when
- * no request was sent or its answer was not seen.
+ * no request was sent or its answer was not seen. A refusal seen before a
+ * later request failed is still a refusal: sign-in had already gone on without
+ * them.
  */
 async function checkPrompt(
   result: CheckResult,
@@ -455,6 +458,7 @@ async function checkPrompt(
   let sent: string | undefined;
   let state: string | null;
   let walked: Walked;
+  const leftOut: Walked["leftOut"] = [];
   try {
     const request = await signInRequest(target, true);
     if (!request.added.freshLogin) {
@@ -463,7 +467,7 @@ async function checkPrompt(
     }
     sent = request.url.searchParams.get("prompt") ?? undefined;
     state = request.url.searchParams.get("state");
-    walked = await sendAsSignIn(request, target.redirectUri);
+    walked = await sendAsSignIn(request, target.redirectUri, leftOut);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     result.prompt = {
@@ -471,7 +475,7 @@ async function checkPrompt(
       outcome: "unverified",
       detail: message,
     };
-    return undefined;
+    return leftOut.includes("identity-scopes") ? true : undefined;
   }
   const { redirectUri } = target;
   result.prompt = { sent, ...classifyPromptAnswer(walked, plain, redirectUri, state) };
@@ -729,7 +733,9 @@ async function readChallenge(
       }),
     });
     const challenge = extractWWWAuthenticateParams(res);
-    await res.body?.cancel();
+    // The headers are the whole answer; a body that already failed rejects its
+    // own cancellation, which must not replace them.
+    await res.body?.cancel().catch(() => {});
     return challenge;
   } catch {
     // No 401 to read: discovery falls back to the well-known locations.
@@ -894,11 +900,16 @@ async function signInRequest(target: SignInTarget, personWillSee: boolean): Prom
  * added is not the end of a sign-in: the callback takes that addition out
  * (`leaveOutRefused`, the function the flow's fallback calls) and sends the
  * person to the same request without it. The probe sends that request too, and
- * returns the last answer with what was left out.
+ * returns the last answer with what was left out. `leftOut` is filled as each
+ * addition goes, so a caller that passes its own still holds it when a later
+ * request throws.
  */
-async function sendAsSignIn(request: SignInRequest, redirectUri: string): Promise<Walked> {
+async function sendAsSignIn(
+  request: SignInRequest,
+  redirectUri: string,
+  leftOut: Walked["leftOut"] = [],
+): Promise<Walked> {
   const remaining = { ...request.added };
-  const leftOut: Walked["leftOut"] = [];
   for (;;) {
     const answer = await sendAuthorize(request.url);
     const refusal = redirectError(answer, redirectUri);

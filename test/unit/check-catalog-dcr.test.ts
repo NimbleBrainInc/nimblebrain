@@ -704,6 +704,46 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
       expect(r.prompt?.outcome).toBe("accepted");
     });
 
+    test("a refusal with login is still reported when the request without them then fails", async () => {
+      const v = identityVendor((scope, request) => {
+        if (!request.searchParams.has("prompt")) return login();
+        if (scope === "read") throw new TypeError("connection reset");
+        return refusal("invalid_scope", request);
+      });
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(entryWith(), REDIRECT);
+      expect(v.scopes).toEqual(["read openid email", "read openid email", "read"]);
+      expect(formatStatus(r)).toBe(
+        "✓ ok (DCR + authorize end-to-end; identity scopes refused, sign-in goes on without)",
+      );
+      expect(r.prompt).toEqual({
+        sent: "login",
+        outcome: "unverified",
+        detail: "connection reset",
+      });
+    });
+
+    test("a refusal without login stands when a bot challenge hides the answer with it", async () => {
+      const v = identityVendor((scope, request) => {
+        if (request.searchParams.has("prompt")) {
+          return new Response("challenge", {
+            status: 403,
+            headers: { "cf-mitigated": "challenge" },
+          });
+        }
+        return scope === "read" ? login() : refusal("invalid_scope", request);
+      });
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(entryWith(), REDIRECT);
+      expect(v.scopes).toEqual(["read openid email", "read", "read openid email"]);
+      // The vendor never saw the request with login, so the refusal of the same
+      // scopes on the request without it is the nearest answer.
+      expect(formatStatus(r)).toBe(
+        "✓ ok (DCR + authorize end-to-end; identity scopes refused, sign-in goes on without)",
+      );
+      expect(r.prompt?.outcome).toBe("unverified");
+    });
+
     test("invalid_scope back without the request's state fails: sign-in cannot find the flow to retry", async () => {
       const v = identityVendor((scope, request) =>
         scope === "read" ? login() : refusal("invalid_scope", request, null),

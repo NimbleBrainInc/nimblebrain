@@ -64,6 +64,12 @@ describe("the catalog probe sends sign-in's authorize request", () => {
     challenge?: string;
     /** Secret headers the entry binds, which make its connection send its first request. */
     secretHeaders?: Record<string, { ref: "credential"; key: string }>;
+    /**
+     * The body of the 401 that answers a POST fails as it is read, as a
+     * connection reset after the headers does. A POST is the request that
+     * carries `initialize`, the one whose 401 sign-in and the probe read.
+     */
+    challengeBodyBreaks?: true;
     requiredScopes?: string[];
     additionalAuthorizationParams?: Record<string, string>;
   }
@@ -96,6 +102,14 @@ describe("the catalog probe sends sign-in's authorize request", () => {
       advertised: ["openid", "email", "read", "offline_access"],
       challenge: "read",
       secretHeaders: { "X-Api-Key": { ref: "credential", key: "example_key" } },
+    },
+    {
+      // The challenge is in the headers, so both keep it.
+      name: "an entry that binds secret headers, whose server's 401 breaks off after its headers",
+      advertised: ["openid", "email", "read", "offline_access"],
+      challenge: "read",
+      secretHeaders: { "X-Api-Key": { ref: "credential", key: "example_key" } },
+      challengeBodyBreaks: true,
     },
     {
       name: "configured scopes without openid, with offline_access",
@@ -160,8 +174,9 @@ describe("the catalog probe sends sign-in's authorize request", () => {
   /** A vendor that registers any client and sends every authorize request to its sign-in page. */
   function vendor(c: Case) {
     const authorized: URL[] = [];
-    const fetchImpl = (async (input: string | URL | Request) => {
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input.toString());
+      const method = input instanceof Request ? input.method : (init?.method ?? "GET");
       if (url.pathname === "/.well-known/oauth-authorization-server") {
         return Response.json({
           issuer: ISSUER,
@@ -188,7 +203,13 @@ describe("the catalog probe sends sign-in's authorize request", () => {
         return new Response(null, { status: 302, headers: { location: `${ISSUER}/login` } });
       }
       if (url.pathname === "/mcp") {
-        return new Response(null, {
+        const body =
+          c.challengeBodyBreaks && method === "POST"
+            ? new ReadableStream<Uint8Array>({
+                start: (controller) => controller.error(new Error("connection reset")),
+              })
+            : null;
+        return new Response(body, {
           status: 401,
           headers: c.challenge ? { "www-authenticate": `Bearer scope="${c.challenge}"` } : {},
         });
