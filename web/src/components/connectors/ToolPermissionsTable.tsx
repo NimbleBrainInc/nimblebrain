@@ -58,7 +58,10 @@ export function ToolPermissionsTable({
   const [tools, setTools] = useState<ConnectorTool[]>([]);
   const [policies, setPolicies] = useState<Record<string, ToolPolicy>>({});
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  // Apart from `loadError`: the tools are still there after a save that failed.
+  // `tool` is the row it shows in, or null for the bulk controls' place.
+  const [saveError, setSaveError] = useState<{ tool: string | null; message: string } | null>(null);
   const [savingTool, setSavingTool] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const listId = useId();
@@ -69,7 +72,8 @@ export function ToolPermissionsTable({
     (async () => {
       try {
         setLoading(true);
-        setError(null);
+        setLoadError(null);
+        setSaveError(null);
         // One combined call fetches tools and permissions together; the
         // server runs the two reads in parallel, halving the table's
         // page-load REST traffic.
@@ -80,7 +84,7 @@ export function ToolPermissionsTable({
         setLoading(false);
       } catch (err) {
         if (cancelled) return;
-        setError(errorMessage(err));
+        setLoadError(errorMessage(err));
         setLoading(false);
       }
     })();
@@ -94,21 +98,21 @@ export function ToolPermissionsTable({
 
   const updatePolicy = async (toolName: string, next: ToolPolicy) => {
     setSavingTool(toolName);
-    setError(null);
+    setSaveError(null);
     const prev = policyFor(toolName);
     setPolicies((p) => ({ ...p, [toolName]: next }));
     try {
       await setConnectorPermissions(serverName, scope, { [toolName]: next });
     } catch (err) {
       setPolicies((p) => ({ ...p, [toolName]: prev }));
-      setError(errorMessage(err));
+      setSaveError({ tool: toolName, message: errorMessage(err) });
     } finally {
       setSavingTool(null);
     }
   };
 
   const updateAll = async (next: ToolPolicy) => {
-    setError(null);
+    setSaveError(null);
     const all: Record<string, ToolPolicy> = {};
     for (const t of tools) all[t.name] = next;
     const prev = { ...policies };
@@ -117,7 +121,7 @@ export function ToolPermissionsTable({
       await setConnectorPermissions(serverName, scope, all);
     } catch (err) {
       setPolicies(prev);
-      setError(errorMessage(err));
+      setSaveError({ tool: null, message: errorMessage(err) });
     }
   };
 
@@ -165,7 +169,7 @@ export function ToolPermissionsTable({
   // connectors (rare). After load, only render with content. A personal
   // connector has no hero, and its table opens on request, so it says why
   // the section is empty instead of vanishing.
-  if (!loading && !error && tools.length === 0) {
+  if (!loading && !loadError && tools.length === 0) {
     if (scope !== "identity") return null;
     return (
       <section className="space-y-3">
@@ -187,11 +191,11 @@ export function ToolPermissionsTable({
     );
   }
 
-  if (error) {
+  if (loadError) {
     return (
       <section className="space-y-3">
         {header}
-        <p className="text-sm text-destructive">Failed to load tools: {error}</p>
+        <p className="text-sm text-destructive">Failed to load tools: {loadError}</p>
       </section>
     );
   }
@@ -200,6 +204,7 @@ export function ToolPermissionsTable({
   return (
     <section className="space-y-3">
       {header}
+      {saveError?.tool === null && <SaveError message={saveError.message} />}
       {collapsible && (
         <div className="flex items-center justify-between gap-3">
           <p className="text-sm">{permissionSummary(tools.length, blocked)}</p>
@@ -222,6 +227,7 @@ export function ToolPermissionsTable({
               tool={tool}
               policy={policyFor(tool.name)}
               saving={savingTool === tool.name}
+              saveError={saveError?.tool === tool.name ? saveError.message : null}
               canManage={canManage}
               onSetPolicy={updatePolicy}
             />
@@ -240,6 +246,15 @@ export function permissionSummary(total: number, blocked: number): string {
   return `${count} · ${blocked} disallowed`;
 }
 
+/** Says that a change was not saved, where the person made it. */
+function SaveError({ message }: { message: string }) {
+  return (
+    <p role="alert" className="text-xs text-destructive mt-0.5">
+      Couldn't save the change: {message}
+    </p>
+  );
+}
+
 /**
  * One tool row: name, transient saving hint, a one-line summary, and the
  * Allow/Disallow toggle. Lives at module scope so its per-row conditionals
@@ -249,12 +264,15 @@ function ToolPermissionRow({
   tool,
   policy,
   saving,
+  saveError,
   canManage,
   onSetPolicy,
 }: {
   tool: ConnectorTool;
   policy: ToolPolicy;
   saving: boolean;
+  /** Why this row's last save failed, or null. */
+  saveError: string | null;
   canManage: boolean;
   onSetPolicy: (toolName: string, next: ToolPolicy) => void;
 }) {
@@ -271,6 +289,7 @@ function ToolPermissionRow({
             {summary}
           </p>
         )}
+        {saveError !== null && <SaveError message={saveError} />}
       </div>
       <PolicyToggle
         policy={policy}

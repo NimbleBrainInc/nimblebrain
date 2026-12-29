@@ -22,11 +22,14 @@ const TOOLS = [
 let listedTools = TOOLS;
 const listCalls: Array<[string, string | undefined]> = [];
 const setCalls: Array<[string, string, Record<string, string>]> = [];
+let saveFailure: Error | null = null;
+let loadFailure: Error | null = null;
 
 mock.module("../api/client", () => ({
   ...realClient,
   listConnectorToolsWithPermissions: async (serverName: string, scope?: string) => {
     listCalls.push([serverName, scope]);
+    if (loadFailure) throw loadFailure;
     return { tools: listedTools, permissions: { search: "allow", write: "disallow" } };
   },
   setConnectorPermissions: async (
@@ -35,6 +38,7 @@ mock.module("../api/client", () => ({
     tools: Record<string, string>,
   ) => {
     setCalls.push([serverName, scope, tools]);
+    if (saveFailure) throw saveFailure;
     return { ok: true, scope: scope === "identity" ? "user" : "workspace", serverName };
   },
 }));
@@ -57,6 +61,8 @@ afterEach(() => {
   listedTools = TOOLS;
   listCalls.length = 0;
   setCalls.length = 0;
+  saveFailure = null;
+  loadFailure = null;
 });
 
 /** Mounted as each page mounts it: a workspace install collapsible, and opened
@@ -133,6 +139,56 @@ describe("ToolPermissionsTable — a member", () => {
   test("is told who does choose", async () => {
     mounted = await mount(false);
     expect(mounted.container.textContent).toContain("Workspace admins choose");
+  });
+});
+
+describe("ToolPermissionsTable — a save that fails", () => {
+  const pressed = (container: HTMLElement) =>
+    policyButtons(container).map((b) => b.getAttribute("aria-pressed"));
+  const alertText = (container: HTMLElement) =>
+    container.querySelector('[role="alert"]')?.textContent ?? null;
+  async function click(button: HTMLButtonElement | undefined) {
+    await act(async () => button?.click());
+  }
+
+  test("keeps the list, puts the choice back and says what failed", async () => {
+    mounted = await mount(true);
+    const before = pressed(mounted.container);
+    saveFailure = new Error("Service unavailable");
+    await click(policyButtons(mounted.container)[1]);
+    expect(pressed(mounted.container)).toEqual(before);
+    expect(alertText(mounted.container)).toBe("Couldn't save the change: Service unavailable");
+    // In the row of the click: the header of a long list is out of sight.
+    const row = mounted.container.querySelector('[role="alert"]')?.closest("li");
+    expect(row?.textContent).toContain("search");
+    expect(mounted.container.textContent).not.toContain("Failed to load tools");
+  });
+
+  test("does the same for the bulk controls", async () => {
+    mounted = await mount(true);
+    const before = pressed(mounted.container);
+    saveFailure = new Error("Service unavailable");
+    await click(buttonsNamed(mounted.container, "Disallow all")[0]);
+    expect(pressed(mounted.container)).toEqual(before);
+    expect(alertText(mounted.container)).toBe("Couldn't save the change: Service unavailable");
+    expect(mounted.container.querySelector('li [role="alert"]')).toBeNull();
+  });
+
+  test("drops the message at the next save that works", async () => {
+    mounted = await mount(true);
+    saveFailure = new Error("Service unavailable");
+    await click(policyButtons(mounted.container)[1]);
+    saveFailure = null;
+    await click(policyButtons(mounted.container)[1]);
+    expect(alertText(mounted.container)).toBeNull();
+    expect(pressed(mounted.container)[1]).toBe("true");
+  });
+
+  test("is not mistaken for a list that did not load", async () => {
+    loadFailure = new Error("Service unavailable");
+    mounted = await mount(true);
+    expect(mounted.container.textContent).toContain("Failed to load tools: Service unavailable");
+    expect(alertText(mounted.container)).toBeNull();
   });
 });
 

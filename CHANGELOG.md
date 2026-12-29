@@ -5,6 +5,7 @@
 ### Fixed
 
 - Installed workspace connectors whose record comes from an unpinned AI Catalog listing reconcile their host UI placements on `refreshMinutes` and refresh open web shells live without a restart or reinstall ([#2587](https://github.com/NimbleBrainInc/nimblebrain/issues/2587)).
+- A tool permission that fails to save keeps the tool list on the page and says what failed, instead of showing "Failed to load tools" until a reload ([#1415](https://github.com/NimbleBrainInc/nimblebrain/issues/1415)).
 
 ## [0.104.0] - 2026-12-29
 
