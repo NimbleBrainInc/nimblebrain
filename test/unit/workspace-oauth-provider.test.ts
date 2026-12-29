@@ -692,8 +692,8 @@ describe("WorkspaceOAuthProvider — Track A: pre-registered client + scopes + e
   });
 
   // A sign-in a person started (interactive auth armed, no headless probe),
-  // left waiting on the browser: `offered` is every URL Connect was handed,
-  // `state` the flow's, and `end` abandons it.
+  // left waiting on the browser: `offered` is every URL the provider reported
+  // (`onInteractiveAuthRequired`), `state` the flow's, and `end` abandons it.
   async function startSignIn(
     scopes: string[],
     additionalAuthorizationParams?: Record<string, string>,

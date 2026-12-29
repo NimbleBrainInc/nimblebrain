@@ -589,7 +589,7 @@ describe("McpSource — OAuth retry path", () => {
     serverName: string,
   ): Promise<{ provider: WorkspaceOAuthProvider; offered: string[] }> => {
     const pending = Promise.withResolvers<string>();
-    // Each authorize URL the connection offers, as Connect would hand it out.
+    // Each authorize URL the provider reports (`onInteractiveAuthRequired`).
     const offered: string[] = [];
     const provider = new WorkspaceOAuthProvider({
       owner: { type: "workspace", wsId: "ws_0076759dbbe19fcc" },
@@ -638,7 +638,7 @@ describe("McpSource — OAuth retry path", () => {
 
     // Once with the identity scopes, once with the connector's own scope only.
     expect(server.authorizeScopes).toEqual(["mcp openid email", "mcp"]);
-    // Connect again during the flow resumes the request the server accepts.
+    // The provider reports the request the server accepts.
     expect(new URL(offered.at(-1) ?? "").searchParams.get("scope")).toBe("mcp");
     expect((await provider.tokens())?.access_token).toStartWith("mock-token-");
     expect(await provider.identity()).toBeNull();
@@ -694,7 +694,7 @@ describe("McpSource — OAuth retry path", () => {
     const { provider, offered } = await connectInteractively("refuses-login");
 
     expect(server.authorizePrompts).toEqual(["login", null]);
-    // Connect again during the flow resumes the request the server accepts.
+    // The provider reports the request the server accepts.
     expect(new URL(offered.at(-1) ?? "").searchParams.has("prompt")).toBe(false);
     expect(await provider.identity()).toEqual({ sub: "user-a", email: "a@example.com" });
   }, 15_000);

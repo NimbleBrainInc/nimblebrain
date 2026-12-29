@@ -1331,10 +1331,10 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    * provider added and a server may refuse: the identity scopes
    * (`addIdentityScopes`, refused with `invalid_scope`, leaving `scopeBefore`)
    * and the fresh login (`askForFreshLogin`, refused with `invalid_request`).
-   * Each is left out once, and the request that results is the one Connect
-   * hands out from then on. A sign-in that went on without `openid` names no
-   * account, and one that went on without `login` may resume the server's
-   * session. None when the provider added neither.
+   * Each is left out once, and the request that results is reported through
+   * `onInteractiveAuthRequired`, as the first was. A sign-in that went on
+   * without `openid` names no account, and one that went on without `login`
+   * may resume the server's session. None when the provider added neither.
    */
   private refusalFallback(
     url: URL,
