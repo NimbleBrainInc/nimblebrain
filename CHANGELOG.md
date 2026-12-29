@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.103.0] - 2026-12-29
+
 ### Breaking
 
 - `RunResult`, a root type export, requires `finalText`: the run's last nonblank message, which a task run records as its output. An agent runtime passed in `RuntimeConfig.agentRuntimes` must return it; `output` stays the whole reply.
