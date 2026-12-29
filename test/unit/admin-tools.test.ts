@@ -47,32 +47,34 @@ const WS = workspace([
 
 describe("isAdminToolAllowed", () => {
   test("refuses a workspace member a declared tool", () => {
-    expect(isAdminToolAllowed(identity("u_member"), WS, DECLARED, "configure")).toBe(false);
+    expect(isAdminToolAllowed(identity("u_member"), WS, "acme", DECLARED, "configure")).toBe(false);
   });
 
   test("allows a workspace admin a declared tool", () => {
-    expect(isAdminToolAllowed(identity("u_admin"), WS, DECLARED, "configure")).toBe(true);
+    expect(isAdminToolAllowed(identity("u_admin"), WS, "acme", DECLARED, "configure")).toBe(true);
   });
 
   test("refuses an org admin who is not a member of the workspace", () => {
-    expect(isAdminToolAllowed(identity("u_org", "admin"), WS, DECLARED, "configure")).toBe(false);
+    expect(isAdminToolAllowed(identity("u_org", "admin"), WS, "acme", DECLARED, "configure")).toBe(
+      false,
+    );
   });
 
   test("refuses when there is no identity", () => {
-    expect(isAdminToolAllowed(null, WS, DECLARED, "configure")).toBe(false);
-    expect(isAdminToolAllowed(undefined, WS, DECLARED, "configure")).toBe(false);
+    expect(isAdminToolAllowed(null, WS, "acme", DECLARED, "configure")).toBe(false);
+    expect(isAdminToolAllowed(undefined, WS, "acme", DECLARED, "configure")).toBe(false);
   });
 
   test("allows anyone an undeclared tool, identity or not", () => {
-    expect(isAdminToolAllowed(identity("u_member"), WS, DECLARED, "search")).toBe(true);
-    expect(isAdminToolAllowed(null, WS, DECLARED, "search")).toBe(true);
-    expect(isAdminToolAllowed(identity("u_member"), WS, undefined, "configure")).toBe(true);
+    expect(isAdminToolAllowed(identity("u_member"), WS, "acme", DECLARED, "search")).toBe(true);
+    expect(isAdminToolAllowed(null, WS, "acme", DECLARED, "search")).toBe(true);
+    expect(isAdminToolAllowed(identity("u_member"), WS, "acme", undefined, "configure")).toBe(true);
   });
 
   test("a malformed declaration gates every tool, and an admin still passes", () => {
-    expect(isAdminToolAllowed(identity("u_member"), WS, ALL, "search")).toBe(false);
-    expect(isAdminToolAllowed(null, WS, ALL, "search")).toBe(false);
-    expect(isAdminToolAllowed(identity("u_admin"), WS, ALL, "search")).toBe(true);
+    expect(isAdminToolAllowed(identity("u_member"), WS, "acme", ALL, "search")).toBe(false);
+    expect(isAdminToolAllowed(null, WS, "acme", ALL, "search")).toBe(false);
+    expect(isAdminToolAllowed(identity("u_admin"), WS, "acme", ALL, "search")).toBe(true);
   });
 });
 

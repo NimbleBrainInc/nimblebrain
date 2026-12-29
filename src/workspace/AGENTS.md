@@ -55,7 +55,9 @@ No contract has an archive or restore; plugins only ever see `delete_workspace`,
 
 ## Write authorization
 
-A workspace-scoped write **should** route through `canWriteWorkspaceScoped`, and a client gate that disagrees with it is a bug — but do not read that as an invariant you can lean on. **The helper is a convention, not a chokepoint.** Writes reach the store by other paths: some gate through wrappers that delegate to it (`isWorkspaceAdmin` in `src/tools/connector-tools.ts`), and `manage_workspaces update` patches `workspace.json`'s `connectors` behind an org-admin gate instead — not a hole, since an org admin can delete the workspace outright and no web caller sends `connectors`, but not the helper either.
+**A check asks whether a role holds a permission, and never compares a role's name (ADR-0092).** `can(identity, ws, permission)` (`src/workspace/authz.ts`) is the question: the person is seated in the workspace, and the role on their seat holds the permission. `src/workspace/permissions.ts` is the one place that says which role holds what, and the one place a role is named. `canWriteWorkspaceScoped` is `can` for `workspace:manage`, with the wording its callers show. A rule about a roster itself (keeping someone on it who can manage it) asks `seatHolds`. Do not add `role === "admin"` anywhere: name the permission the act needs.
+
+A workspace-scoped write **should** route through `canWriteWorkspaceScoped`, and a client gate that disagrees with it is a bug — but do not read that as an invariant you can lean on. **The helper is a convention, not a chokepoint.** Writes reach the store by other paths: some ask `can` for a narrower permission (`holds` in `src/tools/connector-tools.ts`, where installing a connector asks `workspace:install`), and `manage_workspaces update` patches `workspace.json`'s `connectors` behind an org-admin gate instead — not a hole, since an org admin can delete the workspace outright and no web caller sends `connectors`, but not the helper either.
 
 So read the write path. Do not assume a call site is covered because the helper exists, and do not assume it is uncovered because the helper is absent.
 
