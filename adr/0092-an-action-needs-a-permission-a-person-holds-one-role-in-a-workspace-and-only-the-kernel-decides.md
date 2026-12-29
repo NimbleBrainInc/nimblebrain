@@ -339,6 +339,13 @@ Permissions answer what a person may do here. Admission is the question before i
   A change there takes effect when the cache next refreshes.
 - **A role is then only as available as the provider.** Past the stale limit there is no
   verdict, as there is none for sign-in.
+- **A provider that can say a role only for the whole org gives a person the same role in
+  every workspace they are seated in.** A person who should be Admin in one workspace and
+  less in another then needs a provider that can say a role per workspace, or an
+  installation whose seats hold the role.
+- **Where the provider assigns, the kernel cannot promise a workspace an Admin.** A
+  workspace whose only members hold restricted roles has no one who can manage it until
+  the provider says otherwise.
 - **An installation whose provider cannot assign roles assigns them in the product**, as
   it does now.
 - **A person who should not see another's systems needs another workspace.** Every seat
