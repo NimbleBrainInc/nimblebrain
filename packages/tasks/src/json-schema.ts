@@ -66,18 +66,35 @@ export function checkAgainstSchema(
   return { valid: false, errors: errors.length > 0 ? errors : ["(root): does not match"] };
 }
 
-/** A final answer parsed as JSON: the whole text, or a fenced code block's body. */
+/**
+ * A final answer parsed as JSON: the whole text, or what follows an introduction, from the first
+ * line that starts, indented or not, with a code fence, `{` or `[`. Nothing may follow the JSON. An
+ * introduction is words: one that is itself a JSON value, or leaves a bracket open, is refused, and
+ * a value inside its sentence is passed over. A number, a string, `true`, `false` or `null` cannot
+ * be told from words, so after an introduction it is read only in a code fence.
+ */
 export function parseJsonDeliverable(output: string): { value: unknown } | null {
   const text = output.trim();
-  const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n?```$/i.exec(text);
-  for (const candidate of fenced ? [fenced[1] ?? "", text] : [text]) {
-    try {
-      return { value: JSON.parse(candidate) };
-    } catch {
-      // the next form
-    }
+  const whole = parseJson(text);
+  if (whole) return whole;
+  const at = text.search(/^[ \t]*(?:```|[[{])/m);
+  if (at < 0) return null;
+  const introduction = text.slice(0, at);
+  // A value ahead of the answer is not an introduction: it makes two values.
+  if (parseJson(introduction)) return null;
+  // A bracket left open there is a value that was cut off, and what follows is a part of it.
+  if (introduction.split(/[[{]/).length > introduction.split(/[\]}]/).length) return null;
+  const answer = text.slice(at).trimStart();
+  const fence = /^```(?:json)?\s*\n/i.exec(answer)?.[0];
+  return parseJson(fence && answer.endsWith("```") ? answer.slice(fence.length, -3) : answer);
+}
+
+function parseJson(text: string): { value: unknown } | null {
+  try {
+    return { value: JSON.parse(text) };
+  } catch {
+    return null;
   }
-  return null;
 }
 
 /**
