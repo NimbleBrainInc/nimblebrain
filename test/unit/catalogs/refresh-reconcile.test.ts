@@ -3,9 +3,10 @@
  * - Transient failures reading a changed plugin artifact for a plain connector
  *   are retried by `catalogs.refresh` after `RETRY_MS` even when listing bytes
  *   do not change again, converging with one `placements.changed` event.
- * - Two-pass placement reconciliation unregisters changed connectors before
- *   registering replacements, so route swaps/transfers succeed without
- *   allowing a new claimant to evict an unchanged holder.
+ * - Three-pass placement reconciliation unregisters changed connectors,
+ *   registers replacements without evicting unchanged holders, and reclaims
+ *   released routes for live connectors whose desired route became free so
+ *   both single-pass and retry-split route swaps converge.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -62,6 +63,85 @@ beforeEach(() => {
 afterEach(() => {
   rmSync(workDir, { recursive: true, force: true });
 });
+
+function wireScheduledReconcile(opts: {
+  clock: ReturnType<typeof createFakeClock>;
+  scheduler: ReturnType<typeof createScheduler>;
+  listings: ReturnType<typeof createCatalogListings>;
+  fetchImpl: typeof fetch;
+  lifecycle: ConnectorLifecycleManager;
+  registry: PlacementRegistry;
+  refs: readonly ConnectorRef[];
+}): {
+  events: string[];
+  retryAt: () => number | null;
+  handle: ReturnType<typeof scheduleCatalogRefresh>;
+} {
+  const { clock, scheduler, listings, fetchImpl, lifecycle, registry, refs } = opts;
+  const events: string[] = [];
+  let currentRetryAt: number | null = null;
+  let inFlight: Promise<void> | null = null;
+  let handle: ReturnType<typeof scheduleCatalogRefresh> = null;
+
+  const reconcile = (): Promise<void> => {
+    if (inFlight) return inFlight;
+    inFlight = (async () => {
+      let nextRetryAt: number | null = null;
+      const base = new ConnectorCatalog(async () =>
+        listedServerRecords(await listings.snapshots()),
+      );
+      const ownerCatalog = base.forOwner(
+        async () => [],
+        () =>
+          plainConnectorRecords({
+            workDir,
+            refs: async () => [...refs],
+            snapshots: () => listings.snapshots(),
+            fetchImpl,
+            now: () => clock.now(),
+            onArtifactRetryAt: (at) => {
+              nextRetryAt = nextRetryAt === null ? at : Math.min(nextRetryAt, at);
+            },
+          }),
+      );
+      const entries = await ownerCatalog.catalogEntries();
+      const rows = lifecycle
+        .getInstances()
+        .filter((inst): inst is ConnectorInstance & { ref: ConnectorRef } => inst.ref !== undefined)
+        .map((inst) => ({
+          wsId: inst.wsId,
+          serverName: inst.serverName,
+          connector: { ...inst.ref, ui: inst.ui },
+          instance: inst,
+        }));
+      const updated = withCatalogUi(rows, entries);
+      const affected = applyCatalogUiChanges(rows, updated, lifecycle, registry);
+      for (const wsId of affected) events.push(wsId);
+      currentRetryAt = nextRetryAt;
+      if (nextRetryAt !== null) handle?.wake({ at: nextRetryAt });
+    })().finally(() => {
+      inFlight = null;
+    });
+    return inFlight;
+  };
+
+  listings.onChanged(() => {
+    void reconcile();
+  });
+
+  handle = scheduleCatalogRefresh(scheduler, {
+    listings,
+    reconcile,
+    reconcileIfRunning: async () => {
+      await inFlight;
+    },
+    retryAt: () => currentRetryAt,
+    now: () => clock.now(),
+  });
+  expect(handle).not.toBeNull();
+
+  return { events, retryAt: () => currentRetryAt, handle };
+}
 
 describe("catalogs.refresh retry on transient plain-connector artifact failure", () => {
   test("converges on the next retry window with unchanged listing bytes and emits one event", async () => {
@@ -138,69 +218,15 @@ describe("catalogs.refresh retry on transient plain-connector artifact failure",
     await lifecycle.seedInstance(SERVER_NAME, ENDPOINT, ref, undefined, WS_ID);
     registry.register(SERVER_NAME, [alphaPlacement], WS_ID);
 
-    const events: string[] = [];
-    let retryAt: number | null = null;
-    let inFlight: Promise<void> | null = null;
-    let handle: ReturnType<typeof scheduleCatalogRefresh> = null;
-
-    const reconcile = (): Promise<void> => {
-      if (inFlight) return inFlight;
-      inFlight = (async () => {
-        let nextRetryAt: number | null = null;
-        const base = new ConnectorCatalog(async () =>
-          listedServerRecords(await listings.snapshots()),
-        );
-        const ownerCatalog = base.forOwner(
-          async () => [],
-          () =>
-            plainConnectorRecords({
-              workDir,
-              refs: async () => [ref],
-              snapshots: () => listings.snapshots(),
-              fetchImpl,
-              now: () => clock.now(),
-              onArtifactRetryAt: (at) => {
-                nextRetryAt = nextRetryAt === null ? at : Math.min(nextRetryAt, at);
-              },
-            }),
-        );
-        const entries = await ownerCatalog.catalogEntries();
-        const rows = lifecycle
-          .getInstances()
-          .filter(
-            (inst): inst is ConnectorInstance & { ref: ConnectorRef } => inst.ref !== undefined,
-          )
-          .map((inst) => ({
-            wsId: inst.wsId,
-            serverName: inst.serverName,
-            connector: { ...inst.ref, ui: inst.ui },
-            instance: inst,
-          }));
-        const updated = withCatalogUi(rows, entries);
-        const affected = applyCatalogUiChanges(rows, updated, lifecycle, registry);
-        for (const wsId of affected) events.push(wsId);
-        retryAt = nextRetryAt;
-        if (nextRetryAt !== null) handle?.wake({ at: nextRetryAt });
-      })().finally(() => {
-        inFlight = null;
-      });
-      return inFlight;
-    };
-
-    listings.onChanged(() => {
-      void reconcile();
-    });
-
-    handle = scheduleCatalogRefresh(scheduler, {
+    const { events, retryAt } = wireScheduledReconcile({
+      clock,
+      scheduler,
       listings,
-      reconcile,
-      reconcileIfRunning: async () => {
-        await inFlight;
-      },
-      retryAt: () => retryAt,
-      now: () => clock.now(),
+      fetchImpl,
+      lifecycle,
+      registry,
+      refs: [ref],
     });
-    expect(handle).not.toBeNull();
 
     scheduler.start();
     await clock.flush();
@@ -212,14 +238,14 @@ describe("catalogs.refresh retry on transient plain-connector artifact failure",
     await clock.advance(15 * 60_000);
     expect(registry.forWorkspace(WS_ID).map((p) => p.route)).toEqual(["alpha"]);
     expect(events).toEqual([]);
-    expect(retryAt).toBe(clock.now() + RETRY_MS);
+    expect(retryAt()).toBe(clock.now() + RETRY_MS);
 
     // Artifact recovers without any further change to the listing bytes.
     v2Available = true;
     await clock.advance(RETRY_MS);
     expect(registry.forWorkspace(WS_ID).map((p) => p.route)).toEqual(["new"]);
     expect(events).toEqual([WS_ID]);
-    expect(retryAt).toBeNull();
+    expect(retryAt()).toBeNull();
 
     // Subsequent refresh ticks with unchanged listing bytes emit no more events.
     await clock.advance(15 * 60_000);
@@ -361,69 +387,15 @@ describe("catalogs.refresh retry on transient plain-connector artifact failure",
     registry.register(serverA, [alphaPlacement], WS_ID);
     registry.register(serverB, [betaPlacement], WS_ID);
 
-    const events: string[] = [];
-    let retryAt: number | null = null;
-    let inFlight: Promise<void> | null = null;
-    let handle: ReturnType<typeof scheduleCatalogRefresh> = null;
-
-    const reconcile = (): Promise<void> => {
-      if (inFlight) return inFlight;
-      inFlight = (async () => {
-        let nextRetryAt: number | null = null;
-        const base = new ConnectorCatalog(async () =>
-          listedServerRecords(await listings.snapshots()),
-        );
-        const ownerCatalog = base.forOwner(
-          async () => [],
-          () =>
-            plainConnectorRecords({
-              workDir,
-              refs: async () => [refA, refB],
-              snapshots: () => listings.snapshots(),
-              fetchImpl,
-              now: () => clock.now(),
-              onArtifactRetryAt: (at) => {
-                nextRetryAt = nextRetryAt === null ? at : Math.min(nextRetryAt, at);
-              },
-            }),
-        );
-        const entries = await ownerCatalog.catalogEntries();
-        const rows = lifecycle
-          .getInstances()
-          .filter(
-            (inst): inst is ConnectorInstance & { ref: ConnectorRef } => inst.ref !== undefined,
-          )
-          .map((inst) => ({
-            wsId: inst.wsId,
-            serverName: inst.serverName,
-            connector: { ...inst.ref, ui: inst.ui },
-            instance: inst,
-          }));
-        const updated = withCatalogUi(rows, entries);
-        const affected = applyCatalogUiChanges(rows, updated, lifecycle, registry);
-        for (const wsId of affected) events.push(wsId);
-        retryAt = nextRetryAt;
-        if (nextRetryAt !== null) handle?.wake({ at: nextRetryAt });
-      })().finally(() => {
-        inFlight = null;
-      });
-      return inFlight;
-    };
-
-    listings.onChanged(() => {
-      void reconcile();
-    });
-
-    handle = scheduleCatalogRefresh(scheduler, {
+    const { events, retryAt } = wireScheduledReconcile({
+      clock,
+      scheduler,
       listings,
-      reconcile,
-      reconcileIfRunning: async () => {
-        await inFlight;
-      },
-      retryAt: () => retryAt,
-      now: () => clock.now(),
+      fetchImpl,
+      lifecycle,
+      registry,
+      refs: [refA, refB],
     });
-    expect(handle).not.toBeNull();
 
     const routesByServer = () =>
       registry
@@ -439,13 +411,13 @@ describe("catalogs.refresh retry on transient plain-connector artifact failure",
     currentListing = listingBytes([entryAv2.entry, entryBv2.entry]);
     await clock.advance(15 * 60_000);
     expect(routesByServer()).toEqual([`${serverB}:beta`]);
-    expect(retryAt).toBe(clock.now() + RETRY_MS);
+    expect(retryAt()).toBe(clock.now() + RETRY_MS);
 
     // B's artifact recovers with unchanged listing bytes; scheduled retry completes the swap.
     bv2Available = true;
     await clock.advance(RETRY_MS);
     expect(routesByServer()).toEqual([`${serverA}:beta`, `${serverB}:alpha`]);
-    expect(retryAt).toBeNull();
+    expect(retryAt()).toBeNull();
 
     // Subsequent refresh ticks with unchanged listing bytes emit no further events.
     const countAfterRecovery = events.length;
