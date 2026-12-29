@@ -157,13 +157,6 @@ const METER_WINDOW_MS = 31 * 24 * 60 * 60 * 1000;
 const OUTCOME_MESSAGE_MAX = 2_000;
 const MAX_TOOL_CALLS = 1_000;
 const MAX_FILES = 100;
-/**
- * How many counted run ids the worker remembers, the oldest dropped first. A run's second end
- * follows its first by at most the run's duration and one end's retries (a later claim sends
- * one only when its `begin_run` answered before the first was recorded), and far fewer runs
- * than this end in that time.
- */
-const COUNTED_RUNS_MAX = 10_000;
 
 /** The change hint's URI for a workspace (CONTRACT.md §5.1). */
 export function dueHintUri(workspaceId: string): string {
@@ -197,6 +190,14 @@ export interface RunOutcome {
   skillsDelivered?: Array<{ name: string; loadedBy: string; status?: string }>;
   /** What its tool calls reported using, summed per server, meter, unit and currency. */
   toolUsage?: RunToolUsage[];
+}
+
+/** A run as the `end_run` that recorded it answers it (`end_run_output`'s `recorded`). */
+export interface RecordedRun {
+  taskId: string;
+  trigger: "scheduled" | "manual" | "event";
+  execution: "skipped" | "completed" | "incomplete" | "failed" | "cancelled";
+  degraded?: boolean;
 }
 
 /** The work spec of a run answer (`work_spec`, kind `agent`). */
@@ -424,34 +425,22 @@ function doorTrigger(trigger: WorkSpec["trigger"]): TaskRequest["trigger"] {
   return "schedule";
 }
 
-/** `not_started` codes that mean the run never had its turn, not that it failed. */
-const NOT_STARTED_SKIPS = new Set([
-  "exclusive_busy",
-  "spend_limit",
-  "consent_missing",
-  "membership_revoked",
-]);
-
-/** How an ended run counts in `nb_task_runs_total`, read from how it stopped. */
-export function runStatus(
-  outcome: Pick<RunOutcome, "stopReason" | "error" | "usage">,
-): TaskRunStatus {
-  switch (outcome.stopReason) {
-    case "complete":
-      return "success";
+/**
+ * How a recorded run counts in `nb_task_runs_total`: the implementation's own reading of it
+ * (`execution`, `degraded`), with a run that used its whole time allowance named apart, since
+ * the outcome that was recorded is the one this host sent.
+ */
+export function runStatus(recorded: RecordedRun, stopReason: string): TaskRunStatus {
+  switch (recorded.execution) {
+    case "completed":
+      return recorded.degraded ? "degraded" : "success";
+    case "skipped":
     case "cancelled":
-      return "cancelled";
-    case "timeout":
-      return "timeout";
-    case "not_started":
-      return NOT_STARTED_SKIPS.has(outcome.error?.code ?? "") ? "skipped" : "failure";
-    case "spend_limit":
-      // A spend stop before the first model call never ran.
-      return outcome.usage.inputTokens > 0 || outcome.usage.outputTokens > 0
-        ? "failure"
-        : "skipped";
+      return recorded.execution;
+    case "incomplete":
+      return stopReason === "timeout" ? "timeout" : "incomplete";
     default:
-      return "failure";
+      return stopReason === "timeout" ? "timeout" : "failure";
   }
 }
 
@@ -747,13 +736,6 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
    * that closes the run as interrupted releases it when that end lands.
    */
   const holds = new Map<string, { workspaceId: string; release: () => void }>();
-  /**
-   * The runs counted in `nb_task_runs_total`, by run id, oldest first: the last
-   * {@link COUNTED_RUNS_MAX}. Two claims of one item can each send a run's end, and the
-   * implementation acknowledges every end under the run's token, so an acknowledgement alone
-   * does not say the run is not counted yet.
-   */
-  const counted = new Set<string>();
   const inflight = new Set<Promise<void>>();
   /** Deliveries this process is calling now: at most {@link MAX_DELIVERIES_IN_FLIGHT}. */
   let deliveriesInFlight = 0;
@@ -1027,8 +1009,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     const runId = typeof named === "string" ? named : undefined;
     if (runId) {
       const outcome = notStarted("work_invalid", false, why);
-      // Work the host refused whole names no trigger it can trust.
-      if ((await endRun(workspaceId, runId, claim.token, outcome, {})) === null) {
+      if ((await endRun(workspaceId, runId, claim.token, outcome)) === null) {
         // The next claim's `begin_run` answers it interrupted, and the host closes it then.
         await settle(claim, endPendingRetryAt(), "end_run was not acknowledged");
         return null;
@@ -1109,10 +1090,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     answer: Extract<BeginAnswer, { decision: "run" }>,
     run: { outcome: RunOutcome; ownerId?: string },
   ): Promise<void> {
-    const notices = await endRun(workspaceId, answer.runId, claim.token, run.outcome, {
-      taskId: answer.taskId,
-      trigger: answer.work.trigger,
-    });
+    const notices = await endRun(workspaceId, answer.runId, claim.token, run.outcome);
     if (notices === null) {
       // The next claim's `begin_run` answers it interrupted, and the host closes it then.
       await settle(claim, endPendingRetryAt(), "end_run was not acknowledged");
@@ -1488,22 +1466,25 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
 
   // ── End ────────────────────────────────────────────────────────────────────
 
-  /**
-   * Report a run's end; its notices, or null when no attempt was acknowledged. An acknowledged
-   * end is counted, as the outcome it was sent, unless the run is counted already.
-   */
+  /** Report a run's end; its notices, or null when no attempt was acknowledged. */
   async function endRun(
     workspaceId: string,
     runId: string,
     token: number,
     outcome: RunOutcome,
-    about: { taskId?: string; trigger?: string },
   ): Promise<RunNotice[] | null> {
-    const sent = sendable(runId, outcome);
+    let sent = outcome;
+    if (!outcomeValid(sent)) {
+      log.error("[run-worker] a run's outcome falls outside its schema", {
+        runId,
+        errors: JSON.stringify(outcomeValid.errors),
+      });
+      sent = notStarted("internal", false, "The host could not describe how the run ended.");
+    }
     for (const wait of [...END_RUN_RETRY_MS, undefined]) {
       const answer = await sendEnd(workspaceId, runId, token, sent);
       if (answer !== "retry") {
-        if (answer.recorded) countEnd(workspaceId, runId, sent, about);
+        if (answer.recorded) countEnd(workspaceId, runId, sent, answer.recorded);
         return answer.notices;
       }
       if (wait === undefined || stopped) return null;
@@ -1512,44 +1493,26 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     return null;
   }
 
-  /** The outcome as `end_run` sends it: one outside its schema goes as the host's own failure. */
-  function sendable(runId: string, outcome: RunOutcome): RunOutcome {
-    if (outcomeValid(outcome)) return outcome;
-    log.error("[run-worker] a run's outcome falls outside its schema", {
-      runId,
-      errors: JSON.stringify(outcomeValid.errors),
-    });
-    return notStarted("internal", false, "The host could not describe how the run ended.");
-  }
-
   /**
-   * Count a run whose end is recorded in `nb_task_runs_total`, and log one that failed or
-   * timed out: once per run id, at the first end acknowledged for it, since a later one under
-   * the same token is acknowledged without being recorded. The line carries ids and codes
-   * only: an outcome's message can hold what the run was given.
+   * Count a run in `nb_task_runs_total` as the implementation recorded it, and log one that
+   * failed or timed out. Only the `end_run` whose outcome stands answers `recorded`, so a run
+   * is counted once, as what the run list shows. The line carries ids and codes only: an
+   * outcome's message can hold what the run was given.
    */
   function countEnd(
     workspaceId: string,
     runId: string,
     outcome: RunOutcome,
-    about: { taskId?: string; trigger?: string },
+    recorded: RecordedRun,
   ): void {
-    if (counted.has(runId)) return;
-    counted.add(runId);
-    if (counted.size > COUNTED_RUNS_MAX) {
-      for (const oldest of counted) {
-        counted.delete(oldest);
-        break;
-      }
-    }
-    const status = runStatus(outcome);
-    const trigger = recordTaskRun(status, about.trigger);
+    const status = runStatus(recorded, outcome.stopReason);
+    recordTaskRun(status, recorded.trigger);
     if (status !== "failure" && status !== "timeout") return;
     log.warn("[run-worker] a run did not complete", {
       workspaceId,
       runId,
-      ...(about.taskId ? { taskId: about.taskId } : {}),
-      trigger,
+      taskId: recorded.taskId,
+      trigger: recorded.trigger,
       status,
       stopReason: outcome.stopReason,
       ...(outcome.error
@@ -1559,15 +1522,15 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
   }
 
   /**
-   * One `end_run`: its notices and whether the run's end is recorded (by this call or an
-   * earlier one under its token), or `retry` when it may land on another attempt.
+   * One `end_run`: its notices, and the run as recorded when this call's outcome is the one
+   * that stands; or `retry` when it may land on another attempt.
    */
   async function sendEnd(
     workspaceId: string,
     runId: string,
     token: number,
     outcome: RunOutcome,
-  ): Promise<{ notices: RunNotice[]; recorded: boolean } | "retry"> {
+  ): Promise<{ notices: RunNotice[]; recorded?: RecordedRun } | "retry"> {
     try {
       // No stop signal: a run stopped at shutdown still reports its end, within the grace.
       const answer = await deps.server.call(
@@ -1576,15 +1539,13 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
         scope(workspaceId),
         { deadlineMs: CLAIM_DEADLINE_MS },
       );
-      return { notices: answerAs<{ notices: RunNotice[] }>(answer).notices, recorded: true };
+      return answerAs<{ notices: RunNotice[]; recorded?: RecordedRun }>(answer);
     } catch (err) {
-      // The end landed; only its notices are refused.
-      if (err instanceof AnswerInvalidError) return { notices: [], recorded: true };
+      // The end landed; its answer is refused whole, notices and what it recorded alike.
+      if (err instanceof AnswerInvalidError) return { notices: [] };
       const code = codeOf(err);
       // The run is ended under another token, or was never begun: nothing to repeat.
-      if (code === "token_stale" || code === "run_not_found") {
-        return { notices: [], recorded: false };
-      }
+      if (code === "token_stale" || code === "run_not_found") return { notices: [] };
       log.warn("[run-worker] end_run failed", { workspaceId, runId, error: messageOf(err) });
       return "retry";
     }
@@ -1626,8 +1587,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
       toolCalls: [],
       filesWritten: [],
     };
-    // The answer names the run alone: what woke it is not known here.
-    const notices = await endRun(workspaceId, interrupted.runId, interrupted.token, outcome, {});
+    const notices = await endRun(workspaceId, interrupted.runId, interrupted.token, outcome);
     if (notices === null) return false;
     releaseHold(interrupted.runId);
     if (notices.length > 0) deps.deliver(workspaceId, notices);

@@ -691,11 +691,34 @@ export function eventNotes(events: OfferedEvent[]): string[] {
 
 // ── end_run ──────────────────────────────────────────────────────────────
 
-/** `end_run`: record how a run ended, once; answers the notices to deliver. */
+/** The run as an `end_run` recorded it: its task, what woke it, and how a read answers it. */
+export interface RecordedRun {
+  taskId: string;
+  trigger: RunRecord["trigger"];
+  execution: string;
+  degraded?: true;
+}
+
+function recordedOf(run: RunRecord): RecordedRun {
+  const { execution, degraded } = outcomeOf(run);
+  return {
+    taskId: run.taskId,
+    trigger: run.trigger,
+    execution,
+    ...(degraded ? { degraded: true as const } : {}),
+  };
+}
+
+/**
+ * `end_run`: record how a run ended, once; answers the notices to deliver, and with
+ * `opts.recorded` (the call's contract version defines it) the run as this call recorded it. A
+ * repeat records nothing, so it answers no `recorded`.
+ */
 export function endRun(
   tx: Tx,
   args: { runId: string; token: number; outcome: Outcome },
-): { notices: Notice[] } {
+  opts: { recorded?: boolean } = {},
+): { notices: Notice[]; recorded?: RecordedRun } {
   const { state } = tx.ws;
   const open = Object.hasOwn(state.open, args.runId) ? state.open[args.runId] : undefined;
   const run = open ?? tx.ws.ended.get(args.runId);
@@ -718,7 +741,7 @@ export function endRun(
   tx.putBlob(blobNames.result(run.id), result);
   tx.endRun(record);
   tx.changed();
-  return { notices };
+  return opts.recorded ? { notices, recorded: recordedOf(record) } : { notices };
 }
 
 /** What an ended run does to its task and its batch. */

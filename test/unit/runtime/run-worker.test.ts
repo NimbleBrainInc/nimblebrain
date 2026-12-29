@@ -30,9 +30,11 @@ import {
   DUE_HORIZON_MS,
   DUE_JITTER,
   DUE_RETRY_MS,
+  type RecordedRun,
   RUN_ITEM_KIND,
   type RunOutcome,
   type RunWorker,
+  runStatus,
   serializedSize,
   type TasksServer,
   WORK_INPUT_MAX_BYTES,
@@ -1776,13 +1778,22 @@ describe("run worker — nb_task_runs_total", () => {
   /** The counter summed over every series. */
   const total = async () => (await series()).reduce((sum, v) => sum + v.value, 0);
 
-  const begin = (trigger?: string) => async () => ({
-    decision: "run",
-    runId: "run-a",
-    taskId: TASK,
-    ownerId: OWNER,
-    work: { kind: "agent", prompt: "go", allowedTools: ["*"], ...(trigger ? { trigger } : {}) },
-  });
+  const begin =
+    (trigger = "scheduled") =>
+    async () => ({
+      decision: "run",
+      runId: "run-a",
+      taskId: TASK,
+      ownerId: OWNER,
+      work: { kind: "agent", prompt: "go", allowedTools: ["*"], trigger },
+    });
+  /** An `end_run` that recorded the run as `recorded`, as the implementation answers it. */
+  const recording =
+    (recorded: Partial<RecordedRun> = {}): Handler =>
+    async () => ({
+      notices: [],
+      recorded: { taskId: TASK, trigger: "scheduled", execution: "completed", ...recorded },
+    });
   /** A run that executes until the worker stops it, then returns as the door does: aborted. */
   const untilStopped = (request: TaskRequest) =>
     new Promise<TaskResult>((resolve) => {
@@ -1792,6 +1803,11 @@ describe("run worker — nb_task_runs_total", () => {
         { once: true },
       );
     });
+  /** The fields of each failed-run line the worker logged. */
+  const failedLines = (warn: { mock: { calls: unknown[][] } }) =>
+    warn.mock.calls
+      .filter(([msg]) => msg === "[run-worker] a run did not complete")
+      .map(([, fields]) => fields);
 
   it("holds a series at 0 for every status and trigger before any run is counted", async () => {
     // A copy of the module no test has counted in: the query makes the import its own instance.
@@ -1803,12 +1819,31 @@ describe("run worker — nb_task_runs_total", () => {
     );
   });
 
-  it("a scheduled run stopped at its time allowance counts as a timeout, and is logged without its error text", async () => {
+  it("names a recorded run by the implementation's reading, and a time limit apart", () => {
+    const read = (execution: RecordedRun["execution"], stop: string, degraded?: boolean) =>
+      runStatus({ taskId: TASK, trigger: "scheduled", execution, degraded }, stop);
+    expect(read("completed", "complete")).toBe("success");
+    expect(read("completed", "complete", true)).toBe("degraded");
+    expect(read("incomplete", "spend_limit")).toBe("incomplete");
+    expect(read("incomplete", "max_iterations")).toBe("incomplete");
+    expect(read("incomplete", "timeout")).toBe("timeout");
+    expect(read("failed", "timeout")).toBe("timeout");
+    expect(read("failed", "error")).toBe("failure");
+    expect(read("failed", "complete")).toBe("failure");
+    expect(read("failed", "spend_limit")).toBe("failure");
+    expect(read("cancelled", "cancelled")).toBe("cancelled");
+    expect(read("skipped", "not_started")).toBe("skipped");
+  });
+
+  it("a scheduled run stopped at its time allowance counts as a timeout, and is logged", async () => {
     useFakeTimers();
     const warn = spyOn(log, "warn").mockImplementation(() => {});
     try {
       const before = await count("timeout", "scheduled");
-      const h = harness({ begin_run: begin("scheduled") }, { execute: untilStopped });
+      const h = harness(
+        { begin_run: begin(), end_run: recording({ execution: "incomplete" }) },
+        { execute: untilStopped },
+      );
       current = h.worker;
       await h.add("r:a");
       await h.worker.start();
@@ -1816,10 +1851,7 @@ describe("run worker — nb_task_runs_total", () => {
       await advance(601_000, 1_000);
       expect(h.ends[0]?.outcome.stopReason).toBe("timeout");
       expect(await count("timeout", "scheduled")).toBe(before + 1);
-      const lines = warn.mock.calls.filter(
-        ([msg]) => msg === "[run-worker] a run did not complete",
-      );
-      expect(lines.map(([, fields]) => fields)).toEqual([
+      expect(failedLines(warn)).toEqual([
         {
           workspaceId: WS,
           runId: "run-a",
@@ -1834,12 +1866,15 @@ describe("run worker — nb_task_runs_total", () => {
     }
   });
 
-  it("a run that failed counts as a failure under its trigger, its log line naming the error code and never its message", async () => {
+  it("a run that failed counts as a failure under the trigger recorded, its log line naming the error code and never its message", async () => {
     const warn = spyOn(log, "warn").mockImplementation(() => {});
     try {
       const before = await count("failure", "manual");
       const h = harness(
-        { begin_run: begin("manual") },
+        {
+          begin_run: begin("manual"),
+          end_run: recording({ trigger: "manual", execution: "failed" }),
+        },
         {
           execute: async () => {
             throw new Error("a failure that quotes what the run was given");
@@ -1854,17 +1889,58 @@ describe("run worker — nb_task_runs_total", () => {
         "a failure that quotes what the run was given",
       );
       expect(await count("failure", "manual")).toBe(before + 1);
-      const line = warn.mock.calls.find(([msg]) => msg === "[run-worker] a run did not complete");
-      expect(line?.[1]).toEqual({
-        workspaceId: WS,
-        runId: "run-a",
-        taskId: TASK,
-        trigger: "manual",
-        status: "failure",
-        stopReason: "not_started",
-        errorCode: "internal",
-        transient: false,
+      expect(failedLines(warn)).toEqual([
+        {
+          workspaceId: WS,
+          runId: "run-a",
+          taskId: TASK,
+          trigger: "manual",
+          status: "failure",
+          stopReason: "not_started",
+          errorCode: "internal",
+          transient: false,
+        },
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("a run the door completed counts as what the implementation recorded, not as how it stopped", async () => {
+    const warn = spyOn(log, "warn").mockImplementation(() => {});
+    try {
+      // The model called the run complete; the implementation read its tool calls as a failure.
+      const failures = await count("failure", "scheduled");
+      const failed = harness({ begin_run: begin(), end_run: recording({ execution: "failed" }) });
+      current = failed.worker;
+      await failed.add("r:a");
+      await failed.worker.start();
+      await flush();
+      expect(failed.ends[0]?.outcome.stopReason).toBe("complete");
+      expect(await count("failure", "scheduled")).toBe(failures + 1);
+      expect(failedLines(warn)).toEqual([
+        {
+          workspaceId: WS,
+          runId: "run-a",
+          taskId: TASK,
+          trigger: "scheduled",
+          status: "failure",
+          stopReason: "complete",
+        },
+      ]);
+      await failed.worker.stop();
+
+      const degraded = await count("degraded", "event");
+      const left = harness({
+        begin_run: begin("event"),
+        end_run: recording({ trigger: "event", degraded: true }),
       });
+      current = left.worker;
+      await left.add("r:a");
+      await left.worker.start();
+      await flush();
+      expect(await count("degraded", "event")).toBe(degraded + 1);
+      expect(failedLines(warn).length).toBe(1);
     } finally {
       warn.mockRestore();
     }
@@ -1873,118 +1949,25 @@ describe("run worker — nb_task_runs_total", () => {
   it("a completed run counts as a success and logs nothing", async () => {
     const warn = spyOn(log, "warn").mockImplementation(() => {});
     try {
-      const before = await count("success", "event");
-      const h = harness({ begin_run: begin("event") });
+      const before = await count("success", "scheduled");
+      const h = harness({ begin_run: begin(), end_run: recording() });
       current = h.worker;
       await h.add("r:a");
       await h.worker.start();
       await flush();
-      expect(await count("success", "event")).toBe(before + 1);
+      expect(await count("success", "scheduled")).toBe(before + 1);
       expect(warn.mock.calls).toEqual([]);
     } finally {
       warn.mockRestore();
     }
-  });
-
-  it("a cancelled run counts as cancelled and logs nothing", async () => {
-    useFakeTimers();
-    const warn = spyOn(log, "warn").mockImplementation(() => {});
-    try {
-      const before = await count("cancelled", "manual");
-      let cancel: string[] = [];
-      const h = harness(
-        { begin_run: begin("manual") },
-        { execute: untilStopped, due: () => ({ ...nothingDue, cancel }) },
-      );
-      current = h.worker;
-      await h.add("r:a");
-      await h.worker.start();
-      await advance(2_000);
-      expect(h.ends).toEqual([]);
-      cancel = ["run-a"];
-      h.hint(WS);
-      await advance(2_000);
-      expect(h.ends[0]?.outcome.stopReason).toBe("cancelled");
-      expect(await count("cancelled", "manual")).toBe(before + 1);
-      expect(warn.mock.calls).toEqual([]);
-    } finally {
-      warn.mockRestore();
-    }
-  });
-
-  it("a run stopped by a spend account before its first model call counts as skipped", async () => {
-    const before = await count("skipped", "scheduled");
-    const h = harness(
-      { begin_run: begin("scheduled") },
-      {
-        execute: async (request) => ({
-          ...taskResult(request.runId ?? "run"),
-          stopReason: "spend_limit",
-        }),
-      },
-    );
-    current = h.worker;
-    await h.add("r:a");
-    await h.worker.start();
-    await flush();
-    expect(h.ends[0]?.outcome.stopReason).toBe("spend_limit");
-    expect(h.ends[0]?.outcome.usage).toMatchObject({ inputTokens: 0, outputTokens: 0 });
-    expect(await count("skipped", "scheduled")).toBe(before + 1);
-  });
-
-  it("a run stopped by a spend account after it used tokens counts as a failure, logged with no error code", async () => {
-    const warn = spyOn(log, "warn").mockImplementation(() => {});
-    try {
-      const before = await count("failure", "scheduled");
-      const h = harness(
-        { begin_run: begin("scheduled") },
-        {
-          execute: async (request) => {
-            const result = taskResult(request.runId ?? "run");
-            return {
-              ...result,
-              stopReason: "spend_limit",
-              usage: { ...result.usage, inputTokens: 120, outputTokens: 8 },
-            };
-          },
-        },
-      );
-      current = h.worker;
-      await h.add("r:a");
-      await h.worker.start();
-      await flush();
-      expect(await count("failure", "scheduled")).toBe(before + 1);
-      const lines = warn.mock.calls.filter(
-        ([msg]) => msg === "[run-worker] a run did not complete",
-      );
-      expect(lines.map(([, fields]) => fields)).toEqual([
-        {
-          workspaceId: WS,
-          runId: "run-a",
-          taskId: TASK,
-          trigger: "scheduled",
-          status: "failure",
-          stopReason: "spend_limit",
-        },
-      ]);
-    } finally {
-      warn.mockRestore();
-    }
-  });
-
-  it("a run whose work names no trigger counts under unknown", async () => {
-    const before = await count("success", "unknown");
-    const h = harness({ begin_run: begin() });
-    current = h.worker;
-    await h.add("r:a");
-    await h.worker.start();
-    await flush();
-    expect(await count("success", "unknown")).toBe(before + 1);
   });
 
   it("a run with no owner to run as is still counted", async () => {
     const before = await count("skipped", "scheduled");
-    const h = harness({ begin_run: begin("scheduled") }, { consent: async () => null });
+    const h = harness(
+      { begin_run: begin(), end_run: recording({ execution: "skipped" }) },
+      { consent: async () => null },
+    );
     current = h.worker;
     await h.add("r:a");
     await h.worker.start();
@@ -1993,193 +1976,85 @@ describe("run worker — nb_task_runs_total", () => {
     expect(await count("skipped", "scheduled")).toBe(before + 1);
   });
 
-  it("a run closed after an earlier claim was lost counts as a failure under unknown", async () => {
-    useFakeTimers();
-    const before = await count("failure", "unknown");
-    const h = harness({
-      begin_run: async () => ({
-        decision: "skip",
-        reason: "an earlier claim received this run",
-        interrupted: { runId: "run-old", token: 1 },
-      }),
-    });
-    current = h.worker;
-    await h.add("r:a");
-    await h.worker.start();
-    await advance(2_000);
-    expect(h.ends[0]?.outcome.error?.code).toBe("interrupted");
-    expect(await count("failure", "unknown")).toBe(before + 1);
-  });
-
-  /** As the implementation answers a later claim of an item whose run began under token 1. */
-  const takenOver = (runId: string) => ({
-    decision: "skip",
-    reason: "an earlier claim received this run; it is recorded interrupted",
-    interrupted: { runId, token: 1 },
-  });
-  /** The claim's lease ran out: the item is claimable again. */
-  const expireLease = (h: ReturnType<typeof harness>) => {
-    const item = h.items[0];
-    if (item) item.state = "pending";
-  };
-  const didNotComplete = (warn: { mock: { calls: unknown[][] } }) =>
-    warn.mock.calls.filter(([msg]) => msg === "[run-worker] a run did not complete");
-
-  it("a run whose end is acknowledged before a later claim closes it as interrupted is counted once, as it ended", async () => {
+  it("a run closed after an earlier claim was lost counts under the trigger and task the implementation recorded", async () => {
     useFakeTimers();
     const warn = spyOn(log, "warn").mockImplementation(() => {});
     try {
-      const before = { all: await total(), success: await count("success", "scheduled") };
-      let land: () => void = () => {};
-      const landed = new Promise<void>((resolve) => {
-        land = resolve;
-      });
-      let answerLater: () => void = () => {};
-      const decided = new Promise<void>((resolve) => {
-        answerLater = resolve;
-      });
+      const before = await count("failure", "scheduled");
       const h = harness({
-        begin_run: async (args) => {
-          if (args.token === 1) return begin("scheduled")();
-          // The later claim's decision is made while the first end is unanswered.
-          await decided;
-          return takenOver("run-a");
-        },
-        // As the contract's `end_run`: every end under the run's token is acknowledged.
-        end_run: async () => {
-          await landed;
-          return { notices: [] };
-        },
+        begin_run: async () => ({
+          decision: "skip",
+          reason: "an earlier claim received this run",
+          interrupted: { runId: "run-old", token: 1 },
+        }),
+        end_run: recording({ execution: "failed" }),
       });
       current = h.worker;
       await h.add("r:a");
       await h.worker.start();
-      await flush();
-      expect(h.ends.map((e) => e.outcome.stopReason)).toEqual(["complete"]);
-      expireLease(h);
-      await advance(8_000);
-      land();
-      await flush();
-      expect(await count("success", "scheduled")).toBe(before.success + 1);
-      answerLater();
       await advance(2_000);
-      expect(h.ends.map((e) => e.outcome.stopReason)).toEqual(["complete", "error"]);
-      expect(await total()).toBe(before.all + 1);
-      expect(await count("success", "scheduled")).toBe(before.success + 1);
-      expect(didNotComplete(warn)).toEqual([]);
+      expect(h.ends[0]?.outcome.error?.code).toBe("interrupted");
+      expect(await count("failure", "scheduled")).toBe(before + 1);
+      expect(failedLines(warn)).toEqual([
+        {
+          workspaceId: WS,
+          runId: "run-old",
+          taskId: TASK,
+          trigger: "scheduled",
+          status: "failure",
+          stopReason: "error",
+          errorCode: "interrupted",
+          transient: true,
+        },
+      ]);
     } finally {
       warn.mockRestore();
     }
   });
 
-  it("a run ended by two claims at once is counted once, as the end acknowledged first", async () => {
-    useFakeTimers();
+  it("an end acknowledged without `recorded` (a repeat under the run's token) counts nothing and logs nothing", async () => {
     const warn = spyOn(log, "warn").mockImplementation(() => {});
     try {
-      const before = { all: await total(), success: await count("success", "scheduled") };
-      let land: () => void = () => {};
-      const landed = new Promise<void>((resolve) => {
-        land = resolve;
-      });
-      const h = harness({
-        begin_run: async (args) => (args.token === 1 ? begin("scheduled")() : takenOver("run-a")),
-        end_run: async () => {
-          await landed;
-          return { notices: [] };
-        },
-      });
-      current = h.worker;
-      await h.add("r:a");
-      await h.worker.start();
-      await flush();
-      expireLease(h);
-      await advance(8_000);
-      expect(h.ends.map((e) => e.outcome.stopReason)).toEqual(["complete", "error"]);
-      land();
-      await advance(2_000);
-      expect(await total()).toBe(before.all + 1);
-      expect(await count("success", "scheduled")).toBe(before.success + 1);
-      expect(didNotComplete(warn)).toEqual([]);
-    } finally {
-      warn.mockRestore();
-    }
-  });
-
-  it("a run closed as interrupted before it reports its own end is counted once, as interrupted", async () => {
-    useFakeTimers();
-    const warn = spyOn(log, "warn").mockImplementation(() => {});
-    try {
-      const before = { all: await total(), failure: await count("failure", "unknown") };
-      let admit: (consent: RunConsent) => void = () => {};
+      const before = await total();
       const h = harness(
+        { begin_run: begin(), end_run: async () => ({ notices: [] }) },
         {
-          begin_run: async (args) => (args.token === 1 ? begin("scheduled")() : takenOver("run-a")),
-        },
-        {
-          consent: () =>
-            new Promise<RunConsent>((resolve) => {
-              admit = resolve;
-            }),
+          execute: async () => {
+            throw new Error("failed");
+          },
         },
       );
       current = h.worker;
       await h.add("r:a");
       await h.worker.start();
       await flush();
-      // The lease ran out while the run waited for its consent.
-      expireLease(h);
-      await advance(8_000);
-      expect(h.ends.map((e) => e.outcome.error?.code)).toEqual(["interrupted"]);
-      admit({ tools: ["*"] });
-      await advance(2_000);
-      expect(h.ends.map((e) => e.outcome.stopReason)).toEqual(["error", "complete"]);
-      expect(await total()).toBe(before.all + 1);
-      expect(await count("failure", "unknown")).toBe(before.failure + 1);
-      expect(didNotComplete(warn).length).toBe(1);
+      expect(h.ends.length).toBe(1);
+      expect(h.completed).toEqual(["item-1"]);
+      expect(await total()).toBe(before);
+      expect(failedLines(warn)).toEqual([]);
     } finally {
       warn.mockRestore();
     }
   });
 
-  it("a run closed as interrupted by two claims is counted once", async () => {
-    useFakeTimers();
-    const warn = spyOn(log, "warn").mockImplementation(() => {});
-    try {
-      const before = { all: await total(), failure: await count("failure", "unknown") };
-      let land: () => void = () => {};
-      const landed = new Promise<void>((resolve) => {
-        land = resolve;
-      });
-      const h = harness({
-        begin_run: async () => takenOver("run-old"),
-        end_run: async () => {
-          await landed;
-          return { notices: [] };
-        },
-      });
-      current = h.worker;
-      await h.add("r:a");
-      await h.worker.start();
-      await flush();
-      expect(h.ends.length).toBe(1);
-      // The closing claim's lease ran out with its end unanswered.
-      expireLease(h);
-      await advance(8_000);
-      expect(h.ends.length).toBe(2);
-      land();
-      await advance(2_000);
-      expect(await total()).toBe(before.all + 1);
-      expect(await count("failure", "unknown")).toBe(before.failure + 1);
-      expect(didNotComplete(warn).length).toBe(1);
-    } finally {
-      warn.mockRestore();
-    }
+  it("an end whose answer is outside its schema is acknowledged and counts nothing", async () => {
+    const before = await total();
+    const h = harness({
+      begin_run: begin(),
+      end_run: async () => ({ notices: [], recorded: { execution: "finished" } }),
+    });
+    current = h.worker;
+    await h.add("r:a");
+    await h.worker.start();
+    await flush();
+    expect(h.completed).toEqual(["item-1"]);
+    expect(await total()).toBe(before);
   });
 
   it("an end the implementation refuses as ended under another token is not counted", async () => {
     const before = await total();
     const h = harness({
-      begin_run: begin("scheduled"),
+      begin_run: begin(),
       end_run: async () => {
         throw Object.assign(new Error("a newer claim ended the run"), { code: "token_stale" });
       },
@@ -2195,7 +2070,7 @@ describe("run worker — nb_task_runs_total", () => {
   it("an end that is never acknowledged is not counted", async () => {
     useFakeTimers();
     const before = await total();
-    const h = harness({ begin_run: begin("scheduled"), end_run: transportDown });
+    const h = harness({ begin_run: begin(), end_run: transportDown });
     current = h.worker;
     await h.add("r:a");
     await h.worker.start();

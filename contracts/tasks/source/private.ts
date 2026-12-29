@@ -22,6 +22,7 @@ import { type Static, type TSchema, Type } from "@sinclair/typebox";
 import {
   AUTOMATIC_LABELS,
   CURRENCY_PATTERN,
+  ENDED_EXECUTIONS,
   LabelKey,
   MAX_ALLOWED_TOOLS,
   MAX_BODY_LENGTH,
@@ -656,7 +657,40 @@ export const PRIVATE_SCHEMAS = {
       },
       CLOSED,
     ),
-    output: Type.Object({ notices: Notices }, CLOSED),
+    output: Type.Object(
+      {
+        notices: Notices,
+        recorded: Type.Optional(
+          Type.Object(
+            {
+              taskId: Type.String({
+                minLength: 1,
+                description: "The id of the definition the run belongs to.",
+              }),
+              trigger: StringEnum(["scheduled", "manual", "event"] as const, {
+                description: "What woke the run.",
+              }),
+              execution: StringEnum(ENDED_EXECUTIONS, {
+                description: "How the run ended, as a read of the run answers it.",
+              }),
+              degraded: Type.Optional(
+                Type.Boolean({
+                  description:
+                    "The run completed and may have left work undone, as a read of the run answers it.",
+                }),
+              ),
+            },
+            {
+              ...CLOSED,
+              description:
+                "The run as this call recorded it. Present only when this call's outcome is the " +
+                "one that stands; absent on a repeat, which records nothing.",
+            },
+          ),
+        ),
+      },
+      CLOSED,
+    ),
   },
   offer_event: {
     input: Type.Object(

@@ -9,7 +9,7 @@
   "extensions": {
     "ai.nimblebrain": {
       "$schema": "https://schemas.nimblebrain.ai/plugin-extension/v1/plugin-extension.schema.json",
-      "implements": [{ "contract": "ai.nimblebrain.tasks", "version": "1.0", "server": "tasks" }]
+      "implements": [{ "contract": "ai.nimblebrain.tasks", "version": "1.1", "server": "tasks" }]
     }
   }
 }

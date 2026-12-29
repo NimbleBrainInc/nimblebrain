@@ -33,6 +33,7 @@ import { runConformance } from "../../contracts/tasks/runner/conformance.ts";
 import { removeManifest, turnOnManifest } from "../../packages/tasks/ui/src/lib/deliveries.ts";
 import type { TaskDetail } from "../../packages/tasks/ui/src/types.ts";
 import { RESOURCE_SOURCE_META_KEY } from "../../src/api/mcp-server.ts";
+import { metricsRegistry } from "../../src/api/metrics.ts";
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { textContent } from "../../src/run/content-helpers.ts";
@@ -247,6 +248,15 @@ afterAll(async () => {
   if (existsSync(testDir)) rmSync(testDir, { recursive: true });
 }, 30_000);
 
+/** `nb_task_runs_total` for one status and trigger, as the runtime's registry holds it. */
+async function taskRuns(status: string, trigger: string): Promise<number> {
+  const metric = await metricsRegistry.getSingleMetric("nb_task_runs_total")?.get();
+  const found = metric?.values.find(
+    (v) => v.labels.status === status && v.labels.trigger === trigger,
+  );
+  return found?.value ?? 0;
+}
+
 describe("the default binding", () => {
   it("binds the tasks plugin and serves its public tools only", async () => {
     expect(runtime.isTasksEnabled()).toBe(true);
@@ -317,11 +327,18 @@ describe("a task from chat-equivalent calls", () => {
   });
 
   it("run now answers at once with the run's id, and the worker runs it", async () => {
+    const counted = await taskRuns("success", "manual");
     const asked = await runNow(idOf("Echo"));
     expect(Object.keys(asked).sort()).toEqual(["runId", "taskId"].sort());
     expect(asked.taskId).toBe(idOf("Echo"));
     const ended = await waitForRun(runtime, OWNER, WS, asked.runId);
     expect(ended.run.execution).toBe("completed");
+    // The plugin answered what it recorded, and the worker counted that.
+    await eventually(
+      async () => (await taskRuns("success", "manual")) === counted + 1,
+      5_000,
+      "the run counted in nb_task_runs_total",
+    );
     expect(ended.run.label).toBeUndefined();
     expect(ended.result?.output).toContain("echo:");
   }, 30_000);
@@ -367,16 +384,23 @@ describe("a task from chat-equivalent calls", () => {
 
   it("a run stopped at its duration limit keeps the last message it wrote", async () => {
     const id = await create("Slow", "narrate then answer slowly", { maxRunDurationMs: 3_000 });
+    const timeouts = await taskRuns("timeout", "manual");
     try {
       const { run, result } = await waitForRun(runtime, OWNER, WS, (await runNow(id)).runId);
       expect(result).toMatchObject({ stopReason: "timeout", output: "Let me look first." });
       expect(run).toMatchObject({ execution: "incomplete", resultPreview: "Let me look first." });
+      await eventually(
+        async () => (await taskRuns("timeout", "manual")) === timeouts + 1,
+        5_000,
+        "the timed-out run counted in nb_task_runs_total",
+      );
     } finally {
       releaseHolds();
     }
   }, 30_000);
 
   it("a once schedule runs at its time through the worker", async () => {
+    const counted = await taskRuns("success", "scheduled");
     const at = new Date(Date.now() + 2_000).toISOString();
     await create("Soon", "run on schedule", { schedule: { at } });
     await eventually(
@@ -387,6 +411,11 @@ describe("a task from chat-equivalent calls", () => {
     const [run] = await endedRuns(idOf("Soon"));
     expect(run?.trigger).toBe("scheduled");
     expect(run?.execution).toBe("completed");
+    await eventually(
+      async () => (await taskRuns("success", "scheduled")) === counted + 1,
+      5_000,
+      "the scheduled run counted in nb_task_runs_total",
+    );
   }, 30_000);
 });
 

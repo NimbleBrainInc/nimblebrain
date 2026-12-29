@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Black-box conformance runner for `ai.nimblebrain.tasks` 1.0.
+ * Black-box conformance runner for `ai.nimblebrain.tasks` 1.1.
  *
  * It speaks only MCP (Streamable HTTP) to the URL it is given and reads only the contract's
  * published document (`schemas/contracts/tasks/v1/contract.json`: tools, visibility,
@@ -1982,8 +1982,16 @@ async function fencingCases(c: FullCtx): Promise<void> {
         stop: "error",
         error: { code: "interrupted", transient: true },
       });
-      notices = (await host.end(runId, 3, o)).notices;
+      const ended = await host.end(runId, 3, o);
+      notices = ended.notices;
       eq(await execution(person, runId), "failed", "the run");
+      // The end that stands answers the run as it recorded it, in a read's own words.
+      const ran0 = obj((await runResult(person, runId)).run, "run");
+      eq(
+        ended.recorded,
+        { taskId: ran0.taskId, trigger: ran0.trigger, execution: "failed" },
+        "what the end recorded",
+      );
       // The host's report closed it: a later claim names no interrupted run, and the run is
       // in no listing's cancel.
       const after = await host.begin(ref, 6, t + 3 * MINUTE);
@@ -1999,6 +2007,7 @@ async function fencingCases(c: FullCtx): Promise<void> {
     async () => {
       const again = await host.end(runId, 3, outcome({ start: t, output: "late success" }));
       eq(again.notices, notices, "notices");
+      eq(again.recorded, undefined, "a repeat records nothing, so it answers no recorded");
       eq(await execution(person, runId), "failed", "the run");
     },
   );

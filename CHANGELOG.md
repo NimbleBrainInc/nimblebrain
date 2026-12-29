@@ -5,6 +5,7 @@
 ### Breaking
 
 - `RunResult`, a root type export, requires `finalText`: the run's last nonblank message, which a task run records as its output. An agent runtime passed in `RuntimeConfig.agentRuntimes` must return it; `output` stays the whole reply.
+- The tasks contract is `ai.nimblebrain.tasks` 1.1: `end_run` answers the run as it recorded it, which is what the runtime counts. A tasks plugin other than the built-in one must implement 1.1 to bind ([contract](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/tasks/CONTRACT.md)).
 
 ### Added
 
@@ -17,7 +18,7 @@
 - A scheduled task run's output, preview and deliveries carry its final message only, so a run that writes between tool calls and ends with valid JSON passes its output schema ([#2560](https://github.com/NimbleBrainInc/nimblebrain/issues/2560)).
 - A scheduled task run stopped at its duration limit keeps the last message it wrote and reads as incomplete, instead of failing with no result.
 - A task run stopped at its duration limit says how long it was allowed, and when the task asked for longer than the installation's ceiling, says both.
-- `nb_task_runs_total` counts task runs, which it had not since v0.88.0, by `status` and a `trigger` label; a run the run list shows as degraded counts `success`, and a failed or timed-out run writes one `warn` log line naming its run ([observability](https://docs.nimblebrain.ai/deploy/observability/#task-run-metrics)).
+- `nb_task_runs_total` counts task runs, which it had not since v0.88.0, as the run list reads them (`status`, now with `incomplete`) and by what woke them (a new `trigger` label); a failed or timed-out run writes one `warn` log line naming its run and task ([observability](https://docs.nimblebrain.ai/deploy/observability/#task-run-metrics)).
 
 ## [0.102.1] - 2026-12-22
 

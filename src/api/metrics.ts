@@ -235,39 +235,50 @@ export const artifactResolutionsTotal = new Counter({
 });
 
 /** The `status` values of `nb_task_runs_total`. */
-export const TASK_RUN_STATUSES = ["success", "failure", "timeout", "cancelled", "skipped"] as const;
+export const TASK_RUN_STATUSES = [
+  "success",
+  "degraded",
+  "incomplete",
+  "failure",
+  "timeout",
+  "cancelled",
+  "skipped",
+] as const;
 export type TaskRunStatus = (typeof TASK_RUN_STATUSES)[number];
 
-/** The `trigger` values of `nb_task_runs_total`; `unknown` is a run with no work to name one, or whose work named none. */
-export const TASK_RUN_TRIGGERS = ["scheduled", "manual", "event", "unknown"] as const;
+/** The `trigger` values of `nb_task_runs_total`: what woke the run. */
+export const TASK_RUN_TRIGGERS = ["scheduled", "manual", "event"] as const;
 export type TaskRunTrigger = (typeof TASK_RUN_TRIGGERS)[number];
 
 /**
- * Task runs ended, by `status` and by `trigger` (what woke the run):
+ * Task runs the host ended, by `status` and by `trigger` (what woke the run):
  *
- *   `success`   — the run completed.
- *   `failure`   — it stopped on an error or a limit, or was refused before it
- *                 started for a reason that does not clear on its own.
- *   `timeout`   — it used its whole time allowance.
- *   `cancelled` — it was cancelled.
- *   `skipped`   — it never had its turn (another run held its exclusive key,
- *                 its spend account could not pay, its owner's consent or
- *                 membership is gone).
+ *   `success`    — the run completed.
+ *   `degraded`   — it completed and may have left work undone: a tool call
+ *                  failed and no later call made it good, or it was told to
+ *                  wrap up at a limit.
+ *   `incomplete` — it stopped at a limit (iterations, input tokens, spend,
+ *                  output length) and kept what it had produced.
+ *   `failure`    — it failed: an error, a limit with nothing produced, a tool
+ *                  it could not reach, or a refusal before it started.
+ *   `timeout`    — it used its whole time allowance, with or without output.
+ *   `cancelled`  — it was cancelled.
+ *   `skipped`    — it never had its turn.
  *
- * The status is the host's reading of how the run stopped. A run that
- * completed counts `success` whatever its tool calls did; a finer verdict read
- * from them (the run list's `degraded`) is the tasks implementation's. Counted
- * by the run worker per run id, at the first end the implementation
- * acknowledges for it, so a run is counted once, whether or not it had an
- * owner to run as and however many claims reported its end. No task or
- * workspace label: both are tenant-unbounded, and one pod per tenant already
- * attributes it; the worker's log line for a failed run names the workspace,
- * and the task when it knows it. Every series starts at 0, so `increase()`
- * counts a series' first failure once a scrape has recorded the 0.
+ * The status is the tasks implementation's own reading of the run, the one the
+ * run list shows: the run worker counts what `end_run` answers it recorded
+ * (`contracts/tasks/CONTRACT.md` §5.2), never its own reading of the outcome
+ * it sent. Only the `end_run` whose outcome stands answers it, so a run two
+ * claims both reported is counted once. A run the implementation ends on its
+ * own (a skip it decides at `begin_run`, a queued run cancelled) never reaches
+ * `end_run` and is not counted. No task or workspace label: both are
+ * tenant-unbounded, and one pod per tenant already attributes it; the worker's
+ * log line for a failed run names them. Every series starts at 0, so
+ * `increase()` counts a series' first failure once a scrape has recorded the 0.
  */
 export const taskRunsTotal = new Counter({
   name: "nb_task_runs_total",
-  help: "Task runs ended, by status (success, failure, timeout, cancelled, skipped) and trigger (scheduled, manual, event, unknown).",
+  help: "Task runs the host ended, by status (success, degraded, incomplete, failure, timeout, cancelled, skipped) and trigger (scheduled, manual, event).",
   labelNames: ["status", "trigger"] as const,
   registers: [metricsRegistry],
 });
@@ -277,12 +288,9 @@ for (const status of TASK_RUN_STATUSES) {
   }
 }
 
-/** Count one ended task run, its `trigger` bounded to the closed set. */
-export function recordTaskRun(status: TaskRunStatus, trigger: string | undefined): TaskRunTrigger {
-  const known = (TASK_RUN_TRIGGERS as readonly string[]).includes(trigger ?? "");
-  const label = known ? (trigger as TaskRunTrigger) : "unknown";
-  taskRunsTotal.inc({ status, trigger: label });
-  return label;
+/** Count one ended task run. */
+export function recordTaskRun(status: TaskRunStatus, trigger: TaskRunTrigger): void {
+  taskRunsTotal.inc({ status, trigger });
 }
 
 // ---------------------------------------------------------------------------

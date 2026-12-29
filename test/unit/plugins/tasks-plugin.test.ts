@@ -80,6 +80,9 @@ const aliasOf = (name: string) =>
 /** The id of the task this test saved as `name`. */
 const idOf = (name: string) => ids.get(aliasOf(name)) ?? name;
 
+/** The contract version the host binds the server under, stamped on every call; none when undefined. */
+let boundAt: string | undefined = "1.1";
+
 /**
  * A call as the host makes it: a person's names a saved task by the name this test gave it,
  * and a definition with no tools runs with every tool.
@@ -89,10 +92,11 @@ async function call(
   args: Record<string, unknown>,
   principal: "host" | "person" = "person",
 ) {
+  const version = boundAt === undefined ? {} : { contractVersion: boundAt };
   const ctx = (who: "host" | "person") =>
     who === "host"
-      ? { principal: who, workspaceId: WS, now: iso(clock) }
-      : { principal: who, workspaceId: WS, ownerId: OWNER, now: iso(clock) };
+      ? { principal: who, workspaceId: WS, now: iso(clock), ...version }
+      : { principal: who, workspaceId: WS, ownerId: OWNER, now: iso(clock), ...version };
   const given = principal === "person" ? asHostWould(tool, args) : args;
   const r = (await callTool({ store }, tool, given, ctx(principal))) as Result;
   const task = (r.structuredContent as { task?: { id?: string } } | undefined)?.task;
@@ -690,6 +694,101 @@ describe("an interrupted run", () => {
     const { run } = await ok("run_result", { runId });
     expect(run.startedAt).toBe(iso(T0));
     expect(run.completedAt).toBe(iso(closedAt + MIN));
+  });
+});
+
+describe("what end_run recorded (CONTRACT.md §5.2)", () => {
+  afterEach(() => {
+    boundAt = "1.1";
+  });
+
+  test("a completed run is answered with its task, its trigger and how it reads", async () => {
+    await ok("create", { manifest: { name: "Plain" }, body: "p" });
+    const answer = await runOnce("plain", T0, outcome(T0));
+    expect(answer.recorded).toEqual({
+      taskId: idOf("plain"),
+      trigger: "manual",
+      execution: "completed",
+    });
+    const [run] = (await ok("runs", { taskId: "plain" })).runs;
+    expect(run).toMatchObject({ execution: "completed", trigger: "manual" });
+  });
+
+  test("a completed run that left work undone is answered degraded, as the run list reads it", async () => {
+    await ok("create", { manifest: { name: "Sender" }, body: "p" });
+    const answer = await runOnce(
+      "sender",
+      T0,
+      outcome(T0, {
+        toolCalls: [{ name: "gmail__send", ok: false, errorReason: "tool_error", ms: 1 }],
+      }),
+    );
+    expect(answer.recorded).toMatchObject({ execution: "completed", degraded: true });
+    const [run] = (await ok("runs", { taskId: "sender" })).runs;
+    expect(run).toMatchObject({ execution: "completed", degraded: true });
+  });
+
+  test("a run stopped at its time limit is answered incomplete with output and failed without", async () => {
+    await ok("create", { manifest: { name: "Kept" }, body: "p" });
+    const kept = await runOnce("kept", T0, outcome(T0, { stopReason: "timeout" }));
+    expect(kept.recorded.execution).toBe("incomplete");
+    await ok("create", { manifest: { name: "Empty" }, body: "p" });
+    const empty = await runOnce("empty", T0, outcome(T0, { output: "", stopReason: "timeout" }));
+    expect(empty.recorded.execution).toBe("failed");
+  });
+
+  test("of two ends under one token, only the one that stands answers it", async () => {
+    await ok("create", { manifest: { name: "Raced" }, body: "p" });
+    const { runId } = await ok("run", { taskId: "raced" });
+    const begun = await begin(`r:${runId}`, T0);
+    const skip = await begin(`r:${runId}`, T0 + MIN);
+    const closing = { runId, __token: skip.interrupted.token };
+    // The original claim's end lands first: it stands.
+    const first = await end({ ...begun, __token: skip.interrupted.token }, outcome(T0));
+    expect(first.recorded).toMatchObject({ execution: "completed", trigger: "manual" });
+    // The later claim's interrupted close repeats under the same token and records nothing.
+    const repeat = await end(
+      closing,
+      outcome(T0 + 2 * MIN, {
+        output: "",
+        stopReason: "error",
+        error: { code: "interrupted", transient: true },
+      }),
+    );
+    expect(repeat).toEqual({ notices: first.notices });
+    expect((await ok("run_result", { runId })).run.execution).toBe("completed");
+  });
+
+  test("an interrupted close that lands first stands, and names the run's own trigger", async () => {
+    await ok("create", { manifest: { name: "Lost" }, body: "p" });
+    const { runId } = await ok("run", { taskId: "lost" });
+    await begin(`r:${runId}`, T0);
+    const skip = await begin(`r:${runId}`, T0 + MIN);
+    const closing = { runId, __token: skip.interrupted.token };
+    const first = await end(
+      closing,
+      outcome(T0 + 2 * MIN, {
+        output: "",
+        stopReason: "error",
+        error: { code: "interrupted", transient: true },
+      }),
+    );
+    expect(first.recorded).toEqual({
+      taskId: idOf("lost"),
+      trigger: "manual",
+      execution: "failed",
+    });
+    const repeat = await end(closing, outcome(T0));
+    expect(repeat.recorded).toBeUndefined();
+    expect((await ok("run_result", { runId })).run.execution).toBe("failed");
+  });
+
+  test("a call bound under 1.0, or under no version, is answered without it", async () => {
+    await ok("create", { manifest: { name: "Older" }, body: "p" });
+    boundAt = "1.0";
+    expect(await runOnce("older", T0, outcome(T0))).toEqual({ notices: [] });
+    boundAt = undefined;
+    expect(await runOnce("older", T0 + 10 * MIN, outcome(T0 + 10 * MIN))).toEqual({ notices: [] });
   });
 });
 
