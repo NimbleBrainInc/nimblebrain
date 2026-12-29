@@ -51,11 +51,12 @@
  *      own error page (a 4xx or 5xx, or a redirect to a page of its own
  *      carrying `error`) never reaches that retry and fails the entry: it
  *      needs a `prompt` the vendor accepts on its entry. An error page served
- *      with a 2xx, or one a script draws, reads as accepted. The request
- *      differs from step 5's only in `prompt`, so the answer is the prompt's:
- *      the identity scopes sign-in adds to an entry that configures none are
- *      not sent, and a vendor that refuses the prompt only beside them is not
- *      seen.
+ *      with a 2xx, or one a script draws, reads as accepted. The request is
+ *      step 5's with a `state` and PKCE challenge of its own, and no other
+ *      parameter but `prompt` changes, so the answer is the prompt's: the
+ *      identity scopes sign-in adds to an entry that configures none are
+ *      not sent, and a vendor that refuses the prompt only beside them is
+ *      not seen.
  *
  * Steps 4 and 5 are what catch "DCR theater" — vendors that ship the
  * RFC 7591 endpoints but enforce a parallel host allowlist that the
@@ -838,7 +839,9 @@ async function sendAuthorize(url: URL): Promise<AuthorizeAnswer> {
     answer.location = new URL(location, url);
   }
   if (answer.challenged || answer.location) {
-    await res.body?.cancel();
+    // The headers are the whole answer; a body that already failed rejects its
+    // own cancellation, which must not replace them.
+    await res.body?.cancel().catch(() => {});
     return answer;
   }
   // The status is the answer and the text only describes it, so a body that
