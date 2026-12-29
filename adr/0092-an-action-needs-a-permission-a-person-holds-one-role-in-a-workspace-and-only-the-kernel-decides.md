@@ -79,23 +79,27 @@ holds it, where it can.
 
 ### Whoever owns the action defines its permission
 
-One vocabulary: `<owner>:<what>.<action>`, and `<owner>:<action>` for an app's three base
-permissions. The kernel defines the workspace's permissions, under the reserved
-`nimblebrain:` owner. Each app defines its own, under its name.
+One shape: `owner:word`. The owner is `workspace` for the kernel's permissions, the app's
+name for an app's, and `base` for the marker that names a base role. A name is read by a
+person, in a provider's console and in a refusal, so the word is a plain one for what its
+holder may do. The kernel defines the workspace's permissions; each app defines its own.
 
 **Workspace permissions (the kernel's):**
 
 | Permission | Allows |
 |---|---|
-| `nimblebrain:chat.use` | Start and continue runs |
-| `nimblebrain:tasks.manage` | Create, change and run their own unattended work |
-| `nimblebrain:connectors.install` | Install any connector the installation's catalogs offer |
-| `nimblebrain:connectors.connect` | Sign an account in to an installed connector that has none |
-| `nimblebrain:connectors.manage` | Remove a connector; update one to a newer record; set tool policy, secrets and OAuth clients; choose which connectors may pass records to which; sign out anyone's account |
-| `nimblebrain:plugins.grant` | Bring their own personal plugin into this workspace, and use it there |
-| `nimblebrain:skills.write` | Write workspace skills |
-| `nimblebrain:members.manage` | The roster and its roles, within the limit under [Assigning a role](#assigning-a-role) |
-| `nimblebrain:workspace.configure` | Name, webhooks, notification routes |
+| `workspace:automate` | Create, change and run their own unattended work |
+| `workspace:install` | Install any connector the installation's catalogs offer |
+| `workspace:connect` | Sign an account in to an installed connector that has none |
+| `workspace:own-connectors` | Bring their own personal plugin into this workspace, and use it there |
+| `workspace:manage` | Everything else that changes the workspace. Remove a connector or update one to a newer record; set tool policy, secrets and OAuth clients; choose which connectors may pass records to which; sign out anyone's account. Write workspace skills. The roster and its roles, within the limit under [Assigning a role](#assigning-a-role). The name, webhooks and notification routes |
+
+- **A permission exists only where a role needs the line drawn.** Adding one later is a new
+  name; removing one that roles already hold is a migration. Only Admin holds any part of
+  `workspace:manage`, so it is one permission, and a role that may write skills but not
+  manage the roster waits for that line to be drawn.
+- **Starting and continuing a chat needs no more than a seat.** Every role would hold a
+  permission for it, so it would draw no line.
 
 **App permissions (each app's):**
 
@@ -104,7 +108,7 @@ permissions. The kernel defines the workspace's permissions, under the reserved
 | `<app>:read` | A read, as [defined below](#what-a-read-is) |
 | `<app>:write` | Anything else |
 | `<app>:manage` | The app's configuration and commitments. `adminTools` is today's spelling of it |
-| named, such as an outbound app's `outbound:commitments.approve` | A distinction the app's author draws |
+| named, such as an outbound app's `outbound:commitments` | An area of the app its author sets apart. A noun, with no verb |
 
 - **An app defines permissions and requires one per tool. It grants itself nothing, defines
   no role and never checks one.** The kernel tells it whose records a call is for, never
@@ -115,9 +119,9 @@ permissions. The kernel defines the workspace's permissions, under the reserved
   | Role | Workspace permissions | Every app | Who |
   |---|---|---|---|
   | **Admin** | all | all | The operator |
-  | **Member** | chat, tasks, connect, grant | read, write | A colleague doing the work |
-  | **Client** | chat, install, connect | read | The owner of the connected systems |
-  | **Read-only** | chat | read | An observer |
+  | **Member** | `automate`, `connect`, `own-connectors` | read, write | A colleague doing the work |
+  | **Client** | `install`, `connect` | read | The owner of the connected systems |
+  | **Read-only** | none | read | An observer |
 
 - **A base role holds an app permission as a rule in code**, "this base permission on
   every app", so apps installed later are covered. There is no wildcard grammar to parse,
@@ -136,9 +140,8 @@ permissions. The kernel defines the workspace's permissions, under the reserved
 - **One function answers whether a person holds a permission in a workspace**, because
   only the kernel knows the person's seat and role. Every place that could disagree asks
   it: each tool listing, each place a person's tool call is dispatched, each kernel tool's
-  handler, the routes that are not tool calls (starting a chat, signing a connector in,
-  reading an app's resources, prompts and completions), and the start of a run with no
-  request.
+  handler, the routes that are not tool calls (signing a connector in, reading an app's
+  resources, prompts and completions), and the start of a run with no request.
 - **A check fails the build when a call is dispatched outside the decision.** A rule each
   new door must remember is a rule the next door forgets.
 - **A refusal names the permission's description, never a role**, so it stays true when
@@ -154,8 +157,8 @@ permissions. The kernel defines the workspace's permissions, under the reserved
 ### Seeing is open, changing is permissioned
 
 - **Anyone seated in a workspace can read the workspace's own state:** its skills, the
-  assembled prompt, usage, the roster and the inbox. Stopping your own run needs no more
-  than a seat.
+  assembled prompt, usage, the roster and the inbox. Starting a chat and stopping your
+  own run need no more than a seat.
 - **An app's reads are a permission, `<app>:read`, and every base role holds it.** A
   person whose role has one base the kernel knows reads every app. A role that holds
   nothing reads none.
@@ -197,7 +200,7 @@ Model spend from chatting is outside this rule; the run's own budget bounds it.
 
 - **A loosening is believed only from the record the connector was installed from.** A
   tool is a read only if the installed record says so. A newer listing cannot open a tool
-  until someone with `connectors.manage` updates the connector, and the update shows what
+  until someone with `workspace:manage` updates the connector, and the update shows what
   it changes. A statement that admits callers must arrive with an act inside the org.
 - **A tightening is believed from the current listing as well**, by tool name, as soon as
   it is published. A statement that removes callers is safe to believe from anywhere, and
@@ -229,41 +232,41 @@ Model spend from chatting is outside this rule; the run's own budget bounds it.
 These rules bind the kernel where it holds the assignment (see
 [who holds a role](#the-kernel-defines-a-role-the-identity-provider-says-who-holds-it)).
 
-- **A person can assign only a role whose every permission they hold.** Otherwise
-  `members.manage` is Admin by another name.
+- **A person can assign only a role whose every permission they hold.** Otherwise the
+  right to manage a roster is Admin by another name.
 - **The rule binds workspace authority, not org authority.** An org admin may seat a person
   in any workspace with any role, and the act is audited. They already create workspaces,
   so the rule would stop no escalation there, and someone must be able to seat a
   workspace's first Admin.
-- **A workspace keeps at least one active person who holds `members.manage`.** The guard is
+- **A workspace keeps at least one active person who holds `workspace:manage`.** The guard is
   stated as a permission for the same reason every check is.
 
 ### Lending an account, installing a connector
 
-Two acts, two owners. *The workspace has this connector* needs `connectors.install` and
+Two acts, two owners. *The workspace has this connector* needs `workspace:install` and
 records the person who installed it. *This account is lent to it* needs
-`connectors.connect` and records the person who connected it.
+`workspace:connect` and records the person who connected it.
 
 - **The lender can always sign their own account out, under any role.** Lending does not
   transfer the account, and they could revoke it at the vendor anyway. Signing out someone
-  else's needs `connectors.manage`.
+  else's needs `workspace:manage`.
 - **An account is lent only by the person who signs it in.** A connection is never taken up
   from an account another person connected earlier, and the sign-in step says the
   connection is shared with every run in the workspace.
 - **An installed connector is the workspace's, whoever installed it.** Removing, updating
-  or reconfiguring it needs `connectors.manage`. Removal runs the app's own removal handler
+  or reconfiguring it needs `workspace:manage`. Removal runs the app's own removal handler
   over records the workspace shares, and an update swaps the record a loosening is believed
   from.
 
 - **Installing spends nothing.** An app that can spend puts the spending behind a tool
-  with a permission of its own, so `connectors.install` is never a way to commit money.
+  with a permission of its own, so `workspace:install` is never a way to commit money.
 
-An install by a person who holds `connectors.install` and not `connectors.manage`:
+An install by a person who holds `workspace:install` and not `workspace:manage`:
 
 | May | May not |
 |---|---|
-| Install any connector the installation's catalogs offer. The catalog is the list its operator maintains and vouches for, so there is no second list to keep. A workspace's own allow-list stays as an optional narrowing. | Receive records from other connectors. The install starts with no record sources (ADR-0058), and a person with `connectors.manage` grants them. |
-| Sign an account in to it. | Go unannounced. Everyone who holds `connectors.manage` is told of each install and each sign-in, with who did it, because the connector's tools and skills reach every member's runs. |
+| Install any connector the installation's catalogs offer. The catalog is the list its operator maintains and vouches for, so there is no second list to keep. A workspace's own allow-list stays as an optional narrowing. | Receive records from other connectors. The install starts with no record sources (ADR-0058), and a person with `workspace:manage` grants them. |
+| Sign an account in to it. | Go unannounced. Everyone who holds `workspace:manage` is told of each install and each sign-in, with who did it, because the connector's tools and skills reach every member's runs. |
 | | Remove, update or reconfigure it afterwards. |
 
 ### A person's own records
@@ -272,16 +275,16 @@ An install by a person who holds `connectors.install` and not `connectors.manage
   govern a person's own chats, files, preferences and personal skills**, which are private
   by partition (ADR-0004). Governing them would mean a list of exemptions, one per tool a
   restricted person still needs.
-- **Two things that look personal are not.** Unattended work needs `tasks.manage`, because
+- **Two things that look personal are not.** Unattended work needs `workspace:automate`, because
   it spends and acts with no one present. Granting a personal plugin in a workspace and
-  using one there both need `plugins.grant` there, because it is a path from the workspace
+  using one there both need `workspace:own-connectors` there, because it is a path from the workspace
   to an outside system. Each use asks when it happens, as every check does, so a grant
   stands only while its owner holds the permission. Ending your own grant needs no more
   than a seat.
 
 ### Unattended work
 
-- **At run start the owner must still hold `tasks.manage` in that workspace**, or the run
+- **At run start the owner must still hold `workspace:automate` in that workspace**, or the run
   is skipped with that reason, as a removed member's is (ADR-0007).
 - **A task's tool patterns are intersected with what its owner can call now.** A task that
   names a specific tool its owner can no longer call is skipped, not run in part. Both are
@@ -345,8 +348,11 @@ How the kernel takes the answer:
 - **The answer is one base and a set of extras, or nothing.** An answer the kernel cannot
   read as exactly one base it knows holds nothing. An extra no installed app declares
   matches no tool.
-- **The kernel reads three things from what a provider says a role contains:** its base,
-  an app's named permission, and an app's `write`. Anything else there grants nothing, a
+- **A provider's role names its base with a marker:** `base:admin`, `base:member`,
+  `base:client` or `base:read-only`. So a role the org composes says which base it builds
+  on the same way a standard one does.
+- **The kernel reads three things from what a provider says a role contains:** its base
+  marker, an app's named permission, and an app's `write`. Anything else there grants nothing, a
   workspace permission and an app's `manage` included, so a provider cannot widen a role
   past what an extra may be.
 - **An installation takes the assignment from one place.** Where the provider answers, the
@@ -411,6 +417,7 @@ How the kernel takes the answer:
   workspace.** The kernel takes one base or nothing.
 - **How a provider's org-wide role and the org role (admin, member) sit together** on one
   person's record.
+- **What an app's name is in a permission**, and what keeps two apps from sharing one.
 - **Approval of a single call** (ADR-0079).
 - **Record-level and argument-level grants.** Permissions stop at the workspace.
 - **Seating a person before their first sign-in.** Admitting them to the org is the
@@ -420,7 +427,7 @@ How the kernel takes the answer:
 - **Which permission marks read a notice the kernel itself raised**, which no app's
   `write` covers.
 - **Whether an operator moving a required catalog's pin is the act that lets a loosening
-  in**, as a person with `connectors.manage` updating a connector is.
+  in**, as a person with `workspace:manage` updating a connector is.
 
 ## Alternatives considered
 
@@ -448,7 +455,7 @@ How the kernel takes the answer:
 - **Ask the provider to decide each call.** It would put the provider on the path of every
   tool call, and it cannot know an app's permissions without the same copy.
 - **A per-workspace install list as the primary control** on what a person without
-  `connectors.manage` may install. A second list to keep beside the catalog its operator
+  `workspace:manage` may install. A second list to keep beside the catalog its operator
   already vouches for. The effects of an install are bounded instead, and the list stays as
   an optional narrowing.
 - **A reconcile job that copies the provider's membership** and deactivates local users
