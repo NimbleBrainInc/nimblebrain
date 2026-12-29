@@ -49,8 +49,10 @@ The forces that shape the answer:
 role in a workspace, and the kernel alone decides whether that role holds the permission
 an action needs.**
 
-A person's membership of a workspace is their **seat**. The kernel defines what each role
-holds; the identity provider says who holds which, where it can.
+A person's membership of a workspace is their **seat**. A role is one of four **base
+roles**, which the kernel defines, plus any **extras**: an app's named permission, or an
+app's `write`. The identity provider says which base and extras a role bundles and who
+holds it, where it can.
 
 ### Permissions, roles and seats
 
@@ -105,7 +107,7 @@ under the reserved `nimblebrain:` owner. Each app defines its own, under its nam
 - **An app defines permissions and requires one per tool. It grants itself nothing, defines
   no role and never checks one.** It is told no person, and a role that belonged to one app
   would stop being true the day a job spans two.
-- **The kernel defines the roles, in code.**
+- **The kernel defines four base roles, in code.**
 
   | Role | Workspace permissions | Every app | Who |
   |---|---|---|---|
@@ -114,11 +116,17 @@ under the reserved `nimblebrain:` owner. Each app defines its own, under its nam
   | **Client** | chat, install, connect | read | The owner of the connected systems |
   | **Read-only** | chat | read | An observer |
 
-  A named permission lets an app draw a line the base three do not, without the app
-  owning a role.
-- **A role holds an app permission as a rule in code**, "this base permission on every
-  app", so apps installed later are covered. There is no wildcard grammar to parse, store
-  or get wrong.
+- **A base role holds an app permission as a rule in code**, "this base permission on
+  every app", so apps installed later are covered. There is no wildcard grammar to parse,
+  store or get wrong.
+- **A role is one base plus any extras.** An extra is an app's named permission or an app's
+  `write`. An outbound app's operator is Member plus that app's operations permission; a
+  client who may also write in one app is Client plus that app's `write`. That is a tier
+  specific to one app with no role the app owns.
+- **Nothing else is an extra, and nothing subtracts from a base.** The workspace's
+  permissions and an app's `manage` come only with a base.
+- **A role with no base, or with two, holds nothing**, its extras included. One base is
+  what keeps a role a ceiling.
 
 ### Only the kernel decides
 
@@ -297,28 +305,37 @@ Permissions answer what a person may do here. Admission is the question before i
 
 ### The kernel defines a role, the identity provider says who holds it
 
-"Where do roles live" is three facts with three owners.
+"Where do roles live" is five facts, each with its owner.
 
-- **What a role holds is the kernel's.** Permissions are defined by the kernel and by each
-  installed app, and that set changes with every install. A provider that defined roles
+- **What a base role holds is the kernel's.** It is every app's `read` or `write` and the
+  workspace's permissions, a set that changes with every install. A provider that held it
   would need a copy of every app's permissions, kept in step by something. The runtime
   must also run on a provider that has no roles at all.
+- **What an app's permission means is the app's.**
+- **Which base and extras a role bundles is the identity provider's to say, when it can.**
+  A job particular to one org is that org's to describe, where it manages access. An extra
+  is one string an app ships, so a provider can hold it with nothing to keep in step.
 - **Who holds which role is the identity provider's to say, when it can.** It is a fact
   about people, and the org already manages its people there. The provider declares
   through a capability that it can answer, and the installation chooses to take the
   answer from it.
-- **The kernel asks as it asks about admission:** one question on the provider interface,
-  the role this person holds in this workspace, through the same cache and the same stale
-  limit. Nothing is copied and nothing reconciles. How a provider arrives at the answer,
-  from a role on the person or from the groups they are in, is the provider's own.
-- **The answer is one role or none.** An answer the kernel cannot read as one role it
-  knows holds nothing.
+- **Refusing a call is the kernel's**, as everything above says.
+
+How the kernel takes the answer:
+
+- **It asks as it asks about admission:** one question on the provider interface, the base
+  and the extras this person holds in this workspace, through the same cache and the same
+  stale limit. Nothing is copied and nothing reconciles. How a provider arrives at the
+  answer, from a role on the person or from the groups they are in, is the provider's own.
+- **The answer is one base and a set of extras, or nothing.** An answer the kernel cannot
+  read as exactly one base it knows holds nothing. An extra no installed app declares
+  matches no tool.
 - **An installation takes the assignment from one place.** Where the provider answers, the
-  kernel stores no role. Where it cannot, the kernel keeps the role on the seat, as it
-  does for the two roles that exist. Two places would be a union again.
+  kernel stores no role. Where it cannot, the kernel keeps a base role on the seat, as it
+  does for the two roles that exist, and there are no extras. Two places would be a union
+  again.
 - **The roster stays the kernel's under either.** Membership decides reach, and a
   workspace is the kernel's own object.
-- **Refusing a call is the kernel's**, as everything above says.
 
 ## Consequences
 
@@ -332,8 +349,13 @@ Permissions answer what a person may do here. Admission is the question before i
 - **A read is attested, not checked.** The declaration is about a tool's name when it was
   reviewed; a remote server can change what the name does. The kernel guarantees the
   declaration is honoured, not that it is true.
-- **A combination the roles do not cover has no role.** An app's named permission is
-  held by Admin alone until roles beyond these exist.
+- **A role is defined in two places:** the base in code, the bundle in the provider. "Why
+  can this person do this?" reads both.
+- **Whoever administers the org in its provider can compose any role**, a base of Admin
+  included. The assign rule does not reach the provider.
+- **A permission's name is typed again in the provider.** A name that matches no declared
+  permission grants nothing, and nothing reports the mistake.
+- **An installation whose provider has no roles has the four bases and no extras.**
 - **An org with an identity provider that assigns roles manages access in one place**, and
   the product needs no invitation, assignment or group-mapping screen of its own for it.
   A change there takes effect when the cache next refreshes.
@@ -363,11 +385,10 @@ Permissions answer what a person may do here. Admission is the question before i
 
 ## Not decided here
 
-- **Roles an org defines for itself.** Whether there are any, and where a definition
-  would be stored, given that a provider cannot hold one without a copy of every app's
-  permissions.
+- **Whether a workspace permission, or an app's `manage`, may be an extra.** Neither is.
+- **A role that takes something away from a base.**
 - **What a provider answers when its own records give one person several roles in a
-  workspace.** The kernel takes one role or none.
+  workspace.** The kernel takes one base or nothing.
 - **How a provider's org-wide role and the org role (admin, member) sit together** on one
   person's record.
 - **Approval of a single call** (ADR-0079).
@@ -386,11 +407,14 @@ Permissions answer what a person may do here. Admission is the question before i
   per person.
 - **A union of bindings across scopes**, org-wide and per workspace. A restricted seat is
   then no ceiling, and explaining a decision means reading every binding a person holds.
-- **Roles defined in the identity provider.** A role is built from permissions the
-  kernel and each installed app define, so the provider would hold a copy that every
-  install has to update, and "read on every app" cannot be written there as a rule. It
-  also ties the model to one provider's access-control features, which most providers do
-  not have.
+- **Everything a role holds defined in the identity provider**, the base included. The
+  provider would hold a copy of every app's permissions that every install has to update,
+  and "read on every app" cannot be written there as a rule.
+- **Nothing a role holds defined in the identity provider:** the roles fixed in code, or
+  the org's own roles kept by the kernel. The first leaves an app's named permission with
+  Admin alone. The second is a role-management product to build beside the provider the
+  org already uses. Taking the bundle from the provider costs a second place that defines
+  part of a role and ties extras to a provider that has roles; both are accepted.
 - **Every assignment held by the kernel.** A second place to manage people beside the
   provider the org already uses, with its own invitations, assignment and group mapping
   to build and keep right.
