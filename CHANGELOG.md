@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Creating a user under WorkOS adds them to the organization in the role picked and lists them at once, so they can sign in and be added to a workspace; a refusal shows WorkOS's reason ([docs](https://docs.nimblebrain.ai/using/users/#managing-users)).
+
+## [0.103.0] - 2026-12-29
+
 ### Breaking
 
 - `RunResult`, a root type export, requires `finalText`: the run's last nonblank message, which a task run records as its output. An agent runtime passed in `RuntimeConfig.agentRuntimes` must return it; `output` stays the whole reply.
@@ -16,7 +22,6 @@
 - Signing in returns to the page the link opened, instead of the start page, and so does a session that ran out ([#1141](https://github.com/NimbleBrainInc/nimblebrain/issues/1141)).
 - A scheduled task run's output, preview and deliveries carry its final message only, so a run that writes between tool calls and ends with valid JSON passes its output schema ([#2560](https://github.com/NimbleBrainInc/nimblebrain/issues/2560)).
 - A scheduled task run stopped at its duration limit keeps the last message it wrote and reads as incomplete, instead of failing with no result.
-- Creating a user under WorkOS adds them to the organization in the role picked and lists them at once, so they can sign in and be added to a workspace; a refusal shows WorkOS's reason ([docs](https://docs.nimblebrain.ai/using/users/#managing-users)).
 - A task run stopped at its duration limit says how long it was allowed, and when the task asked for longer than the installation's ceiling, says both.
 
 ## [0.102.1] - 2026-12-22
