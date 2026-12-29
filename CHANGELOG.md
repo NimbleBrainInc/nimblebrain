@@ -5,6 +5,7 @@
 ### Fixed
 
 - Installed workspace connectors whose record comes from an unpinned AI Catalog listing reconcile their host UI placements on `refreshMinutes` and refresh open web shells live without a restart or reinstall ([#2587](https://github.com/NimbleBrainInc/nimblebrain/issues/2587)).
+- Numbered and bulleted lists in answers, artifacts and skill pages show their numbers, bullets and indents, and quotes show their bar ([#2592](https://github.com/NimbleBrainInc/nimblebrain/issues/2592)).
 
 ## [0.104.0] - 2026-12-29
 

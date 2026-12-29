@@ -229,6 +229,33 @@
   position: relative;
 }
 
+/* Markers, indents and the quote bar for all rendered markdown. Tailwind's
+   preflight removes the browser's markers and indents, and most of Streamdown's
+   classes for all three have no rule here (see `@source` above). Those classes
+   put the marker inside the line and make an item's paragraphs inline, which
+   runs two paragraphs together; markers outside the text need neither. The
+   indent holds a three-digit number, because the chat cuts off what stands left
+   of it. */
+[data-streamdown="ordered-list"],
+[data-streamdown="unordered-list"] {
+  list-style-position: outside;
+  padding-inline-start: 2em;
+}
+[data-streamdown="ordered-list"] {
+  list-style-type: decimal;
+}
+[data-streamdown="unordered-list"] {
+  list-style-type: disc;
+}
+/* A task's checkbox is its marker. */
+[data-streamdown="list-item"].task-list-item {
+  list-style-type: none;
+}
+[data-streamdown="blockquote"] {
+  border-inline-start: 4px solid var(--border);
+  padding-inline-start: 1em;
+}
+
 /* Tighten streamdown's default block rhythm for chat prose.
    Default `space-y-4` (16px) between paragraphs/lists + `py-1` on every
    list item is tuned for generic markdown rendering (long-form docs),
