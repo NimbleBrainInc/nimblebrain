@@ -282,17 +282,17 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
   /**
    * A vendor whose discovery and registration succeed. `scopes` is what its
    * metadata advertises; `authorize` answers /authorize given the request's
-   * `prompt` and its URL; `challenge` is the scope its 401 asks for, and
-   * `authorizationEndpoint` replaces the endpoint its metadata names. Records
-   * each `prompt` it was sent.
+   * `prompt` and its URL; `resourceScopes` is the scope its protected-resource
+   * metadata names, and `authorizationEndpoint` replaces the endpoint its
+   * metadata names. Records each `prompt` it was sent.
    */
   function vendor(
     scopes: string[],
     authorize: (prompt: string | null, request: URL) => Response,
     {
-      challenge,
+      resourceScopes,
       authorizationEndpoint,
-    }: { challenge?: string; authorizationEndpoint?: string } = {},
+    }: { resourceScopes?: string; authorizationEndpoint?: string } = {},
   ) {
     const prompts: (string | null)[] = [];
     const fetchImpl = (async (input: string | URL | Request) => {
@@ -310,12 +310,14 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
         prompts.push(prompt);
         return authorize(prompt, url);
       }
-      if (url.pathname === "/mcp") {
-        return new Response(null, {
-          status: 401,
-          headers: challenge ? { "www-authenticate": `Bearer scope="${challenge}"` } : {},
+      if (url.pathname === "/.well-known/oauth-protected-resource/mcp" && resourceScopes) {
+        return Response.json({
+          resource: "https://mcp.example.com/mcp",
+          authorization_servers: [ISSUER],
+          scopes_supported: resourceScopes.split(" "),
         });
       }
+      if (url.pathname === "/mcp") return new Response(null, { status: 401 });
       return new Response("not found", { status: 404 });
     }) as typeof fetch;
     return { fetchImpl, prompts };
@@ -339,7 +341,9 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
 
   test("login joins the prompt the request already carries", async () => {
     // The SDK pairs `offline_access` with `prompt=consent`.
-    const v = vendor(["openid", "offline_access"], login, { challenge: "read offline_access" });
+    const v = vendor(["openid", "offline_access"], login, {
+      resourceScopes: "read offline_access",
+    });
     globalThis.fetch = v.fetchImpl;
     await checkEntry(entryWith(), REDIRECT);
     expect(v.prompts).toEqual(["consent", "login consent"]);
@@ -586,7 +590,7 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
           scopes.push(scope);
           return scope === granted ? login() : refusal("invalid_scope", request);
         },
-        { challenge: "read write" },
+        { resourceScopes: "read write" },
       );
       return { ...v, scopes };
     }
@@ -640,7 +644,7 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
           scopes.push(scope);
           return authorize(scope, request);
         },
-        { challenge: "read" },
+        { resourceScopes: "read" },
       );
       return { ...v, scopes };
     }
@@ -670,6 +674,36 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
       expect(r.prompt?.outcome).toBe("accepted");
     });
 
+    test("a vendor that refuses them only with login is reported: a person's sign-in goes on without", async () => {
+      const v = identityVendor((scope, request) =>
+        scope === "read" || !request.searchParams.has("prompt")
+          ? login()
+          : refusal("invalid_scope", request),
+      );
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(entryWith(), REDIRECT);
+      expect(v.scopes).toEqual(["read openid email", "read openid email", "read"]);
+      expect(v.prompts).toEqual([null, "login", "login"]);
+      expect(formatStatus(r)).toBe(
+        "✓ ok (DCR + authorize end-to-end; identity scopes refused, sign-in goes on without)",
+      );
+      expect(r.prompt?.outcome).toBe("accepted");
+    });
+
+    test("a vendor that refuses them only without login is not: a person's sign-in keeps them", async () => {
+      const v = identityVendor((scope, request) =>
+        scope === "read" || request.searchParams.has("prompt")
+          ? login()
+          : refusal("invalid_scope", request),
+      );
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(entryWith(), REDIRECT);
+      expect(v.scopes).toEqual(["read openid email", "read", "read openid email"]);
+      expect(v.prompts).toEqual([null, null, "login"]);
+      expect(formatStatus(r)).toBe("✓ ok (DCR + authorize end-to-end)");
+      expect(r.prompt?.outcome).toBe("accepted");
+    });
+
     test("invalid_scope back without the request's state fails: sign-in cannot find the flow to retry", async () => {
       const v = identityVendor((scope, request) =>
         scope === "read" ? login() : refusal("invalid_scope", request, null),
@@ -692,7 +726,7 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
 
   describe("scope and prompt are resolved in sign-in's order", () => {
     /** A vendor that records each request's `scope` beside its `prompt`. */
-    function recording(scopes: string[], challenge: string) {
+    function recording(scopes: string[], resourceScopes: string) {
       const sent: { scope: string | null; prompt: string | null }[] = [];
       const v = vendor(
         scopes,
@@ -700,7 +734,7 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
           sent.push({ scope: request.searchParams.get("scope"), prompt });
           return login();
         },
-        { challenge },
+        { resourceScopes },
       );
       return { ...v, sent };
     }
@@ -717,7 +751,7 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
       const v = vendor(
         ["read"],
         (prompt) => (prompt ? new Response("consent is not supported", { status: 400 }) : login()),
-        { challenge: "read offline_access" },
+        { resourceScopes: "read offline_access" },
       );
       globalThis.fetch = v.fetchImpl;
       const r = await checkEntry(entryWith({ requiredScopes: ["read"] }), REDIRECT);
@@ -956,8 +990,8 @@ describe("check-catalog-dcr checkEntry reachability", () => {
     );
     const r = await checkEntry(entry, REDIRECT);
     expect(r.pass).toBe(true);
-    // HEAD, the confirming GET, and discovery's initialize POST.
-    expect(cancelled).toBe(3);
+    // HEAD and the confirming GET. Discovery sends an OAuth-only entry's server nothing.
+    expect(cancelled).toBe(2);
   });
 });
 
@@ -978,7 +1012,8 @@ describe("check-catalog-dcr discovery follows sign-in", () => {
 
   /**
    * A vendor that answers only at the given paths, and records every authorize
-   * request. Its 401 names its protected-resource metadata, as the spec says.
+   * request. Its 401 names its protected-resource metadata, as the spec says,
+   * and a scope that metadata does not.
    */
   function vendor(routes: Record<string, () => Response>, authorized: URL[]): typeof fetch {
     return (async (input: string | URL | Request) => {
@@ -988,7 +1023,7 @@ describe("check-catalog-dcr discovery follows sign-in", () => {
           status: 401,
           headers: {
             "www-authenticate":
-              'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/app/mcp", scope="read write"',
+              'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/app/mcp", scope="admin"',
           },
         });
       }
@@ -996,6 +1031,7 @@ describe("check-catalog-dcr discovery follows sign-in", () => {
         return Response.json({
           resource: "https://mcp.example.com/app/mcp",
           authorization_servers: ["https://mcp.example.com/app/auth"],
+          scopes_supported: ["read", "write"],
         });
       }
       if (url.pathname === "/app/auth/register")
@@ -1020,10 +1056,34 @@ describe("check-catalog-dcr discovery follows sign-in", () => {
     );
     const r = await checkEntry(entry, REDIRECT);
     expect(formatStatus(r)).toBe("✓ ok (DCR + authorize end-to-end)");
-    // The authorize request carries what sign-in sends: the resource and the scope.
+    // The authorize request carries what sign-in sends: the resource and the
+    // scope its metadata names. Sign-in's transport answers an OAuth-only
+    // connection's first request itself, so the scope the server's 401 names
+    // reaches no one.
     expect(authorized[0]?.searchParams.get("resource")).toBe("https://mcp.example.com/app/mcp");
     expect(authorized[0]?.searchParams.get("scope")).toBe("read write");
     expect(authorized[0]?.searchParams.get("redirect_uri")).toBe(REDIRECT);
+  });
+
+  test("an entry that binds secret headers sends its first request, so its server's 401 names the scope", async () => {
+    const authorized: URL[] = [];
+    globalThis.fetch = vendor(
+      {
+        "/.well-known/oauth-authorization-server/app/auth": () =>
+          Response.json(asMetadata("https://mcp.example.com/app/auth")),
+      },
+      authorized,
+    );
+    const secretHeaders = { "X-Api-Key": { ref: "credential", key: "example_key" } };
+    const r = await checkEntry(
+      {
+        ...entry,
+        _meta: { "ai.nimblebrain/connector": { auth: "dcr", secretHeaders } },
+      } as Parameters<typeof checkEntry>[0],
+      REDIRECT,
+    );
+    expect(r.pass).toBe(true);
+    expect(authorized[0]?.searchParams.get("scope")).toBe("admin");
   });
 
   test("finds metadata published only by OpenID Connect discovery", async () => {

@@ -62,7 +62,7 @@ export interface AuthorizeAdditions {
 function applyConfiguredScopes(url: URL, scopes: string[] | undefined): void {
   if (!scopes || scopes.length === 0) return;
   url.searchParams.set("scope", scopes.join(" "));
-  const prompt = url.searchParams.get("prompt")?.split(" ") ?? [];
+  const prompt = promptValues(url);
   const joinable = !prompt.includes("consent") && !prompt.includes("none");
   if (scopes.includes("offline_access") && joinable) {
     url.searchParams.set("prompt", [...prompt, "consent"].join(" "));
@@ -121,10 +121,12 @@ function joinFreshLogin(
  * 2. The configured scopes in place of the SDK's (`applyConfiguredScopes`).
  * 3. `login` in `prompt`, for a person signing in to an OpenID Connect server.
  * 4. The identity scopes (`openid`, and `email` where advertised), when no
- *    scopes are configured, so the connection can name its account. The SDK
- *    takes its scope from the resource's challenge or metadata, which name the
- *    resource's scopes and not OIDC's. Configured scopes are the whole grant
- *    the operator chose, so nothing joins them.
+ *    scopes are configured and the URL carries a scope, so the connection can
+ *    name its account. The SDK takes its scope from the resource's challenge
+ *    or metadata, which name the resource's scopes and not OIDC's. Configured
+ *    scopes are the whole grant the operator chose, so nothing joins them, and
+ *    a URL with no scope asks for the server's default grant, which identity
+ *    scopes alone would narrow.
  */
 export function buildSignInAuthorizeRequest(
   url: URL,

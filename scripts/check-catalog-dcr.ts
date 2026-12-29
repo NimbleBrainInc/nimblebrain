@@ -14,12 +14,16 @@
  *      endpoint, such as an SSE URL a vendor moved to /mcp).
  *   2 + 3. OAuth discovery, exactly as sign-in does it — the MCP SDK's
  *      `discoverOAuthServerInfo`, which a connector's `auth()` calls: the
- *      protected-resource metadata the server's 401 names (RFC 9728, else
- *      its well-known locations), then the authorization server's RFC 8414
- *      or OpenID Connect metadata, each at its path-aware location. It must
- *      yield a `registration_endpoint` (RFC 7591) for the catalog claim of
+ *      protected-resource metadata at its well-known locations (RFC 9728),
+ *      then the authorization server's RFC 8414 or OpenID Connect metadata,
+ *      each at its path-aware location. It must yield a
+ *      `registration_endpoint` (RFC 7591) for the catalog claim of
  *      `auth: "dcr"` to be truthful. A narrower chain than sign-in's fails
- *      vendors that sign in fine.
+ *      vendors that sign in fine. The server's own 401 is read, for the
+ *      `resource_metadata` URL and the `scope` it names, only for an entry
+ *      that binds `secretHeaders`: every other entry's connection is
+ *      OAuth-only, and sign-in answers its tokenless request itself, so the
+ *      server's 401 reaches no one.
  *   4. **DCR registration probe** — POST a synthetic client to the
  *      `registration_endpoint` with the redirect URI given as the second
  *      argument.
@@ -32,7 +36,9 @@
  *      `buildSignInAuthorizeRequest` from the URL the SDK resolves: the
  *      entry's `additionalAuthorizationParams`, its own `prompt` included,
  *      its `requiredScopes` in place of the SDK's scope, and, with none
- *      configured, the identity scopes an OpenID Connect server advertises.
+ *      configured, the identity scopes an OpenID Connect server advertises,
+ *      joined to the scope discovery found (a request with no scope keeps
+ *      none, and so the server's default grant).
  *      Catches vendors that accept DCR registration but reject the redirect
  *      URI at the authorize step (Canva pattern: "Invalid redirect
  *      URI. It must be from an allowed host."). A successful authorize
@@ -170,8 +176,9 @@ export interface CheckResult {
   /** How the entry identified itself at /authorize. */
   client?: "registered" | "metadata-document";
   /**
-   * The server refused the identity scopes sign-in adds, so sign-in goes on
-   * without them and the connection may name no account.
+   * The server refused the identity scopes on the request a person's sign-in
+   * sends, so sign-in goes on without them and the connection may name no
+   * account.
    */
   identityScopesRefused?: true;
   /** Step 6's answer. Absent when the entry did not reach it. */
@@ -348,7 +355,10 @@ export async function checkEntry(
   }
 
   // 2 + 3. OAuth discovery, as sign-in does it.
-  const discovered = await discoverAuthServer(url);
+  const discovered = await discoverAuthServer(
+    url,
+    getNimbleBrainConnectorMeta(s)?.secretHeaders !== undefined,
+  );
   const asMetadata = discovered?.metadata;
 
   // A server that takes a client metadata document: no registration, as
@@ -415,27 +425,33 @@ async function checkAuthorize(
     return;
   }
   result.pass = true;
-  if (authResult.identityScopesRefused) result.identityScopesRefused = true;
   if (authResult.answer.challenged) {
     result.unverified =
       presented === "our redirect URI"
         ? "/authorize is behind a bot challenge, so the redirect check is unverified"
         : "/authorize is behind a bot challenge, so the document and redirect check is unverified";
   }
-  await checkPrompt(result, target, authResult.answer);
+  // A person's sign-in sends step 6's request, so its answer says whether that
+  // sign-in keeps the identity scopes. Step 5's stands where step 6 sent no
+  // request of its own or saw no answer.
+  const refused =
+    (await checkPrompt(result, target, authResult.answer)) ?? authResult.identityScopesRefused;
+  if (refused) result.identityScopesRefused = true;
 }
 
 /**
  * Step 6. Sends the request a person's sign-in sends for this entry, which is
  * step 5's with `login` joined to its `prompt` where sign-in joins it, and
  * records the answer on `result`, failing it when the vendor shows its own
- * error page. `plain` is step 5's answer, the request without `login`.
+ * error page. `plain` is step 5's answer, the request without `login`. Returns
+ * whether the vendor refused that request's identity scopes, or undefined when
+ * no request was sent or its answer was not seen.
  */
 async function checkPrompt(
   result: CheckResult,
   target: SignInTarget,
   plain: AuthorizeAnswer,
-): Promise<void> {
+): Promise<boolean | undefined> {
   let sent: string | undefined;
   let state: string | null;
   let walked: Walked;
@@ -443,7 +459,7 @@ async function checkPrompt(
     const request = await signInRequest(target, true);
     if (!request.added.freshLogin) {
       result.prompt = { outcome: "not-asked", detail: noFreshLoginReason(target.s, request) };
-      return;
+      return undefined;
     }
     sent = request.url.searchParams.get("prompt") ?? undefined;
     state = request.url.searchParams.get("state");
@@ -455,7 +471,7 @@ async function checkPrompt(
       outcome: "unverified",
       detail: message,
     };
-    return;
+    return undefined;
   }
   const { redirectUri } = target;
   result.prompt = { sent, ...classifyPromptAnswer(walked, plain, redirectUri, state) };
@@ -463,6 +479,8 @@ async function checkPrompt(
     result.pass = false;
     result.failureReason = `/authorize answers prompt=${sent} with its own error page, which sign-in's retry never sees: ${describeAnswer(walked.answer, redirectUri)}. Set a prompt the vendor accepts in the entry's additionalAuthorizationParams`;
   }
+  if (walked.leftOut.includes("identity-scopes")) return true;
+  return walked.answer.challenged ? undefined : false;
 }
 
 /** Why sign-in joins no `login` to an entry's request, in the report's words. */
@@ -643,18 +661,55 @@ interface Discovered {
   metadata: AuthorizationServerMetadata;
   /** The RFC 8707 resource sign-in names: the protected-resource metadata's, when it has one. */
   resource?: string;
-  /** The scope the server's 401 asks for, else the scopes its metadata advertises. */
+  /** The scope the 401 sign-in sees asks for, else the scopes the resource's metadata names. */
   scope?: string;
 }
 
 /**
  * Discovery the way a connector's sign-in does it: the MCP SDK's
- * `discoverOAuthServerInfo`, the call `auth()` makes, given the
- * `resource_metadata` URL the server's 401 names. Undefined when it finds no
- * authorization-server metadata.
+ * `discoverOAuthServerInfo`, the call `auth()` makes, given what the 401 that
+ * starts sign-in names. Undefined when it finds no authorization-server
+ * metadata.
+ *
+ * `sendsFirstRequest` is whether sign-in's connection sends the server a
+ * request without a token. An entry that declares `auth: dcr` and binds no
+ * secret headers is OAuth-only (`catalogTransportOptions`): its transport
+ * answers that request itself with a 401 that names nothing
+ * (`createCredentialRequiredFetch`), so `auth()` runs with no challenge, and
+ * neither does this. A `scope` read from the server's own 401 would put a
+ * scope, and the identity scopes that join one, on a request sign-in sends
+ * without them. An entry that binds secret headers sends the request, and its
+ * server's 401 names the `resource_metadata` URL and `scope` sign-in uses; the
+ * probe holds no secret, so it reads the 401 its request without them gets.
  */
-async function discoverAuthServer(url: string): Promise<Discovered | undefined> {
-  let challenge: ReturnType<typeof extractWWWAuthenticateParams> = {};
+async function discoverAuthServer(
+  url: string,
+  sendsFirstRequest: boolean,
+): Promise<Discovered | undefined> {
+  const challenge = sendsFirstRequest ? await readChallenge(url) : {};
+  try {
+    const info = await discoverOAuthServerInfo(url, {
+      resourceMetadataUrl: challenge.resourceMetadataUrl,
+      fetchFn: timedFetch,
+    });
+    if (!info.authorizationServerMetadata) return undefined;
+    const advertised = info.resourceMetadata?.scopes_supported?.join(" ");
+    const scope = challenge.scope || advertised || undefined;
+    return {
+      authorizationServerUrl: info.authorizationServerUrl,
+      metadata: info.authorizationServerMetadata,
+      ...(info.resourceMetadata?.resource ? { resource: info.resourceMetadata.resource } : {}),
+      ...(scope ? { scope } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** What the server's 401 to an `initialize` without a token names: nothing, when there is none to read. */
+async function readChallenge(
+  url: string,
+): Promise<ReturnType<typeof extractWWWAuthenticateParams>> {
   try {
     const res = await timedFetch(url, {
       method: "POST",
@@ -673,27 +728,12 @@ async function discoverAuthServer(url: string): Promise<Discovered | undefined> 
         },
       }),
     });
-    challenge = extractWWWAuthenticateParams(res);
+    const challenge = extractWWWAuthenticateParams(res);
     await res.body?.cancel();
+    return challenge;
   } catch {
     // No 401 to read: discovery falls back to the well-known locations.
-  }
-  try {
-    const info = await discoverOAuthServerInfo(url, {
-      resourceMetadataUrl: challenge.resourceMetadataUrl,
-      fetchFn: timedFetch,
-    });
-    if (!info.authorizationServerMetadata) return undefined;
-    const advertised = info.resourceMetadata?.scopes_supported?.join(" ");
-    const scope = challenge.scope || advertised || undefined;
-    return {
-      authorizationServerUrl: info.authorizationServerUrl,
-      metadata: info.authorizationServerMetadata,
-      ...(info.resourceMetadata?.resource ? { resource: info.resourceMetadata.resource } : {}),
-      ...(scope ? { scope } : {}),
-    };
-  } catch {
-    return undefined;
+    return {};
   }
 }
 

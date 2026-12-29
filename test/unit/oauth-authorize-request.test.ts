@@ -55,6 +55,14 @@ describe("buildSignInAuthorizeRequest", () => {
     );
   });
 
+  test("consent is the whole prompt when the operator's is empty", () => {
+    const config = {
+      scopes: ["read", "offline_access"],
+      additionalAuthorizationParams: { prompt: "" },
+    };
+    expect(forPerson(sdkUrl("read"), config, OIDC).prompt).toBe("consent");
+  });
+
   test("consent never joins prompt=none", () => {
     const config = {
       scopes: ["read", "offline_access"],
