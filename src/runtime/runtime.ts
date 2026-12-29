@@ -9,7 +9,10 @@ import { registerJobNextRunGauge } from "../api/metrics.ts";
 import type { ConversationStreamEvents, TurnFrame } from "../api/schemas/events.ts";
 import { loadBrand } from "../brand/index.ts";
 import { listedServerRecords } from "../catalogs/listed-records.ts";
-import { plainConnectorRecords } from "../catalogs/plain-records.ts";
+import {
+  RETRY_MS as PLAIN_ARTIFACT_RETRY_MS,
+  plainConnectorRecords,
+} from "../catalogs/plain-records.ts";
 import { publishedServerRecords } from "../catalogs/published-records.ts";
 import {
   type CatalogListings,
@@ -256,7 +259,7 @@ import type {
 } from "../run/types.ts";
 import { CONNECTOR_SKILL_SYNTHETIC, SKILL_ACTIVATED_SYNTHETIC } from "../run/types.ts";
 import { createScheduler } from "../scheduling/scheduler.ts";
-import type { Scheduler } from "../scheduling/types.ts";
+import type { JobHandle, Scheduler } from "../scheduling/types.ts";
 import {
   type ActivatableSkill,
   collectActivatableSkills,
@@ -995,6 +998,9 @@ export class Runtime {
   /** In-flight catalog UI placement reconciliation and coalesced re-run flag. */
   private _uiReconcileInFlight: Promise<void> | null = null;
   private _uiReconcileAgain = false;
+  /** Earliest epoch ms when an unresolved placement read should retry, or null when clean. */
+  private _uiReconcileRetryAt: number | null = null;
+  private _catalogRefreshHandle: JobHandle | null = null;
   private _unsubscribeCatalogChanged: (() => void) | null = null;
   /** The process's one scheduler (`src/scheduling/`); see {@link getScheduler}. */
   private _scheduler: Scheduler | null = null;
@@ -1645,13 +1651,13 @@ export class Runtime {
       // Seed lifecycle instances for workspace connectors, with each one's host UI
       // taken from the catalog rather than the copy its install stored, so a
       // placement the catalog gained since install reaches it (`catalog-ui.ts`).
+      const bootCatalogs = await bootCatalogEntries(rt, workspaceConnectorEntries);
+      rt._uiReconcileRetryAt = bootCatalogs.retryAt;
       await seedWorkspaceConnectorInstances(
         lifecycle,
         placementRegistry,
-        withCatalogUi(
-          workspaceConnectorEntries,
-          await bootCatalogEntries(rt, workspaceConnectorEntries),
-          (wsId, serverName, entry) => rt.warnCatalogMismatch(wsId, serverName, entry),
+        withCatalogUi(workspaceConnectorEntries, bootCatalogs.lookup, (wsId, serverName, entry) =>
+          rt.warnCatalogMismatch(wsId, serverName, entry),
         ),
       );
 
@@ -1676,7 +1682,12 @@ export class Runtime {
       // Read every catalog's listing once in the background (so the first
       // Browse finds a warm copy and an unreachable catalog is logged at boot),
       // and keep unpinned listings fresh on their configured refreshMinutes.
-      scheduleCatalogRefresh(rt, scheduler);
+      rt._catalogRefreshHandle = scheduleCatalogRefresh(scheduler, {
+        listings: rt._catalogListings,
+        reconcile: () => rt.reconcileCatalogUi(),
+        reconcileIfRunning: () => rt.reconcileCatalogUiIfRunning(),
+        retryAt: () => rt._uiReconcileRetryAt,
+      });
 
       // Unattended work starts once everything a run reaches is in place.
       await rt._runWorker?.start();
@@ -5440,10 +5451,18 @@ export class Runtime {
       this.connectorStartOptions(),
     );
     for (const [wsId, registry] of registries) this._workspaceRegistries.set(wsId, registry);
+    const catalogs = await bootCatalogEntries(this, entries);
+    if (catalogs.retryAt !== null) {
+      this._uiReconcileRetryAt =
+        this._uiReconcileRetryAt === null
+          ? catalogs.retryAt
+          : Math.min(this._uiReconcileRetryAt, catalogs.retryAt);
+      this._catalogRefreshHandle?.wake({ at: catalogs.retryAt });
+    }
     await seedWorkspaceConnectorInstances(
       this.lifecycle,
       this.placementRegistry,
-      withCatalogUi(entries, await bootCatalogEntries(this, entries), (wsId, serverName, entry) =>
+      withCatalogUi(entries, catalogs.lookup, (wsId, serverName, entry) =>
         this.warnCatalogMismatch(wsId, serverName, entry),
       ),
     );
@@ -6099,6 +6118,17 @@ export class Runtime {
     owner?: PluginOwner,
     opts: { sharing?: ConnectorCatalog } = {},
   ): ConnectorCatalog {
+    return this._connectorCatalogFor(owner, opts);
+  }
+
+  /** Internal: build a ConnectorCatalog, optionally tracking plain-artifact retry deadlines. */
+  _connectorCatalogFor(
+    owner?: PluginOwner,
+    opts: {
+      sharing?: ConnectorCatalog;
+      onArtifactRetryAt?: (retryAt: number) => void;
+    } = {},
+  ): ConnectorCatalog {
     const base =
       opts.sharing ??
       new ConnectorCatalog(async () =>
@@ -6115,6 +6145,7 @@ export class Runtime {
               ? ((await this.getWorkspaceStore().get(owner.wsId))?.connectors ?? [])
               : new IdentityConnectorStore({ workDir: this.getWorkDir() }).list(owner.userId),
           snapshots: () => this._catalogListings.snapshots(),
+          ...(opts.onArtifactRetryAt ? { onArtifactRetryAt: opts.onArtifactRetryAt } : {}),
         }),
     );
   }
@@ -6172,9 +6203,12 @@ export class Runtime {
 
   private async runCatalogUiReconcile(): Promise<void> {
     const instances = this.lifecycle.getInstances();
-    if (instances.length === 0) return;
+    if (instances.length === 0) {
+      this._uiReconcileRetryAt = null;
+      return;
+    }
     const base = this.getConnectorCatalog();
-    const catalogs = await bootCatalogEntries(this, instances, base);
+    const { lookup: catalogs, retryAt } = await bootCatalogEntries(this, instances, base);
     const rows = instances
       .filter((inst): inst is ConnectorInstance & { ref: ConnectorRef } => inst.ref !== undefined)
       .map((inst) => ({
@@ -6186,24 +6220,13 @@ export class Runtime {
     const updated = withCatalogUi(rows, catalogs, (wsId, serverName, entry) =>
       this.warnCatalogMismatch(wsId, serverName, entry),
     );
-    const affected = new Set<string>();
-    for (let i = 0; i < rows.length; i++) {
-      const prevRow = rows[i]!;
-      const nextRow = updated[i]!;
-      if (nextRow === prevRow) continue;
-      if (
-        applyCatalogUiChange(
-          prevRow,
-          nextRow.connector.ui ?? null,
-          this.lifecycle,
-          this.placementRegistry,
-        )
-      ) {
-        affected.add(prevRow.wsId);
-      }
-    }
+    const affected = applyCatalogUiChanges(rows, updated, this.lifecycle, this.placementRegistry);
     for (const wsId of affected) {
       this.defaultEvents.emit({ type: "placements.changed", data: { wsId } });
+    }
+    this._uiReconcileRetryAt = retryAt;
+    if (retryAt !== null) {
+      this._catalogRefreshHandle?.wake({ at: retryAt });
     }
   }
 
@@ -7636,70 +7659,140 @@ function registerPlatformPlacements(
   }
 }
 
-/**
- * The catalog each workspace's connectors read for the boot seed's host UI: the
- * operator's list, with that workspace's installed plugins' records ahead of it.
- * A catalog that cannot be read yields `null` for its workspaces, which leaves
- * each of their connectors with its stored `ui`: a bad catalog file must not
- * take every app out of the shell.
- */
+export interface CatalogRefreshDeps {
+  listings: CatalogListings;
+  reconcile: () => Promise<void>;
+  reconcileIfRunning: () => Promise<void>;
+  /** Epoch ms when an unresolved placement read should next retry, or null when clean. */
+  retryAt: () => number | null;
+  now?: () => number;
+}
+
 /**
  * Warm every catalog's listing in the background and, when any catalog is
- * unpinned, schedule `catalogs.refresh` on the runtime scheduler.
+ * unpinned, schedule `catalogs.refresh` on the runtime scheduler. Returns the
+ * job handle so out-of-band reconciles can wake the job for unresolved reads.
  */
-function scheduleCatalogRefresh(rt: Runtime, scheduler: Scheduler): void {
-  const unpinned = rt._catalogListings.catalogs().filter((c) => c.sha256 === undefined);
+export function scheduleCatalogRefresh(
+  scheduler: Scheduler,
+  deps: CatalogRefreshDeps,
+): JobHandle | null {
+  const unpinned = deps.listings.catalogs().filter((c) => c.sha256 === undefined);
   if (unpinned.length === 0) {
-    void rt._catalogListings.snapshots();
-    return;
+    void deps.listings.snapshots();
+    return null;
   }
-  scheduler.register({
+  const now = deps.now ?? Date.now;
+  return scheduler.register({
     name: "catalogs.refresh",
     atBoot: true,
     every: Math.max(...unpinned.map((c) => c.refreshMs)),
     jitter: 0,
     deadlineMs: 60_000,
     run: async () => {
-      const nextAt = await rt._catalogListings.refreshDue();
-      await rt.reconcileCatalogUiIfRunning();
-      return nextAt === undefined ? undefined : { nextAt };
+      const nextAt = await deps.listings.refreshDue();
+      await deps.reconcileIfRunning();
+      const pendingRetryAt = deps.retryAt();
+      if (pendingRetryAt !== null && now() >= pendingRetryAt) {
+        await deps.reconcile();
+      }
+      const nextRetryAt = deps.retryAt();
+      const earliest =
+        nextAt === undefined
+          ? (nextRetryAt ?? undefined)
+          : nextRetryAt === null
+            ? nextAt
+            : Math.min(nextAt, nextRetryAt);
+      return earliest === undefined ? undefined : { nextAt: earliest };
     },
   });
 }
 
-/**
- * Apply one refreshed catalog UI value to a still-live instance. Returns true
- * when the instance's sanitized placements changed (so its workspace needs a
- * `placements.changed` event).
- */
-function applyCatalogUiChange(
-  row: { wsId: string; serverName: string; instance: ConnectorInstance },
-  nextUi: ConnectorInstance["ui"],
-  lifecycle: ConnectorLifecycleManager,
-  placementRegistry: PlacementRegistry,
-): boolean {
-  const live = lifecycle.getInstance(row.serverName, row.wsId);
-  if (!live || live !== row.instance) return false;
-  const prevSafe = sanitizePlacements(live.ui?.placements);
-  const nextSafe = sanitizePlacements(nextUi?.placements);
-  if (JSON.stringify(live.ui ?? null) !== JSON.stringify(nextUi)) {
-    lifecycle.setInstanceUi(row.serverName, row.wsId, nextUi);
-  }
-  if (JSON.stringify(prevSafe) === JSON.stringify(nextSafe)) return false;
-  if (nextSafe.length > 0) placementRegistry.register(row.serverName, nextSafe, row.wsId);
-  else placementRegistry.unregister(row.serverName, row.wsId);
-  return true;
+interface CatalogUiReconcileRow {
+  wsId: string;
+  serverName: string;
+  connector: ConnectorRef;
+  instance: ConnectorInstance;
 }
 
+/**
+ * Apply refreshed catalog UI values to still-live instances in two passes so a
+ * route transferred or swapped between two connectors in the same workspace is
+ * unregistered from the old holder before the new holder registers it. Returns
+ * the workspace ids whose sanitized placements actually changed.
+ */
+export function applyCatalogUiChanges(
+  prevRows: readonly CatalogUiReconcileRow[],
+  nextRows: readonly CatalogUiReconcileRow[],
+  lifecycle: ConnectorLifecycleManager,
+  placementRegistry: PlacementRegistry,
+): Set<string> {
+  const changed = updateLiveInstanceUis(prevRows, nextRows, lifecycle);
+  const affected = new Set<string>();
+  for (const row of changed) {
+    placementRegistry.unregister(row.serverName, row.wsId);
+    affected.add(row.wsId);
+  }
+  for (const row of changed) {
+    if (row.nextSafe.length > 0) {
+      placementRegistry.register(row.serverName, row.nextSafe, row.wsId);
+    }
+  }
+  return affected;
+}
+
+function updateLiveInstanceUis(
+  prevRows: readonly CatalogUiReconcileRow[],
+  nextRows: readonly CatalogUiReconcileRow[],
+  lifecycle: ConnectorLifecycleManager,
+): Array<{ wsId: string; serverName: string; nextSafe: PlacementDeclaration[] }> {
+  const changed: Array<{ wsId: string; serverName: string; nextSafe: PlacementDeclaration[] }> = [];
+  for (let i = 0; i < prevRows.length; i++) {
+    const prevRow = prevRows[i]!;
+    const nextRow = nextRows[i]!;
+    if (nextRow === prevRow) continue;
+    const live = lifecycle.getInstance(prevRow.serverName, prevRow.wsId);
+    if (!live || live !== prevRow.instance) continue;
+    const nextUi = nextRow.connector.ui ?? null;
+    const prevSafe = sanitizePlacements(live.ui?.placements);
+    const nextSafe = sanitizePlacements(nextUi?.placements);
+    if (JSON.stringify(live.ui ?? null) !== JSON.stringify(nextUi)) {
+      lifecycle.setInstanceUi(prevRow.serverName, prevRow.wsId, nextUi);
+    }
+    if (JSON.stringify(prevSafe) !== JSON.stringify(nextSafe)) {
+      changed.push({ wsId: prevRow.wsId, serverName: prevRow.serverName, nextSafe });
+    }
+  }
+  return changed;
+}
+
+/**
+ * The catalog each workspace's connectors read for host UI: the operator's
+ * list, with that workspace's installed plugins' records ahead of it. A catalog
+ * that cannot be read yields `null` for its workspaces, which leaves each of
+ * their connectors with its stored `ui`: a bad catalog file must not take every
+ * app out of the shell. Also returns the earliest retry time when any catalog
+ * or plain-connector artifact read failed, so `catalogs.refresh` can retry.
+ */
 async function bootCatalogEntries(
   rt: Runtime,
   entries: readonly { wsId: string }[],
   sharing?: ConnectorCatalog,
-): Promise<(wsId: string) => ConnectorCatalogEntry[] | null> {
+): Promise<{ lookup: (wsId: string) => ConnectorCatalogEntry[] | null; retryAt: number | null }> {
+  let retryAt: number | null = null;
+  const noteRetryAt = (at: number) => {
+    retryAt = retryAt === null ? at : Math.min(retryAt, at);
+  };
   const read = async (owner?: PluginOwner): Promise<ConnectorCatalogEntry[] | null> => {
     try {
-      return await rt.getConnectorCatalog(owner, sharing ? { sharing } : {}).catalogEntries();
+      return await rt
+        ._connectorCatalogFor(owner, {
+          ...(sharing ? { sharing } : {}),
+          onArtifactRetryAt: noteRetryAt,
+        })
+        .catalogEntries();
     } catch (err) {
+      noteRetryAt(Date.now() + PLAIN_ARTIFACT_RETRY_MS);
       log.warn("[connectors] catalog unreadable; installed connectors keep their stored host UI", {
         error: err instanceof Error ? err.message : String(err),
       });
@@ -7710,7 +7803,7 @@ async function bootCatalogEntries(
   for (const wsId of new Set(entries.map((e) => e.wsId))) {
     byWorkspace.set(wsId, await read({ kind: "workspace", wsId }));
   }
-  return (wsId) => byWorkspace.get(wsId) ?? null;
+  return { lookup: (wsId) => byWorkspace.get(wsId) ?? null, retryAt };
 }
 
 /**

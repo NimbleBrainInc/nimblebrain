@@ -78,7 +78,7 @@ A `required` catalog's items are in every workspace, including each workspace cr
 
 ## Path catalogs
 
-A `catalogs` entry whose `source` is a path reads an AI Catalog listing from a file or directory you mount, beside every other catalog. It is how a deployment offers servers a public catalog cannot carry: `auth: static` entries that need your OAuth app, brokered toolkits (`composio`, `smithery`), a fleet service, a server you are developing. Unpinned, it is read again every `refreshMinutes`, so an edit to a mounted ConfigMap reaches Browse within that interval without a restart; pinned, it is read once.
+A `catalogs` entry whose `source` is a path reads an AI Catalog listing from a file or directory you mount, beside every other catalog. It is how a deployment offers servers a public catalog cannot carry: `auth: static` entries that need your OAuth app, brokered toolkits (`composio`, `smithery`), a fleet service, a server you are developing. Unpinned, it is read again every `refreshMinutes`, so an edit to a mounted ConfigMap reaches Browse and reconciles host UI placements (sidebar entries) for installed connectors reading their record from the listing within that interval without a restart (connectors owned by an installed `available` plugin keep their plugin's record until an admin applies **Update**); pinned, it is read once.
 
 ### A bare connector
 
@@ -500,7 +500,7 @@ spec:
             name: nimblebrain-connectors-catalog
 ```
 
-The ConfigMap holds the converted listing under the key `ai-catalog.json` (`bun run catalog:convert` writes it), and `nimblebrain.json` names the mount: `{ "source": "/etc/nimblebrain/catalogs/local", "policy": "available" }`. An unpinned path catalog is read again every `refreshMinutes`, so updating the ConfigMap changes Browse without restarting the pod.
+The ConfigMap holds the converted listing under the key `ai-catalog.json` (`bun run catalog:convert` writes it), and `nimblebrain.json` names the mount: `{ "source": "/etc/nimblebrain/catalogs/local", "policy": "available" }`. An unpinned path catalog is read again every `refreshMinutes`, so updating the ConfigMap changes Browse and reconciles host UI placements for installed connectors reading from the listing without restarting the pod.
 
 ### Validation
 
@@ -517,7 +517,7 @@ Every `ServerDetail` is validated when its file is read and again when the catal
 | `refused — its server name "<slug>" is also the server name of "<id>"` | Two names slugify to one server name (`a.b/c` and `a/b.c` are both `a-b-c`), so neither loads. Rename one. Logged as an error. |
 | `not installable: needs a \`remotes\` entry` | The entry advertises only `packages[]`. This runtime connects to remote MCP servers; give the entry a `remotes[]` URL. |
 
-An entry's grants — its host UI, `hooks` delivery and its outbox — apply only to an installed connector at the entry's `remotes[0].url` (a brokered connector: the provider and entry its broker recorded); a connector that only shares the entry's server name gets none of them. Its restriction, `adminTools`, applies to every connector under its server name. Changing an entry's URL therefore takes its grants from every existing install until it is reinstalled.
+An entry's grants — its host UI, `hooks` delivery and its outbox — apply only to an installed connector at the entry's `remotes[0].url` (a brokered connector: the provider and entry its broker recorded); a connector that only shares the entry's server name gets none of them. Its restriction, `adminTools`, applies to every connector under its server name. Changing an entry's URL therefore takes its grants from every existing install until it is reinstalled (for an unpinned listing, host UI placements clear on the next `refreshMinutes` refresh without a restart).
 
 When a file's top-level shape is bad (not a list or `{servers: [...]}`, malformed YAML), that file contributes nothing and the rest still load. The startup logs name the file path and the parse error.
 

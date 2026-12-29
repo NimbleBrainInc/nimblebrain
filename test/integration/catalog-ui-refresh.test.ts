@@ -147,7 +147,7 @@ describe("live catalog UI placement refresh", () => {
 
     const refreshAndReconcile = async () => {
       await runtime.getCatalogListings().refresh();
-      await runtime.reconcileCatalogUi();
+      await runtime.reconcileCatalogUiIfRunning();
     };
 
     try {
@@ -272,7 +272,7 @@ describe("live catalog UI placement refresh", () => {
     try {
       writeListing(yamlDir, listingDir, catalogYaml([]));
       await runtime.getCatalogListings().refresh();
-      await runtime.reconcileCatalogUi();
+      await runtime.reconcileCatalogUiIfRunning();
 
       expect(
         runtime
@@ -304,6 +304,135 @@ describe("live catalog UI placement refresh", () => {
           .status()
           .some((j) => j.name === "catalogs.refresh"),
       ).toBe(false);
+    } finally {
+      await runtime.shutdown();
+    }
+  }, 30_000);
+
+  test("swaps and transfers routes between workspace connectors in one edit and emits one event", async () => {
+    const idA = "ai.example.alpha/mcp";
+    const idB = "ai.example.beta/mcp";
+    const serverA = slugifyServerName(idA);
+    const serverB = slugifyServerName(idB);
+    const urlA = "http://127.0.0.1:11/mcp";
+    const urlB = "http://127.0.0.1:12/mcp";
+
+    const routeAlpha: PlacementDeclaration = {
+      slot: "sidebar.apps",
+      resourceUri: "ui://app/alpha",
+      route: "alpha",
+      label: "Alpha",
+    };
+    const routeBeta: PlacementDeclaration = {
+      slot: "sidebar.apps",
+      resourceUri: "ui://app/beta",
+      route: "beta",
+      label: "Beta",
+    };
+
+    const twoServerYaml = (
+      placementsA: PlacementDeclaration[],
+      placementsB: PlacementDeclaration[],
+    ) => {
+      const render = (
+        id: string,
+        title: string,
+        url: string,
+        placements: PlacementDeclaration[],
+      ) => {
+        const lines =
+          placements.length === 0
+            ? ""
+            : `        placements:\n${placements
+                .map(
+                  (p) =>
+                    `          - slot: ${p.slot}\n            resourceUri: ${p.resourceUri}` +
+                    (p.route ? `\n            route: ${p.route}` : "") +
+                    (p.label ? `\n            label: ${p.label}` : ""),
+                )
+                .join("\n")}\n`;
+        return `  - name: ${id}
+    title: ${title}
+    description: Test connector
+    version: "1.0.0"
+    remotes:
+      - type: streamable-http
+        url: ${url}
+    _meta:
+      ai.nimblebrain/connector:
+        auth: dcr
+      ai.nimblebrain/host:
+        hostVersion: "1.4"
+${lines}`;
+      };
+      return `servers:\n${render(idA, "Alpha", urlA, placementsA)}${render(idB, "Beta", urlB, placementsB)}`;
+    };
+
+    writeListing(yamlDir, listingDir, twoServerYaml([routeAlpha], [routeBeta]));
+
+    const store = new WorkspaceStore(workDir);
+    const ws = await store.create("Swap");
+    await store.update(ws.id, {
+      connectors: [
+        {
+          url: urlA,
+          serverName: serverA,
+          transport: { type: "streamable-http", auth: { type: "bearer", token: "tok-a" } },
+          oauthScope: "workspace",
+          ui: { placements: [routeAlpha] },
+        },
+        {
+          url: urlB,
+          serverName: serverB,
+          transport: { type: "streamable-http", auth: { type: "bearer", token: "tok-b" } },
+          oauthScope: "workspace",
+          ui: { placements: [routeBeta] },
+        },
+      ],
+    });
+
+    const placementEvents: string[] = [];
+    const runtime = await Runtime.start({
+      catalogs: [{ source: listingDir, policy: "available", name: "test", refreshMinutes: 1 }],
+      events: [
+        {
+          emit(event: RunEvent) {
+            if (event.type === "placements.changed") placementEvents.push(event.data.wsId);
+          },
+        },
+      ],
+      identityProvider: devProvider,
+      ...onScriptedAgent(),
+      logging: { disabled: true },
+      allowInsecureRemotes: true,
+      workDir,
+    });
+
+    const routesByServer = () =>
+      runtime
+        .getPlacementRegistry()
+        .forWorkspace(ws.id)
+        .filter((p) => p.serverName === serverA || p.serverName === serverB)
+        .map((p) => `${p.serverName}:${p.route}`)
+        .sort();
+
+    try {
+      expect(routesByServer()).toEqual([`${serverA}:alpha`, `${serverB}:beta`]);
+
+      // 1. Swap routes between A and B in a single listing edit.
+      writeListing(yamlDir, listingDir, twoServerYaml([routeBeta], [routeAlpha]));
+      await runtime.getCatalogListings().refresh();
+      await runtime.reconcileCatalogUiIfRunning();
+      expect(routesByServer()).toEqual([`${serverA}:beta`, `${serverB}:alpha`]);
+      expect(placementEvents).toEqual([ws.id]);
+
+      // 2. Transfer alpha from later-ordered B to earlier-ordered A in one edit.
+      placementEvents.length = 0;
+      writeListing(yamlDir, listingDir, twoServerYaml([routeBeta, routeAlpha], []));
+      await runtime.getCatalogListings().refresh();
+      await runtime.reconcileCatalogUiIfRunning();
+      expect(routesByServer()).toEqual([`${serverA}:alpha`, `${serverA}:beta`]);
+      expect(placementEvents).toEqual([ws.id]);
     } finally {
       await runtime.shutdown();
     }

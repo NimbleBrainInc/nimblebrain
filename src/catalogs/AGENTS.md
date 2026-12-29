@@ -34,8 +34,9 @@ Scope: `src/catalogs/`. The AI Catalog listings the operator names in `catalogs`
   verified against `digest`, schema-checked, and one the safety
   scrub refuses kept only for its `adminTools` restriction. An edit to an unpinned listing
   reaches them at its next read (driven on its `refreshMinutes` by the `catalogs.refresh`
-  scheduler job, which fires `onChanged` when `snapshot.sha256` changes so installed connectors'
-  UI placements reconcile without a restart). After them comes a read-only view of the owner's plain
+  scheduler job, which fires `onChanged` when `snapshot.sha256` changes so connectors reading
+  their record from the listing reconcile their UI placements without a restart; connectors owned
+  by an installed plugin keep their plugin's record until an admin updates the plugin). After them comes a read-only view of the owner's plain
   connections (`plain-records.ts`): a connection with no `installedBy` whose server exactly one
   plugin entry names reads the record from that entry's verified artifact when it serves the
   server at the connection's endpoint (`claims.ts`, adoption's test), fetched on first need and
