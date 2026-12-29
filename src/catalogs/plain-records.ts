@@ -45,6 +45,10 @@ export interface PlainRecordDeps {
   refs: () => Promise<ConnectorRef[]>;
   snapshots: () => Promise<CatalogSnapshot[]>;
   fetchImpl?: typeof fetch;
+  /** Injectable clock (ms). Defaults to `Date.now`. */
+  now?: () => number;
+  /** Called with the next retry time (epoch ms) when a claimed artifact cannot be read. */
+  onArtifactRetryAt?: (retryAt: number) => void;
 }
 
 /** The server record each of the owner's plain connections reads, by the entry it came from. */
@@ -68,6 +72,7 @@ export async function plainConnectorRecords(
     }
     return out;
   } catch (err) {
+    deps.onArtifactRetryAt?.((deps.now ?? Date.now)() + RETRY_MS);
     log.warn(`[catalogs] plain connections' records cannot be read: ${String(err)}`);
     return [];
   }
@@ -81,14 +86,25 @@ export async function plainConnectorRecords(
  */
 export function listedArtifactContents(
   entry: ListedEntry,
-  deps: Pick<PlainRecordDeps, "workDir" | "fetchImpl">,
+  deps: Pick<PlainRecordDeps, "workDir" | "fetchImpl" | "now" | "onArtifactRetryAt">,
 ): Promise<PluginContents | null> {
+  const now = deps.now ?? Date.now;
   const key = `${entry.address} ${entry.digest ?? ""}`;
   const known = reads.get(key);
-  if (known) return known.read.then((c) => (c || Date.now() - known.at < RETRY_MS ? c : retry()));
+  if (known) {
+    return known.read.then((c) => {
+      if (c) return c;
+      if (now() - known.at < RETRY_MS) {
+        deps.onArtifactRetryAt?.(known.at + RETRY_MS);
+        return null;
+      }
+      return retry();
+    });
+  }
   return retry();
 
   function retry(): Promise<PluginContents | null> {
+    const at = now();
     const read = obtainArtifact(entry, {
       cacheDir: join(deps.workDir, "cache", "plugins"),
       ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
@@ -99,7 +115,10 @@ export function listedArtifactContents(
         log.warn(`[catalogs] ${entry.address}: its artifact cannot be read: ${why}`);
         return null;
       });
-    reads.set(key, { at: Date.now(), read });
-    return read;
+    reads.set(key, { at, read });
+    return read.then((c) => {
+      if (c === null) deps.onArtifactRetryAt?.(at + RETRY_MS);
+      return c;
+    });
   }
 }

@@ -17,7 +17,10 @@
  *   needs no network.
  * - **Refreshed.** An unpinned listing is read again once its interval has
  *   passed: in the background when a good copy is in memory, so Browse never
- *   waits on a refresh, and before answering when there is none.
+ *   waits on a refresh, and before answering when there is none. The runtime
+ *   calls `refreshDue` on the `catalogs.refresh` scheduler job so mounted and
+ *   unpinned listings stay current even with no Browse traffic; `onChanged`
+ *   notifies consumers when a listing's `sha256` changes after a prior read.
  * - **Never fatal.** When a read fails, the copy in memory is kept, else the
  *   cached copy is read, else the catalog lists nothing and the error says why.
  *   A failed read is retried after `RETRY_AFTER_MS` (or the interval, if
@@ -89,6 +92,18 @@ export interface CatalogListings {
   snapshots(): Promise<CatalogSnapshot[]>;
   /** Read every unpinned catalog again now, and any catalog that has no good copy. */
   refresh(): Promise<CatalogSnapshot[]>;
+  /**
+   * Read every catalog that has never been read or whose refresh or retry time
+   * has passed, awaiting those reads (skipping pinned catalogs already read
+   * from source). Returns the earliest next read time (epoch ms) among
+   * unpinned catalogs, or undefined when none are unpinned. Never throws.
+   */
+  refreshDue(): Promise<number | undefined>;
+  /**
+   * Subscribe to changes in a catalog's listing bytes (`snapshot.sha256`)
+   * after a previous read. Returns an unsubscribe function.
+   */
+  onChanged(listener: (snapshot: CatalogSnapshot) => void): () => void;
 }
 
 interface State {
@@ -103,13 +118,34 @@ export function createCatalogListings(opts: CatalogListingsOptions): CatalogList
   const states = new Map<ResolvedCatalog, State>(
     opts.catalogs.map((c) => [c, { snapshot: null, nextReadAt: 0, inflight: null }]),
   );
+  const listeners = new Set<(snapshot: CatalogSnapshot) => void>();
+
+  const notifyChanged = (snapshot: CatalogSnapshot): void => {
+    for (const listener of listeners) {
+      try {
+        listener(snapshot);
+      } catch (err) {
+        log.warn(
+          `[catalogs] onChanged listener failed for "${snapshot.catalog.name}": ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  };
 
   const read = (catalog: ResolvedCatalog, state: State): Promise<CatalogSnapshot> => {
     if (!state.inflight) {
       state.inflight = readCatalog(catalog, state.snapshot, opts, now).then((next) => {
+        const previous = state.snapshot;
         state.snapshot = next.snapshot;
         state.nextReadAt = next.nextReadAt;
         state.inflight = null;
+        if (
+          previous !== null &&
+          next.snapshot.sha256 !== undefined &&
+          next.snapshot.sha256 !== previous.sha256
+        ) {
+          notifyChanged(next.snapshot);
+        }
         return next.snapshot;
       });
     }
@@ -140,6 +176,17 @@ export function createCatalogListings(opts: CatalogListingsOptions): CatalogList
     return out;
   };
 
+  const isPinnedAndRead = (catalog: ResolvedCatalog, state: State): boolean =>
+    catalog.sha256 !== undefined && state.snapshot?.origin === "source";
+
+  const earliestUnpinnedNextReadAt = (): number | undefined => {
+    const times = opts.catalogs
+      .filter((c) => c.sha256 === undefined)
+      .map((c) => (states.get(c) as State).nextReadAt)
+      .filter(Number.isFinite);
+    return times.length === 0 ? undefined : Math.min(...times);
+  };
+
   return {
     catalogs: () => [...opts.catalogs],
     snapshots,
@@ -147,11 +194,27 @@ export function createCatalogListings(opts: CatalogListingsOptions): CatalogList
       await Promise.all(
         opts.catalogs.map((c) => {
           const state = states.get(c) as State;
-          const pinnedAndRead = c.sha256 !== undefined && state.snapshot?.origin === "source";
-          return pinnedAndRead ? state.snapshot : read(c, state);
+          return isPinnedAndRead(c, state) ? state.snapshot : read(c, state);
         }),
       );
       return opts.catalogs.map((c) => (states.get(c) as State).snapshot as CatalogSnapshot);
+    },
+    refreshDue: async () => {
+      const currentTime = now();
+      const due = opts.catalogs.filter((c) => {
+        const state = states.get(c) as State;
+        return (
+          !isPinnedAndRead(c, state) && (state.snapshot === null || currentTime >= state.nextReadAt)
+        );
+      });
+      await Promise.all(due.map((c) => read(c, states.get(c) as State)));
+      return earliestUnpinnedNextReadAt();
+    },
+    onChanged: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
     },
   };
 }

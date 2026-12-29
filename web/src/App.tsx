@@ -346,6 +346,9 @@ function AuthenticatedAppContent({
     onConnectorLifecycleChanged: () => {
       void refreshShell();
     },
+    onPlacementsChanged: ({ wsId }) => {
+      if (wsId === wsCtx.activeWorkspace?.id) void refreshShell();
+    },
     // After a reconnect, any connector / config events emitted during the
     // disconnect gap were dropped (the workspace stream has no
     // Last-Event-Id replay). Refetch the two state owners that consume
