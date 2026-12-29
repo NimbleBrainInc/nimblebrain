@@ -6,7 +6,6 @@ import {
   formatStatus,
   isBotChallenge,
   selectDcrEntries,
-  signInPrompt,
 } from "../../scripts/check-catalog-dcr.ts";
 import { readCatalogServers } from "../../src/connectors/catalog/read.ts";
 import { CONNECTOR_FIXTURE_DIR } from "../helpers/connector-fixtures.ts";
@@ -245,39 +244,6 @@ describe("check-catalog-dcr checkEntry at /authorize", () => {
   });
 });
 
-describe("check-catalog-dcr signInPrompt", () => {
-  const oidc = { scopesSupported: ["openid", "email"] };
-  const plain = { scopesSupported: ["read", "write"] };
-
-  test("joins login when the server advertises openid and the entry configures no scopes", () => {
-    expect(signInPrompt({}, oidc)).toEqual({ source: "sign-in" });
-  });
-
-  test("adds nothing when the server does not advertise openid, or has no metadata", () => {
-    const none = { source: "none", reason: "the server does not advertise openid" } as const;
-    expect(signInPrompt({}, plain)).toEqual(none);
-    expect(signInPrompt({}, undefined)).toEqual(none);
-  });
-
-  test("configured scopes decide, whatever the server advertises", () => {
-    expect(signInPrompt({ requiredScopes: ["openid", "read"] }, plain)).toEqual({
-      source: "sign-in",
-    });
-    expect(signInPrompt({ requiredScopes: ["read"] }, oidc)).toEqual({
-      source: "none",
-      reason: "requiredScopes leave out openid",
-    });
-  });
-
-  test("an entry's own prompt stands, so sign-in adds none", () => {
-    const meta = { additionalAuthorizationParams: { prompt: "select_account" } };
-    expect(signInPrompt(meta, oidc)).toEqual({
-      source: "none",
-      reason: "the entry's own prompt=select_account is on the authorize request",
-    });
-  });
-});
-
 describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
   const origFetch = globalThis.fetch;
   afterEach(() => {
@@ -410,11 +376,29 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
     );
     globalThis.fetch = v.fetchImpl;
     const r = await checkEntry(entryWith(), REDIRECT);
+    // Step 5, the request with `login`, then the retry sign-in sends without it.
+    expect(v.prompts).toEqual([null, "login", null]);
     expect(r.pass).toBe(true);
     expect(formatStatus(r)).toBe("✓ ok (DCR + authorize end-to-end)");
     expect(r.prompt?.outcome).toBe("retried");
     expect(formatPromptCheck(r.prompt!)).toBe(
       "↻ prompt=login: refused with invalid_request; sign-in retries without it (without it, HTTP 302 → https://mcp.example.com/login)",
+    );
+  });
+
+  test("a retry without login that the vendor then refuses leaves the prompt unverified", async () => {
+    let asked = 0;
+    const v = vendor(["openid"], (prompt, request) => {
+      asked++;
+      if (prompt) return refusal("invalid_request", request);
+      // Step 5's request passes; the same request as the retry does not.
+      return asked === 1 ? login() : new Response("Try again later", { status: 503 });
+    });
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entryWith(), REDIRECT);
+    expect(r.pass).toBe(true);
+    expect(formatPromptCheck(r.prompt!)).toBe(
+      "⚠ prompt=login: unverified (the retry without it got HTTP 503: Try again later)",
     );
   });
 
@@ -617,11 +601,12 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
       expect(r.prompt?.outcome).toBe("accepted");
     });
 
-    test("an entry that configures no scopes asks for the discovered ones, and their refusal fails it", async () => {
+    test("an entry that configures no scopes asks for the discovered ones, and a refusal that outlasts sign-in's retry fails it", async () => {
       const v = grants("openid read");
       globalThis.fetch = v.fetchImpl;
       const r = await checkEntry(entryWith(), REDIRECT);
-      expect(v.scopes).toEqual(["read write"]);
+      // The identity scopes join the discovered ones, and sign-in's retry leaves them out.
+      expect(v.scopes).toEqual(["read write openid", "read write"]);
       expect(formatStatus(r)).toBe(
         "✗ FAIL — /authorize answered with an error: HTTP 302 → our callback with error=invalid_scope",
       );
@@ -641,6 +626,67 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
       expect(v.prompts).toEqual([null, "login"]);
       expect(formatStatus(r)).toBe("✓ ok (DCR + authorize end-to-end)");
       expect(r.prompt?.outcome).toBe("accepted");
+    });
+  });
+
+  describe("the identity scopes sign-in adds are on both requests", () => {
+    /** A vendor that advertises OpenID Connect and answers by the request's scope. */
+    function identityVendor(authorize: (scope: string | null, request: URL) => Response) {
+      const scopes: (string | null)[] = [];
+      const v = vendor(
+        ["openid", "email", "read"],
+        (_prompt, request) => {
+          const scope = request.searchParams.get("scope");
+          scopes.push(scope);
+          return authorize(scope, request);
+        },
+        { challenge: "read" },
+      );
+      return { ...v, scopes };
+    }
+
+    test("openid and email join the discovered scope, as sign-in sends them", async () => {
+      const v = identityVendor(() => login());
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(entryWith(), REDIRECT);
+      expect(v.scopes).toEqual(["read openid email", "read openid email"]);
+      expect(v.prompts).toEqual([null, "login"]);
+      expect(formatStatus(r)).toBe("✓ ok (DCR + authorize end-to-end)");
+    });
+
+    test("a vendor that refuses them with invalid_scope passes: sign-in goes on without", async () => {
+      const v = identityVendor((scope, request) =>
+        scope === "read" ? login() : refusal("invalid_scope", request),
+      );
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(entryWith(), REDIRECT);
+      // Each request is refused with the identity scopes and sent again without them.
+      expect(v.scopes).toEqual(["read openid email", "read", "read openid email", "read"]);
+      expect(v.prompts).toEqual([null, null, "login", "login"]);
+      expect(r.pass).toBe(true);
+      expect(formatStatus(r)).toBe(
+        "✓ ok (DCR + authorize end-to-end; identity scopes refused, sign-in goes on without)",
+      );
+      expect(r.prompt?.outcome).toBe("accepted");
+    });
+
+    test("invalid_scope back without the request's state fails: sign-in cannot find the flow to retry", async () => {
+      const v = identityVendor((scope, request) =>
+        scope === "read" ? login() : refusal("invalid_scope", request, null),
+      );
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(entryWith(), REDIRECT);
+      expect(v.scopes).toEqual(["read openid email"]);
+      expect(formatStatus(r)).toBe(
+        "✗ FAIL — /authorize answered with an error: HTTP 302 → our callback with error=invalid_scope",
+      );
+    });
+
+    test("configured scopes are the whole grant, so nothing joins them", async () => {
+      const v = identityVendor(() => login());
+      globalThis.fetch = v.fetchImpl;
+      await checkEntry(entryWith({ requiredScopes: ["read"] }), REDIRECT);
+      expect(v.scopes).toEqual(["read"]);
     });
   });
 

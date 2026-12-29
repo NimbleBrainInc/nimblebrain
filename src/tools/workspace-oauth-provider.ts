@@ -19,6 +19,11 @@ import type { WorkspaceContext } from "../workspace/context.ts";
 import { CredentialSealError } from "./credential-seal.ts";
 import { McpOAuthRecords } from "./mcp-oauth-records.ts";
 import {
+  type AuthorizeAdditions,
+  buildSignInAuthorizeRequest,
+  leaveOutRefused,
+} from "./oauth-authorize-request.ts";
+import {
   type AuthorizationResponse,
   type AuthorizeFallback,
   abandonFlow as abandonInteractiveFlow,
@@ -32,7 +37,6 @@ import {
   IDENTITY_FETCH_TIMEOUT_MS,
   type IdentityClaims,
   type IdentityMetadata,
-  identityScopesToAdd,
   namesAccount,
   parseIdTokenClaims,
 } from "./oauth-identity.ts";
@@ -256,42 +260,6 @@ function canonicalEndpoint(u: URL): string {
   const origin = u.origin.toLowerCase();
   const path = u.pathname.replace(/\/+$/, "") || "/";
   return `${origin}${path}`;
-}
-
-/**
- * Make configured scopes the grant an authorize URL asks for. The SDK resolves
- * `scope` from the 401 challenge first, then the server's advertised
- * `scopes_supported`, and reaches `clientMetadata.scope` only when both are
- * absent — so a server advertising every scope it has would otherwise be asked
- * for all of them, whatever the catalog pinned.
- *
- * The SDK also pairs `offline_access` with `prompt=consent` (OIDC Core §11),
- * keyed to its own resolved scope. The pairing is kept for the configured set,
- * joining any `prompt` already present rather than replacing it — except
- * `none`, which admits no other value (OIDC Core §3.1.2.1). With no scopes
- * configured the SDK's scope stands, and `redirectToAuthorization` adds only
- * the OIDC identity scopes (`addIdentityScopes`).
- */
-export function applyConfiguredScopes(url: URL, scopes: string[] | undefined): void {
-  if (!scopes || scopes.length === 0) return;
-  url.searchParams.set("scope", scopes.join(" "));
-  const prompt = url.searchParams.get("prompt")?.split(" ") ?? [];
-  const joinable = !prompt.includes("consent") && !prompt.includes("none");
-  if (scopes.includes("offline_access") && joinable) {
-    url.searchParams.set("prompt", [...prompt, "consent"].join(" "));
-  }
-}
-
-/** The values of an authorize URL's `prompt` (OIDC Core §3.1.2.1: space-delimited). */
-function promptValues(url: URL): string[] {
-  return url.searchParams.get("prompt")?.split(" ").filter(Boolean) ?? [];
-}
-
-/** Take `value` out of an authorize URL's `prompt`, and drop the parameter when nothing is left. */
-function removePromptValue(url: URL, value: string): void {
-  const rest = promptValues(url).filter((v) => v !== value);
-  if (rest.length > 0) url.searchParams.set("prompt", rest.join(" "));
-  else url.searchParams.delete("prompt");
 }
 
 /**
@@ -1284,80 +1252,27 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
   }
 
   /**
-   * Add `openid` (and `email`) to the authorize URL's scope when
-   * the server advertises them and the SDK's scope left them out. The SDK
-   * takes the scope from the resource's challenge or metadata, which name the
-   * resource's scopes and not OIDC's, so an OIDC server would otherwise never
-   * return an id_token.
+   * The flow's fallback (`AuthorizeFallback`) for what
+   * `buildSignInAuthorizeRequest` added to `url` and a server may refuse: the
+   * identity scopes (`invalid_scope`) and the fresh login (`invalid_request`).
+   * `leaveOutRefused` leaves each out once, and the request that results is
+   * reported through `onInteractiveAuthRequired`, as the first was. None when
+   * nothing refusable was added.
    */
-  private async addIdentityScopes(url: URL): Promise<void> {
-    const metadata = await this.identityMetadata();
-    const scope = url.searchParams.get("scope");
-    const add = identityScopesToAdd(scope, metadata);
-    if (add.length > 0) url.searchParams.set("scope", [scope, ...add].join(" "));
-  }
-
-  /**
-   * Ask an OpenID Connect server to authenticate the person again (`login` in
-   * `prompt`, OIDC Core §3.1.2.1) on a sign-in a person started, and report
-   * whether the request now asks. An authorization server keeps its own
-   * browser session, which Sign out and Remove cannot end, so a request
-   * without it signs the person back in as the account they left, on a consent
-   * screen that may offer no other.
-   *
-   * Left alone: a request no person will see (a background start, the headless
-   * probe), an operator's own `prompt` (`additionalAuthorizationParams`),
-   * `prompt=none`, which admits no other value, and a server that is not asked
-   * for OpenID Connect, where `prompt` is undefined: the configured scopes
-   * leave `openid` out, or, with none configured, the server does not
-   * advertise it.
-   */
-  private async askForFreshLogin(url: URL): Promise<boolean> {
-    if (!this.interactiveAuthAllowed || this.headlessAuthProbe) return false;
-    if (this.additionalAuthorizationParams?.prompt !== undefined) return false;
-    const prompt = promptValues(url);
-    if (prompt.includes("none") || prompt.includes("login")) return false;
-    const oidc =
-      this.scopes && this.scopes.length > 0
-        ? this.scopes.includes("openid")
-        : (await this.identityMetadata())?.scopesSupported.includes("openid");
-    if (!oidc) return false;
-    url.searchParams.set("prompt", ["login", ...prompt].join(" "));
-    return true;
-  }
-
-  /**
-   * The flow's fallback (`AuthorizeFallback`) for the parts of `url` this
-   * provider added and a server may refuse: the identity scopes
-   * (`addIdentityScopes`, refused with `invalid_scope`, leaving `scopeBefore`)
-   * and the fresh login (`askForFreshLogin`, refused with `invalid_request`).
-   * Each is left out once, and the request that results is reported through
-   * `onInteractiveAuthRequired`, as the first was. A sign-in that went on
-   * without `openid` names no account, and one that went on without `login`
-   * may resume the server's session. None when the provider added neither.
-   */
-  private refusalFallback(
-    url: URL,
-    added: { scopeBefore: string | null; freshLogin: boolean },
-  ): AuthorizeFallback | undefined {
+  private refusalFallback(url: URL, added: AuthorizeAdditions): AuthorizeFallback | undefined {
+    if (!added.freshLogin && added.scopeBeforeIdentity === null) return undefined;
     const request = new URL(url);
-    const { scopeBefore } = added;
-    let identityScopes = scopeBefore !== null && request.searchParams.get("scope") !== scopeBefore;
-    let freshLogin = added.freshLogin;
-    if (!identityScopes && !freshLogin) return undefined;
+    const remaining = { ...added };
+    const scopeBefore = added.scopeBeforeIdentity;
     return (error) => {
-      if (error === "invalid_scope" && identityScopes && scopeBefore !== null) {
-        identityScopes = false;
-        request.searchParams.set("scope", scopeBefore);
-        this.identityScopesRefused = !scopeBefore.split(" ").includes("openid");
-      } else if (error === "invalid_request" && freshLogin) {
-        freshLogin = false;
-        removePromptValue(request, "login");
+      const left = leaveOutRefused(request, remaining, error);
+      if (left === null) return null;
+      if (left === "identity-scopes") {
+        this.identityScopesRefused = !scopeBefore?.split(" ").includes("openid");
+      } else {
         log.info(
           `[oauth] ${this.serverName} refused a sign-in that asked for a fresh login (prompt=login); retrying without it`,
         );
-      } else {
-        return null;
       }
       this.notifyInteractiveAuthRequired(request);
       return request.toString();
@@ -1505,31 +1420,33 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     // PKCE coupling: only the auth() chain whose captured URL matches the
     // claimed verifier may proceed (see assertUrlPkceMatchesVerifier).
     this.assertUrlPkceMatchesVerifier(url);
-    // Track A: append operator-supplied additional authorize params
-    // (e.g. Google's access_type=offline + prompt=consent for refresh-
-    // token issuance). Reserved keys are blocked at construction so we
-    // can't accidentally overwrite client_id / state / PKCE here.
-    if (this.additionalAuthorizationParams) {
-      for (const [k, v] of Object.entries(this.additionalAuthorizationParams)) {
-        url.searchParams.set(k, v);
-      }
-    }
-    applyConfiguredScopes(url, this.scopes);
     // Claim the URL-capture slot synchronously, BEFORE any await. The
-    // headless probe loop and interactive branch below both `await`, so
-    // without this claim two concurrent calls could both reach the
-    // capture phase and the second would clobber the first's state.
+    // identity read, the headless probe loop and the interactive branch below
+    // all `await`, so without this claim two concurrent calls could both reach
+    // the capture phase and the second would clobber the first's state.
     this.pendingFlow.urlCaptured = true;
-    // The person, not the browser's session at the server, picks the account.
-    const freshLogin = await this.askForFreshLogin(url);
-    // Configured scopes are the whole grant the operator chose; otherwise ask
-    // an OIDC server for the account too, so "Connected as" can name it. A
+    // Configured scopes are the whole grant the operator chose, so the server's
+    // identity metadata is read only without them.
+    const configured = !!this.scopes && this.scopes.length > 0;
+    // The request sign-in sends, and what it adds that a server may refuse: a
     // server may advertise `openid` and still refuse it to this client
     // (`invalid_scope`), or refuse the fresh login (`invalid_request`), so the
-    // flow keeps a fallback that leaves out what this provider added.
-    const scopeBefore = url.searchParams.get("scope");
-    if (!this.scopes || this.scopes.length === 0) await this.addIdentityScopes(url);
-    const fallback = this.refusalFallback(url, { scopeBefore, freshLogin });
+    // flow keeps a fallback that leaves those out.
+    const added = buildSignInAuthorizeRequest(
+      url,
+      {
+        ...(this.scopes ? { scopes: this.scopes } : {}),
+        ...(this.additionalAuthorizationParams
+          ? { additionalAuthorizationParams: this.additionalAuthorizationParams }
+          : {}),
+      },
+      {
+        // The person, not the browser's session at the server, picks the account.
+        personWillSee: this.interactiveAuthAllowed && !this.headlessAuthProbe,
+        identity: configured ? undefined : await this.identityMetadata(),
+      },
+    );
+    const fallback = this.refusalFallback(url, added);
     // Local deferred for the headless branch. The interactive branch
     // doesn't use this — it swaps `pendingFlow.promise` for the flow
     // registry's promise instead.
