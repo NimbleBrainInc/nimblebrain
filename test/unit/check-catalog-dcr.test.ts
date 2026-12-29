@@ -2,9 +2,11 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import {
   checkEntry,
+  formatPromptCheck,
   formatStatus,
   isBotChallenge,
   selectDcrEntries,
+  signInPrompt,
 } from "../../scripts/check-catalog-dcr.ts";
 import { readCatalogServers } from "../../src/connectors/catalog/read.ts";
 import { CONNECTOR_FIXTURE_DIR } from "../helpers/connector-fixtures.ts";
@@ -67,6 +69,15 @@ function asMetadata(issuer: string) {
     response_types_supported: ["code"],
     code_challenge_methods_supported: ["S256"],
   };
+}
+
+/** A response body that fails as it is read, as a connection reset mid-page does. */
+function brokenBody(): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    start(controller) {
+      controller.error(new Error("connection reset"));
+    },
+  });
 }
 
 describe("check-catalog-dcr checkEntry at /authorize", () => {
@@ -138,6 +149,403 @@ describe("check-catalog-dcr checkEntry at /authorize", () => {
     const r = await checkEntry(entry, REDIRECT);
     expect(formatStatus(r)).toBe("✓ ok (DCR + authorize end-to-end)");
   });
+
+  test("a page whose body breaks off still passes on its status", async () => {
+    globalThis.fetch = vendor(() => new Response(brokenBody(), { status: 200 }));
+    const r = await checkEntry(entry, REDIRECT);
+    expect(formatStatus(r)).toBe("✓ ok (DCR + authorize end-to-end)");
+  });
+
+  test("a 400 whose body breaks off still fails on its status", async () => {
+    globalThis.fetch = vendor(() => new Response(brokenBody(), { status: 400 }));
+    const r = await checkEntry(entry, REDIRECT);
+    expect(formatStatus(r)).toBe("✗ FAIL — /authorize rejected our redirect URI: HTTP 400: ");
+  });
+
+  test("a redirect whose body breaks off still passes on its status", async () => {
+    globalThis.fetch = vendor(
+      () =>
+        new Response(brokenBody(), {
+          status: 302,
+          headers: { location: "https://mcp.example.com/login" },
+        }),
+    );
+    const r = await checkEntry(entry, REDIRECT);
+    expect(formatStatus(r)).toBe("✓ ok (DCR + authorize end-to-end)");
+  });
+
+  test("a bot challenge whose body breaks off is still a challenge", async () => {
+    globalThis.fetch = vendor(
+      () => new Response(brokenBody(), { status: 403, headers: { "cf-mitigated": "challenge" } }),
+    );
+    const r = await checkEntry(entry, REDIRECT);
+    expect(r.pass).toBe(true);
+    expect(r.unverified).toContain("bot challenge");
+  });
+});
+
+describe("check-catalog-dcr signInPrompt", () => {
+  const oidc = { scopesSupported: ["openid", "email"] };
+  const plain = { scopesSupported: ["read", "write"] };
+
+  test("joins login when the server advertises openid and the entry configures no scopes", () => {
+    expect(signInPrompt({}, oidc)).toEqual({ source: "sign-in" });
+  });
+
+  test("adds nothing when the server does not advertise openid, or has no metadata", () => {
+    const none = { source: "none", reason: "the server does not advertise openid" } as const;
+    expect(signInPrompt({}, plain)).toEqual(none);
+    expect(signInPrompt({}, undefined)).toEqual(none);
+  });
+
+  test("configured scopes decide, whatever the server advertises", () => {
+    expect(signInPrompt({ requiredScopes: ["openid", "read"] }, plain)).toEqual({
+      source: "sign-in",
+    });
+    expect(signInPrompt({ requiredScopes: ["read"] }, oidc)).toEqual({
+      source: "none",
+      reason: "requiredScopes leave out openid",
+    });
+  });
+
+  test("an entry's own prompt is the one sent", () => {
+    const meta = { additionalAuthorizationParams: { prompt: "select_account" } };
+    expect(signInPrompt(meta, oidc)).toEqual({ source: "entry", value: "select_account" });
+  });
+});
+
+describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
+  const origFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = origFetch;
+  });
+
+  const REDIRECT = "https://nb.example.com/v1/mcp-auth/callback";
+  const ISSUER = "https://mcp.example.com";
+  /** The vendor's redirect on to its own sign-in page. */
+  const login = () =>
+    new Response(null, { status: 302, headers: { location: "https://mcp.example.com/login" } });
+
+  function entryWith(connector: Record<string, unknown> = {}) {
+    return {
+      name: "com.example/mcp",
+      description: "dcr vendor",
+      version: "1.0.0",
+      remotes: [{ type: "streamable-http", url: "https://mcp.example.com/mcp" }],
+      _meta: { "ai.nimblebrain/connector": { auth: "dcr", ...connector } },
+    } as Parameters<typeof checkEntry>[0];
+  }
+
+  /**
+   * A redirect back to our callback carrying `error` and the `state` of
+   * `request`, as a spec-following refusal is. `state` stands in for the
+   * request's when given, and `null` leaves it out.
+   */
+  function refusal(error: string, request: URL, state?: string | null): Response {
+    const back = new URL(REDIRECT);
+    back.searchParams.set("error", error);
+    const echoed = state === undefined ? request.searchParams.get("state") : state;
+    if (echoed !== null) back.searchParams.set("state", echoed);
+    return new Response(null, { status: 302, headers: { location: back.toString() } });
+  }
+
+  /**
+   * A vendor whose discovery and registration succeed. `scopes` is what its
+   * metadata advertises; `authorize` answers /authorize given the request's
+   * `prompt` and its URL; `challenge` is the scope its 401 asks for, and
+   * `authorizationEndpoint` replaces the endpoint its metadata names. Records
+   * each `prompt` it was sent.
+   */
+  function vendor(
+    scopes: string[],
+    authorize: (prompt: string | null, request: URL) => Response,
+    {
+      challenge,
+      authorizationEndpoint,
+    }: { challenge?: string; authorizationEndpoint?: string } = {},
+  ) {
+    const prompts: (string | null)[] = [];
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname === "/.well-known/oauth-authorization-server") {
+        return Response.json({
+          ...asMetadata(ISSUER),
+          scopes_supported: scopes,
+          ...(authorizationEndpoint ? { authorization_endpoint: authorizationEndpoint } : {}),
+        });
+      }
+      if (url.pathname === "/register") return Response.json({ client_id: "probe-client" });
+      if (url.pathname === "/authorize") {
+        const prompt = url.searchParams.get("prompt");
+        prompts.push(prompt);
+        return authorize(prompt, url);
+      }
+      if (url.pathname === "/mcp") {
+        return new Response(null, {
+          status: 401,
+          headers: challenge ? { "www-authenticate": `Bearer scope="${challenge}"` } : {},
+        });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+    return { fetchImpl, prompts };
+  }
+
+  test("a server that advertises openid is asked with prompt=login, and a sign-in page is accepted", async () => {
+    const v = vendor(["openid", "read"], login);
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entryWith(), REDIRECT);
+    expect(v.prompts).toEqual([null, "login"]);
+    expect(r.pass).toBe(true);
+    expect(r.prompt).toEqual({
+      sent: "login",
+      outcome: "accepted",
+      detail: "HTTP 302 → https://mcp.example.com/login",
+    });
+    expect(formatPromptCheck(r.prompt!)).toBe(
+      "✓ prompt=login: accepted (HTTP 302 → https://mcp.example.com/login)",
+    );
+  });
+
+  test("login joins the prompt the request already carries", async () => {
+    // The SDK pairs `offline_access` with `prompt=consent`.
+    const v = vendor(["openid", "offline_access"], login, { challenge: "read offline_access" });
+    globalThis.fetch = v.fetchImpl;
+    await checkEntry(entryWith(), REDIRECT);
+    expect(v.prompts).toEqual(["consent", "login consent"]);
+  });
+
+  test("a server that does not advertise openid is not asked", async () => {
+    const v = vendor(["read", "write"], login);
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entryWith(), REDIRECT);
+    expect(v.prompts).toEqual([null]);
+    expect(r.pass).toBe(true);
+    expect(formatPromptCheck(r.prompt!)).toBe("· not asked (the server does not advertise openid)");
+  });
+
+  test.each(["none", "login"])(
+    "a request that already carries prompt=%s is not asked, as sign-in leaves it",
+    async (carried) => {
+      const v = vendor(["openid"], login, {
+        authorizationEndpoint: `${ISSUER}/authorize?prompt=${carried}`,
+      });
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(entryWith(), REDIRECT);
+      expect(v.prompts).toEqual([carried]);
+      expect(r.pass).toBe(true);
+      expect(formatPromptCheck(r.prompt!)).toBe(
+        `· not asked (the request already carries prompt=${carried})`,
+      );
+    },
+  );
+
+  test("a redirect back with invalid_request passes: sign-in retries without login", async () => {
+    const v = vendor(["openid"], (prompt, request) =>
+      prompt ? refusal("invalid_request", request) : login(),
+    );
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entryWith(), REDIRECT);
+    expect(r.pass).toBe(true);
+    expect(formatStatus(r)).toBe("✓ ok (DCR + authorize end-to-end)");
+    expect(r.prompt?.outcome).toBe("retried");
+    expect(formatPromptCheck(r.prompt!)).toBe(
+      "↻ prompt=login: refused with invalid_request; sign-in retries without it (without it, HTTP 302 → https://mcp.example.com/login)",
+    );
+  });
+
+  test.each([
+    ["no state", null],
+    ["another state", "not-the-request's"],
+  ])(
+    "invalid_request back with %s is a refusal: sign-in cannot find the flow to retry",
+    async (_label, state) => {
+      const v = vendor(["openid"], (prompt, request) =>
+        prompt ? refusal("invalid_request", request, state) : login(),
+      );
+      globalThis.fetch = v.fetchImpl;
+      const r = await checkEntry(entryWith(), REDIRECT);
+      expect(r.pass).toBe(true);
+      expect(formatPromptCheck(r.prompt!)).toBe(
+        "⚠ prompt=login: refused (HTTP 302 → our callback with error=invalid_request, without the request's state)",
+      );
+    },
+  );
+
+  test("a redirect back with another error is reported, not failed", async () => {
+    const v = vendor(["openid"], (prompt, request) =>
+      prompt ? refusal("access_denied", request) : login(),
+    );
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entryWith(), REDIRECT);
+    expect(r.pass).toBe(true);
+    expect(formatPromptCheck(r.prompt!)).toBe(
+      "⚠ prompt=login: refused (HTTP 302 → our callback with error=access_denied)",
+    );
+  });
+
+  test("the vendor's own error page fails the entry and names the fix", async () => {
+    const v = vendor(["openid"], (prompt) =>
+      prompt ? new Response("Unsupported prompt value", { status: 400 }) : login(),
+    );
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entryWith(), REDIRECT);
+    expect(r.pass).toBe(false);
+    expect(r.prompt?.outcome).toBe("error-page");
+    expect(formatStatus(r)).toBe(
+      "✗ FAIL — /authorize answers prompt=login with its own error page, which sign-in's retry never sees: HTTP 400: Unsupported prompt value. Set a prompt the vendor accepts in the entry's additionalAuthorizationParams",
+    );
+    expect(formatPromptCheck(r.prompt!)).toBe(
+      "✗ prompt=login: the vendor's own error page (HTTP 400: Unsupported prompt value)",
+    );
+  });
+
+  test("an error page whose body breaks off still fails the entry", async () => {
+    const v = vendor(["openid"], (prompt) =>
+      prompt ? new Response(brokenBody(), { status: 400 }) : login(),
+    );
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entryWith(), REDIRECT);
+    expect(r.pass).toBe(false);
+    expect(formatPromptCheck(r.prompt!)).toBe(
+      "✗ prompt=login: the vendor's own error page (HTTP 400: )",
+    );
+  });
+
+  test("a redirect to the vendor's own error page fails the entry", async () => {
+    const v = vendor(["openid"], (prompt) =>
+      prompt
+        ? new Response(null, {
+            status: 302,
+            headers: { location: "https://mcp.example.com/error?error=invalid_request" },
+          })
+        : login(),
+    );
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entryWith(), REDIRECT);
+    expect(r.pass).toBe(false);
+    expect(formatPromptCheck(r.prompt!)).toBe(
+      "✗ prompt=login: the vendor's own error page (HTTP 302 → https://mcp.example.com/error with error=invalid_request)",
+    );
+  });
+
+  test("a redirect to the vendor's own error page whose body breaks off still fails the entry", async () => {
+    const v = vendor(["openid"], (prompt) =>
+      prompt
+        ? new Response(brokenBody(), {
+            status: 302,
+            headers: { location: "https://mcp.example.com/error?error=invalid_request" },
+          })
+        : login(),
+    );
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entryWith(), REDIRECT);
+    expect(r.pass).toBe(false);
+    expect(formatPromptCheck(r.prompt!)).toBe(
+      "✗ prompt=login: the vendor's own error page (HTTP 302 → https://mcp.example.com/error with error=invalid_request)",
+    );
+  });
+
+  test("an error the plain request got too is reported, not blamed on the prompt", async () => {
+    const v = vendor(
+      ["openid"],
+      () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://mcp.example.com/error?error=invalid_request" },
+        }),
+    );
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entryWith(), REDIRECT);
+    expect(r.pass).toBe(true);
+    expect(formatPromptCheck(r.prompt!)).toBe(
+      "⚠ prompt=login: refused (HTTP 302 → https://mcp.example.com/error with error=invalid_request; the request without it got the same)",
+    );
+  });
+
+  test("an answer that differs from the plain request's shows both", async () => {
+    const v = vendor(["openid"], (prompt) =>
+      prompt
+        ? new Response("<html><title>Something went wrong</title></html>", { status: 200 })
+        : login(),
+    );
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entryWith(), REDIRECT);
+    expect(r.pass).toBe(true);
+    expect(formatPromptCheck(r.prompt!)).toBe(
+      '✓ prompt=login: accepted (HTTP 200 "Something went wrong"; without it, HTTP 302 → https://mcp.example.com/login)',
+    );
+  });
+
+  test("a bot challenge leaves the prompt unverified", async () => {
+    const v = vendor(
+      ["openid"],
+      () => new Response("challenge", { status: 403, headers: { "cf-mitigated": "challenge" } }),
+    );
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entryWith(), REDIRECT);
+    expect(r.pass).toBe(true);
+    expect(formatPromptCheck(r.prompt!)).toBe(
+      "⚠ prompt=login: unverified (/authorize is behind a bot challenge)",
+    );
+  });
+
+  test("a prompt request that fails leaves the prompt unverified", async () => {
+    const v = vendor(["openid"], (prompt) => {
+      if (prompt) throw new TypeError("connection reset");
+      return login();
+    });
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entryWith(), REDIRECT);
+    expect(r.pass).toBe(true);
+    expect(r.prompt).toEqual({ sent: "login", outcome: "unverified", detail: "connection reset" });
+  });
+
+  test("an entry's own prompt is sent as written, with no login", async () => {
+    const v = vendor(["openid"], login);
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(
+      entryWith({ additionalAuthorizationParams: { prompt: "select_account" } }),
+      REDIRECT,
+    );
+    expect(v.prompts).toEqual([null, "select_account"]);
+    expect(r.prompt?.outcome).toBe("accepted");
+  });
+
+  test("an entry's own prompt has no retry, so invalid_request is a refusal", async () => {
+    const v = vendor(["openid"], (prompt, request) =>
+      prompt ? refusal("invalid_request", request) : login(),
+    );
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(
+      entryWith({ additionalAuthorizationParams: { prompt: "select_account" } }),
+      REDIRECT,
+    );
+    expect(r.pass).toBe(true);
+    expect(r.prompt?.outcome).toBe("refused");
+  });
+
+  test("an entry's own prompt that the vendor answers with an error page fails", async () => {
+    const v = vendor(["openid"], (prompt) =>
+      prompt ? new Response("Bad prompt", { status: 400 }) : login(),
+    );
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(
+      entryWith({ additionalAuthorizationParams: { prompt: "select_account" } }),
+      REDIRECT,
+    );
+    expect(formatStatus(r)).toBe(
+      "✗ FAIL — /authorize answers the entry's prompt=select_account with its own error page: HTTP 400: Bad prompt",
+    );
+  });
+
+  test("configured scopes without openid are not asked, though the server advertises it", async () => {
+    const v = vendor(["openid"], login);
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entryWith({ requiredScopes: ["read"] }), REDIRECT);
+    expect(v.prompts).toEqual([null]);
+    expect(formatPromptCheck(r.prompt!)).toBe("· not asked (requiredScopes leave out openid)");
+  });
 });
 
 describe("check-catalog-dcr checkEntry with a client metadata document", () => {
@@ -207,6 +615,23 @@ describe("check-catalog-dcr checkEntry with a client metadata document", () => {
     const r = await checkEntry(entry, REDIRECT, DOCUMENT);
     expect(r.pass).toBe(true);
     expect(formatStatus(r)).toStartWith("⚠ ok (client metadata document; ");
+  });
+
+  test("a document client's prompt request carries the document too, and its error page fails", async () => {
+    const v = vendor(true, (url) =>
+      url.searchParams.has("prompt")
+        ? new Response("Unsupported prompt value", { status: 400 })
+        : new Response("consent", { status: 200 }),
+    );
+    globalThis.fetch = v.fetchImpl;
+    const oidc = {
+      ...entry,
+      _meta: { "ai.nimblebrain/connector": { auth: "dcr", requiredScopes: ["openid"] } },
+    } as Parameters<typeof checkEntry>[0];
+    const r = await checkEntry(oidc, REDIRECT, DOCUMENT);
+    expect(r.pass).toBe(false);
+    expect(r.prompt?.outcome).toBe("error-page");
+    expect(v.seen).toEqual({ register: 0, clientIds: [DOCUMENT, DOCUMENT] });
   });
 
   test("with no document given, the same vendor registers, and its closed registration fails", async () => {
