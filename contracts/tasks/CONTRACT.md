@@ -384,14 +384,17 @@ runs**, runs it, and enforces every limit. Nothing runs except through this flow
     it ended (§8), with the token whose `begin_run` answered the run. The implementation records
     the run, derives its execution, assessment and failure streak, decides the next
     occurrence (a backoff, a retry, a batch's next item), and answers `{ notices, recorded }`.
-    `recorded` is the run as this call recorded it: its `taskId`, its `trigger`, and how a
-    read of the run answers it, `execution` and `degraded` (§4). The host learns from it
-    what stands, since the outcome it sent says only how the run stopped.
-14. **`end_run` is first-wins.** The first `end_run` accepted for a run stands and replaces a
-    provisional interrupted record. A later one with the same token (a retry, or a dying worker
-    racing the host's `interrupted` report) records nothing and answers the first's notices
-    without `recorded`: the answer that carries `recorded` is the one whose outcome stands, so
-    a host that sent two ends for a run knows which was kept and counts the run once.
+    `recorded` is the run as it is recorded: its `taskId`, its `trigger`, how a read of the
+    run answers it (`execution` and `degraded`, §4), and the `stopReason` and `error` (code and
+    `transient`, never the message) of the outcome that stands. The host learns from it what
+    stands, since the outcome it sent says only how the run stopped, and may not be the one kept.
+14. **`end_run` is first-wins, and every answer is the same.** The first `end_run` accepted
+    for a run stands and replaces a provisional interrupted record. A later one with the same
+    token (a retry, or a dying worker racing the host's `interrupted` report) records nothing
+    and answers what the first answered: its notices, and `recorded` for the run as the first
+    left it, whatever outcome the repeat carried. So a host whose first reply was lost reads
+    the record from its retry, and a host that sent two ends for a run reads the same record
+    from both; counting a run once is the host's, by run id.
     Any other token fails `token_stale`. An `end_run` for a run `begin_run` never answered,
     or one `delete_runs` removed, fails `run_not_found`.
 
@@ -848,8 +851,8 @@ the runner checks at least:
   first, until `more` is false; zero counts on a repeat; and a `due` judged far in the future
   removing nothing;
 - fencing: `token_stale` on a lower token, the same answer for a repeated (`ref`, `token`), and
-  first-wins `end_run`, whose `recorded` matches a read of the run on the end that stands and is
-  absent on a repeat;
+  first-wins `end_run`, whose `recorded` matches a read of the run and is the same on a repeat
+  that carried another outcome;
 - **at most once**: after a run is answered for a `ref`, a later token never receives that run,
   and is answered `skip` with `interrupted`;
 - that every answer the host reads is valid against its closed schema at the stated

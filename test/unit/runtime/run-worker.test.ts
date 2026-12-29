@@ -24,6 +24,7 @@ import { createRunAdmission } from "../../../src/runtime/admission.ts";
 import { BudgetNeedsGatewayError, RunLabelsInvalidError } from "../../../src/runtime/errors.ts";
 import { createRunConsentLedger } from "../../../src/runtime/run-consent.ts";
 import {
+  createRecentKeys,
   createRunWorker,
   DUE_BACKSTOP_MS,
   DUE_DEADLINE_MS,
@@ -1779,21 +1780,27 @@ describe("run worker — nb_task_runs_total", () => {
   const total = async () => (await series()).reduce((sum, v) => sum + v.value, 0);
 
   const begin =
-    (trigger = "scheduled") =>
+    (trigger = "scheduled", runId = "run-a") =>
     async () => ({
       decision: "run",
-      runId: "run-a",
+      runId,
       taskId: TASK,
       ownerId: OWNER,
       work: { kind: "agent", prompt: "go", allowedTools: ["*"], trigger },
     });
-  /** An `end_run` that recorded the run as `recorded`, as the implementation answers it. */
+  /** A run as `end_run` answers it recorded; a completed scheduled run unless `over` says otherwise. */
+  const recordedRun = (over: Partial<RecordedRun> = {}): RecordedRun => ({
+    taskId: TASK,
+    trigger: "scheduled",
+    execution: "completed",
+    stopReason: "complete",
+    ...over,
+  });
+  /** An `end_run` that answers the run recorded as `over`, on every call, as an implementation does. */
   const recording =
-    (recorded: Partial<RecordedRun> = {}): Handler =>
-    async () => ({
-      notices: [],
-      recorded: { taskId: TASK, trigger: "scheduled", execution: "completed", ...recorded },
-    });
+    (over: Partial<RecordedRun> = {}): Handler =>
+    async () => ({ notices: [], recorded: recordedRun(over) });
+  const failedRun = { execution: "failed", stopReason: "error" } as const;
   /** A run that executes until the worker stops it, then returns as the door does: aborted. */
   const untilStopped = (request: TaskRequest) =>
     new Promise<TaskResult>((resolve) => {
@@ -1820,8 +1827,8 @@ describe("run worker — nb_task_runs_total", () => {
   });
 
   it("names a recorded run by the implementation's reading, and a time limit apart", () => {
-    const read = (execution: RecordedRun["execution"], stop: string, degraded?: boolean) =>
-      runStatus({ taskId: TASK, trigger: "scheduled", execution, degraded }, stop);
+    const read = (execution: RecordedRun["execution"], stopReason: string, degraded?: boolean) =>
+      runStatus(recordedRun({ execution, stopReason, degraded }));
     expect(read("completed", "complete")).toBe("success");
     expect(read("completed", "complete", true)).toBe("degraded");
     expect(read("incomplete", "spend_limit")).toBe("incomplete");
@@ -1835,13 +1842,27 @@ describe("run worker — nb_task_runs_total", () => {
     expect(read("skipped", "not_started")).toBe("skipped");
   });
 
+  it("remembers the last keys added and forgets the oldest past its bound", () => {
+    const recent = createRecentKeys(2);
+    expect(recent.add("a")).toBe(true);
+    expect(recent.add("b")).toBe(true);
+    expect(recent.add("a")).toBe(false);
+    // A third key drops the oldest, "a": it is new again, and "c", added after it, is not.
+    expect(recent.add("c")).toBe(true);
+    expect(recent.add("c")).toBe(false);
+    expect(recent.add("a")).toBe(true);
+  });
+
   it("a scheduled run stopped at its time allowance counts as a timeout, and is logged", async () => {
     useFakeTimers();
     const warn = spyOn(log, "warn").mockImplementation(() => {});
     try {
       const before = await count("timeout", "scheduled");
       const h = harness(
-        { begin_run: begin(), end_run: recording({ execution: "incomplete" }) },
+        {
+          begin_run: begin(),
+          end_run: recording({ execution: "incomplete", stopReason: "timeout" }),
+        },
         { execute: untilStopped },
       );
       current = h.worker;
@@ -1866,14 +1887,19 @@ describe("run worker — nb_task_runs_total", () => {
     }
   });
 
-  it("a run that failed counts as a failure under the trigger recorded, its log line naming the error code and never its message", async () => {
+  it("a failed run's log line names the recorded error code and never a message", async () => {
     const warn = spyOn(log, "warn").mockImplementation(() => {});
     try {
       const before = await count("failure", "manual");
       const h = harness(
         {
           begin_run: begin("manual"),
-          end_run: recording({ trigger: "manual", execution: "failed" }),
+          end_run: recording({
+            trigger: "manual",
+            execution: "failed",
+            stopReason: "not_started",
+            error: { code: "internal", transient: false },
+          }),
         },
         {
           execute: async () => {
@@ -1906,40 +1932,59 @@ describe("run worker — nb_task_runs_total", () => {
     }
   });
 
-  it("a run the door completed counts as what the implementation recorded, not as how it stopped", async () => {
+  it("counts and logs the record, not the outcome this call sent", async () => {
     const warn = spyOn(log, "warn").mockImplementation(() => {});
     try {
-      // The model called the run complete; the implementation read its tool calls as a failure.
-      const failures = await count("failure", "scheduled");
-      const failed = harness({ begin_run: begin(), end_run: recording({ execution: "failed" }) });
-      current = failed.worker;
-      await failed.add("r:a");
-      await failed.worker.start();
+      // The door completed the run; the record is another end's, which stopped at its time limit.
+      const before = await count("timeout", "event");
+      const h = harness({
+        begin_run: begin(),
+        end_run: recording({ trigger: "event", execution: "failed", stopReason: "timeout" }),
+      });
+      current = h.worker;
+      await h.add("r:a");
+      await h.worker.start();
       await flush();
-      expect(failed.ends[0]?.outcome.stopReason).toBe("complete");
-      expect(await count("failure", "scheduled")).toBe(failures + 1);
+      expect(h.ends[0]?.outcome.stopReason).toBe("complete");
+      expect(await count("timeout", "event")).toBe(before + 1);
       expect(failedLines(warn)).toEqual([
         {
           workspaceId: WS,
           runId: "run-a",
           taskId: TASK,
-          trigger: "scheduled",
-          status: "failure",
-          stopReason: "complete",
+          trigger: "event",
+          status: "timeout",
+          stopReason: "timeout",
         },
       ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("a run the door completed and the implementation read as failed or degraded counts as that", async () => {
+    const warn = spyOn(log, "warn").mockImplementation(() => {});
+    try {
+      const failures = await count("failure", "scheduled");
+      const failed = harness({
+        begin_run: begin(),
+        end_run: recording({ execution: "failed" }),
+      });
+      current = failed.worker;
+      await failed.add("r:a");
+      await failed.worker.start();
+      await flush();
+      expect(await count("failure", "scheduled")).toBe(failures + 1);
+      expect(failedLines(warn).length).toBe(1);
       await failed.worker.stop();
 
-      const degraded = await count("degraded", "event");
-      const left = harness({
-        begin_run: begin("event"),
-        end_run: recording({ trigger: "event", degraded: true }),
-      });
+      const degraded = await count("degraded", "scheduled");
+      const left = harness({ begin_run: begin(), end_run: recording({ degraded: true }) });
       current = left.worker;
       await left.add("r:a");
       await left.worker.start();
       await flush();
-      expect(await count("degraded", "event")).toBe(degraded + 1);
+      expect(await count("degraded", "scheduled")).toBe(degraded + 1);
       expect(failedLines(warn).length).toBe(1);
     } finally {
       warn.mockRestore();
@@ -1965,7 +2010,10 @@ describe("run worker — nb_task_runs_total", () => {
   it("a run with no owner to run as is still counted", async () => {
     const before = await count("skipped", "scheduled");
     const h = harness(
-      { begin_run: begin(), end_run: recording({ execution: "skipped" }) },
+      {
+        begin_run: begin(),
+        end_run: recording({ execution: "skipped", stopReason: "not_started" }),
+      },
       { consent: async () => null },
     );
     current = h.worker;
@@ -1976,7 +2024,7 @@ describe("run worker — nb_task_runs_total", () => {
     expect(await count("skipped", "scheduled")).toBe(before + 1);
   });
 
-  it("a run closed after an earlier claim was lost counts under the trigger and task the implementation recorded", async () => {
+  it("a run closed after an earlier claim was lost counts under the trigger and task recorded", async () => {
     useFakeTimers();
     const warn = spyOn(log, "warn").mockImplementation(() => {});
     try {
@@ -1987,7 +2035,7 @@ describe("run worker — nb_task_runs_total", () => {
           reason: "an earlier claim received this run",
           interrupted: { runId: "run-old", token: 1 },
         }),
-        end_run: recording({ execution: "failed" }),
+        end_run: recording({ ...failedRun, error: { code: "interrupted", transient: true } }),
       });
       current = h.worker;
       await h.add("r:a");
@@ -2012,29 +2060,81 @@ describe("run worker — nb_task_runs_total", () => {
     }
   });
 
-  it("an end acknowledged without `recorded` (a repeat under the run's token) counts nothing and logs nothing", async () => {
+  it("an end whose first reply was lost is counted from the retry that is answered", async () => {
+    useFakeTimers();
     const warn = spyOn(log, "warn").mockImplementation(() => {});
     try {
       const before = await total();
-      const h = harness(
-        { begin_run: begin(), end_run: async () => ({ notices: [] }) },
-        {
-          execute: async () => {
-            throw new Error("failed");
-          },
-        },
-      );
+      const failures = await count("failure", "scheduled");
+      let calls = 0;
+      const h = harness({
+        begin_run: begin(),
+        // The end lands on the first call; its reply never arrives. The retry is a repeat.
+        end_run: async (args) => (++calls === 1 ? transportDown(args) : recording(failedRun)(args)),
+      });
       current = h.worker;
       await h.add("r:a");
       await h.worker.start();
-      await flush();
-      expect(h.ends.length).toBe(1);
+      await advance(5_000);
+      expect(h.ends.length).toBe(2);
       expect(h.completed).toEqual(["item-1"]);
-      expect(await total()).toBe(before);
-      expect(failedLines(warn)).toEqual([]);
+      expect(await count("failure", "scheduled")).toBe(failures + 1);
+      expect(await total()).toBe(before + 1);
+      expect(failedLines(warn).length).toBe(1);
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it("a run two acknowledged ends name is counted once, and logged once", async () => {
+    const warn = spyOn(log, "warn").mockImplementation(() => {});
+    try {
+      const before = await total();
+      // Two items the implementation answers with one run: both ends are acknowledged with its record.
+      const h = harness({ begin_run: begin(), end_run: recording(failedRun) });
+      current = h.worker;
+      await h.add("r:a");
+      await h.add("r:b");
+      await h.worker.start();
+      await flush();
+      expect(h.ends.map((e) => e.runId)).toEqual(["run-a", "run-a"]);
+      expect(await total()).toBe(before + 1);
+      expect(failedLines(warn).length).toBe(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("runs of one id in two workspaces are each counted", async () => {
+    const before = await count("failure", "scheduled");
+    const other = "ws-b";
+    const h = harness(
+      { begin_run: begin(), end_run: recording(failedRun) },
+      { workspaceIds: async () => [WS, other] },
+    );
+    current = h.worker;
+    await h.add("r:a");
+    await h.queue.enqueue({
+      scope: other,
+      kind: RUN_ITEM_KIND,
+      payload: { workspaceId: other, ref: "r:a" },
+      idempotencyKey: "r:a",
+    });
+    await h.worker.start();
+    await flush();
+    expect(h.ends.map((e) => e.runId)).toEqual(["run-a", "run-a"]);
+    expect(await count("failure", "scheduled")).toBe(before + 2);
+  });
+
+  it("an end acknowledged without `recorded` (an implementation bound below 1.1) counts nothing", async () => {
+    const before = await total();
+    const h = harness({ begin_run: begin(), end_run: async () => ({ notices: [] }) });
+    current = h.worker;
+    await h.add("r:a");
+    await h.worker.start();
+    await flush();
+    expect(h.completed).toEqual(["item-1"]);
+    expect(await total()).toBe(before);
   });
 
   it("an end whose answer is outside its schema is acknowledged and counts nothing", async () => {

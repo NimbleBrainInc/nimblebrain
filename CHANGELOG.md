@@ -5,7 +5,7 @@
 ### Breaking
 
 - `RunResult`, a root type export, requires `finalText`: the run's last nonblank message, which a task run records as its output. An agent runtime passed in `RuntimeConfig.agentRuntimes` must return it; `output` stays the whole reply.
-- The tasks contract is `ai.nimblebrain.tasks` 1.1: `end_run` answers the run as it recorded it, which is what the runtime counts. A tasks plugin other than the built-in one must implement 1.1 to bind ([contract](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/tasks/CONTRACT.md)).
+- The tasks contract is `ai.nimblebrain.tasks` 1.1: `end_run` answers the run as recorded, which is what the runtime counts. A tasks plugin other than the built-in one must implement 1.1 to bind ([contract](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/tasks/CONTRACT.md)).
 
 ### Added
 

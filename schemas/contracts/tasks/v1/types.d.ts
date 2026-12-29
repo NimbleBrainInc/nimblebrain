@@ -1616,7 +1616,7 @@ export type EndRunInput = {
 
 export type EndRunOutput = {
   notices: Notice[];
-  /** The run as this call recorded it. Present only when this call's outcome is the one that stands; absent on a repeat, which records nothing. */
+  /** The run as it is recorded: the same on the call that recorded it and on every repeat, whichever outcome the call carried. */
   recorded?: {
     /** The id of the definition the run belongs to. */
     taskId: string;
@@ -1626,6 +1626,13 @@ export type EndRunOutput = {
     execution: "skipped" | "completed" | "incomplete" | "failed" | "cancelled";
     /** The run completed and may have left work undone, as a read of the run answers it. */
     degraded?: boolean;
+    /** The stopReason of the outcome that stands. */
+    stopReason: "complete" | "max_iterations" | "max_input_tokens" | "spend_limit" | "length" | "content_filter" | "timeout" | "cancelled" | "error" | "other" | "not_started";
+    /** The error of the outcome that stands, without its message. */
+    error?: {
+      code: "consent_missing" | "membership_revoked" | "exclusive_busy" | "tools_unavailable" | "skills_unavailable" | "work_invalid" | "spend_limit" | "model_error" | "interrupted" | "internal";
+      transient: boolean;
+    };
   };
 };
 

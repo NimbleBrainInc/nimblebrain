@@ -117,10 +117,12 @@ and nothing here removes a run by age.
   unrecovered tool failures, the output-schema verdict; then the task's state: run count,
   budget window usage, last run, the failure streak (backoff, auto-disable, the one run-failed
   notice per stretch), a once retired, the next occurrence; then the batch's item.
-  It answers the run as it recorded it (`recorded`: the task, the trigger, `execution` and
-  `degraded`, the fields a read answers), only on the call whose outcome stands and only to a
-  host bound at 1.1 or later (`definedAt`, `src/server.ts`); a repeat records nothing and
-  answers none. The host counts runs from that answer, so it must say what the run list says.
+  It answers the run as recorded (`recorded`: the task, the trigger, `execution` and
+  `degraded` as a read answers them, and the stored `stopReason` and error code), read from
+  the record alone, so a repeat answers what the first did whatever outcome it carried
+  (`endAnswer`). Only a host bound at 1.1 or later is answered it (`definedAt`,
+  `src/server.ts`). The host counts runs from that answer, so it must say what the run list
+  says. The error's code is kept on the record as `errorCode` for it; `error` is the wording.
 - **`delete_runs`** (`deleteRuns`) removes what the host's cutoff reaches, at most 1000 runs and
   1000 one-offs a call, earliest first: ended runs with their blobs, fences and keys; skip fences
   and event-dedup entries recorded before it; one-offs last saved before it with no run left.

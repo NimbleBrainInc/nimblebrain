@@ -384,6 +384,7 @@ export function recordOutcome(
     "interruptedAt",
     "cancelRequested",
     "error",
+    "errorCode",
     "transient",
     "resultPreview",
     "hasOutput",
@@ -399,6 +400,7 @@ export function recordOutcome(
     delete record[field];
   }
   if (error !== undefined) record.error = error;
+  if (outcome.error) record.errorCode = outcome.error.code;
   if (transient !== undefined) record.transient = transient;
   if (outcome.output) {
     record.hasOutput = true;

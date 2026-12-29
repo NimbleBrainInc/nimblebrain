@@ -192,12 +192,41 @@ export interface RunOutcome {
   toolUsage?: RunToolUsage[];
 }
 
-/** A run as the `end_run` that recorded it answers it (`end_run_output`'s `recorded`). */
+/** A run as `end_run` answers it recorded (`end_run_output`'s `recorded`). */
 export interface RecordedRun {
   taskId: string;
   trigger: "scheduled" | "manual" | "event";
   execution: "skipped" | "completed" | "incomplete" | "failed" | "cancelled";
   degraded?: boolean;
+  /** The stop reason and error of the outcome that stands, which may not be the one this host sent. */
+  stopReason: string;
+  error?: { code: string; transient: boolean };
+}
+
+/**
+ * How many counted runs the worker remembers, the oldest dropped first. A run's ends reach the
+ * implementation within one run's duration and an end's retries of each other, and far fewer
+ * runs than this end in that time.
+ */
+export const COUNTED_RUNS_MAX = 10_000;
+
+/**
+ * The last `max` keys added, for telling a first from a repeat: `add` answers whether the key
+ * is new, and drops the oldest key past `max`.
+ */
+export function createRecentKeys(max: number): { add(key: string): boolean } {
+  const keys = new Set<string>();
+  return {
+    add(key) {
+      if (keys.has(key)) return false;
+      keys.add(key);
+      if (keys.size > max) {
+        const oldest = keys.values().next();
+        if (!oldest.done) keys.delete(oldest.value);
+      }
+      return true;
+    },
+  };
 }
 
 /** The work spec of a run answer (`work_spec`, kind `agent`). */
@@ -427,10 +456,9 @@ function doorTrigger(trigger: WorkSpec["trigger"]): TaskRequest["trigger"] {
 
 /**
  * How a recorded run counts in `nb_task_runs_total`: the implementation's own reading of it
- * (`execution`, `degraded`), with a run that used its whole time allowance named apart, since
- * the outcome that was recorded is the one this host sent.
+ * (`execution`, `degraded`), with a run that used its whole time allowance named apart.
  */
-export function runStatus(recorded: RecordedRun, stopReason: string): TaskRunStatus {
+export function runStatus(recorded: RecordedRun): TaskRunStatus {
   switch (recorded.execution) {
     case "completed":
       return recorded.degraded ? "degraded" : "success";
@@ -438,9 +466,9 @@ export function runStatus(recorded: RecordedRun, stopReason: string): TaskRunSta
     case "cancelled":
       return recorded.execution;
     case "incomplete":
-      return stopReason === "timeout" ? "timeout" : "incomplete";
+      return recorded.stopReason === "timeout" ? "timeout" : "incomplete";
     default:
-      return stopReason === "timeout" ? "timeout" : "failure";
+      return recorded.stopReason === "timeout" ? "timeout" : "failure";
   }
 }
 
@@ -728,6 +756,8 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
   const claimTimes: number[] = [];
   /** Runs this process has in flight, by run id. */
   const running = new Map<string, { workspaceId: string; stop: (cause: StopCause) => void }>();
+  /** The runs counted in `nb_task_runs_total`, by workspace and run id: a later end of one answers the same record. */
+  const counted = createRecentKeys(COUNTED_RUNS_MAX);
   /** Exclusive keys held, as `<workspace>\0<key>`. */
   const exclusive = new Set<string>();
   /**
@@ -1484,7 +1514,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     for (const wait of [...END_RUN_RETRY_MS, undefined]) {
       const answer = await sendEnd(workspaceId, runId, token, sent);
       if (answer !== "retry") {
-        if (answer.recorded) countEnd(workspaceId, runId, sent, answer.recorded);
+        if (answer.recorded) countEnd(workspaceId, runId, answer.recorded);
         return answer.notices;
       }
       if (wait === undefined || stopped) return null;
@@ -1495,17 +1525,15 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
 
   /**
    * Count a run in `nb_task_runs_total` as the implementation recorded it, and log one that
-   * failed or timed out. Only the `end_run` whose outcome stands answers `recorded`, so a run
-   * is counted once, as what the run list shows. The line carries ids and codes only: an
-   * outcome's message can hold what the run was given.
+   * failed or timed out. Every acknowledged `end_run` answers the same record (a retry after a
+   * lost reply, a second claim's end), so the count is taken once per run, and everything
+   * counted and logged is the record's, never the outcome this call sent. The line carries ids
+   * and codes only: an outcome's message can hold what the run was given.
    */
-  function countEnd(
-    workspaceId: string,
-    runId: string,
-    outcome: RunOutcome,
-    recorded: RecordedRun,
-  ): void {
-    const status = runStatus(recorded, outcome.stopReason);
+  function countEnd(workspaceId: string, runId: string, recorded: RecordedRun): void {
+    // Run ids are the implementation's, unique within a workspace only.
+    if (!counted.add(JSON.stringify([workspaceId, runId]))) return;
+    const status = runStatus(recorded);
     recordTaskRun(status, recorded.trigger);
     if (status !== "failure" && status !== "timeout") return;
     log.warn("[run-worker] a run did not complete", {
@@ -1514,16 +1542,16 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
       taskId: recorded.taskId,
       trigger: recorded.trigger,
       status,
-      stopReason: outcome.stopReason,
-      ...(outcome.error
-        ? { errorCode: outcome.error.code, transient: outcome.error.transient }
+      stopReason: recorded.stopReason,
+      ...(recorded.error
+        ? { errorCode: recorded.error.code, transient: recorded.error.transient }
         : {}),
     });
   }
 
   /**
-   * One `end_run`: its notices, and the run as recorded when this call's outcome is the one
-   * that stands; or `retry` when it may land on another attempt.
+   * One `end_run`: its notices and the run as it is recorded, or `retry` when it may land on
+   * another attempt.
    */
   async function sendEnd(
     workspaceId: string,

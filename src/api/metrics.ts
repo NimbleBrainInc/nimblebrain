@@ -266,12 +266,14 @@ export type TaskRunTrigger = (typeof TASK_RUN_TRIGGERS)[number];
  *   `skipped`    — it never had its turn.
  *
  * The status is the tasks implementation's own reading of the run, the one the
- * run list shows: the run worker counts what `end_run` answers it recorded
- * (`contracts/tasks/CONTRACT.md` §5.2), never its own reading of the outcome
- * it sent. Only the `end_run` whose outcome stands answers it, so a run two
- * claims both reported is counted once. A run the implementation ends on its
- * own (a skip it decides at `begin_run`, a queued run cancelled) never reaches
- * `end_run` and is not counted. No task or workspace label: both are
+ * run list shows: the run worker counts what `end_run` answers is recorded
+ * (`contracts/tasks/CONTRACT.md` §5.4), never its own reading of the outcome
+ * it sent. Every acknowledged `end_run` answers the same record, so a retry
+ * after a lost reply still counts the run, and the worker counts each run
+ * once, by workspace and run id. A run the implementation ends on its own (a
+ * skip it decides at `begin_run`, a queued run cancelled) never reaches
+ * `end_run` and is not counted, and neither is one whose end landed with every
+ * reply lost before the process stopped. No task or workspace label: both are
  * tenant-unbounded, and one pod per tenant already attributes it; the worker's
  * log line for a failed run names them. Every series starts at 0, so
  * `increase()` counts a series' first failure once a scrape has recorded the 0.

@@ -691,28 +691,40 @@ export function eventNotes(events: OfferedEvent[]): string[] {
 
 // ── end_run ──────────────────────────────────────────────────────────────
 
-/** The run as an `end_run` recorded it: its task, what woke it, and how a read answers it. */
+/** A run as `end_run` answers it recorded: its task, what woke it, how a read answers it, and how it stopped. */
 export interface RecordedRun {
   taskId: string;
   trigger: RunRecord["trigger"];
   execution: string;
   degraded?: true;
+  stopReason: string;
+  error?: { code: string; transient: boolean };
 }
 
-function recordedOf(run: RunRecord): RecordedRun {
+/** An ended run as `recorded` states it, from its record alone; none for a run no outcome ended. */
+function recordedOf(run: RunRecord): RecordedRun | undefined {
+  if (!run.stopReason) return undefined;
   const { execution, degraded } = outcomeOf(run);
   return {
     taskId: run.taskId,
     trigger: run.trigger,
     execution,
     ...(degraded ? { degraded: true as const } : {}),
+    stopReason: run.stopReason,
+    ...(run.errorCode ? { error: { code: run.errorCode, transient: run.transient === true } } : {}),
   };
+}
+
+/** `end_run`'s answer: the notices, and the run as recorded when the call's contract version defines it. */
+function endAnswer(run: RunRecord, withRecorded: boolean | undefined) {
+  const recorded = withRecorded ? recordedOf(run) : undefined;
+  return { notices: run.notices ?? [], ...(recorded ? { recorded } : {}) };
 }
 
 /**
  * `end_run`: record how a run ended, once; answers the notices to deliver, and with
- * `opts.recorded` (the call's contract version defines it) the run as this call recorded it. A
- * repeat records nothing, so it answers no `recorded`.
+ * `opts.recorded` (the call's contract version defines it) the run as it is recorded. A repeat
+ * records nothing and answers what the first did, read from the record.
  */
 export function endRun(
   tx: Tx,
@@ -731,7 +743,7 @@ export function endRun(
   if (run.token !== args.token) {
     throw privateError("token_stale", `run ${args.runId} was received by another claim's token`);
   }
-  if (!open) return { notices: run.notices ?? [] };
+  if (!open) return endAnswer(run, opts.recorded);
   const given = tx.readBlob<RunAnswer>(blobNames.answer(run.id));
   const outputSchema = given?.work.outputSchema as Record<string, unknown> | undefined;
   const asked = (given?.work.limits as { maxRunDurationMs?: number } | undefined)?.maxRunDurationMs;
@@ -741,7 +753,7 @@ export function endRun(
   tx.putBlob(blobNames.result(run.id), result);
   tx.endRun(record);
   tx.changed();
-  return opts.recorded ? { notices, recorded: recordedOf(record) } : { notices };
+  return endAnswer(record, opts.recorded);
 }
 
 /** What an ended run does to its task and its batch. */

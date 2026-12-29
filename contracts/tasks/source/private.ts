@@ -679,12 +679,27 @@ export const PRIVATE_SCHEMAS = {
                     "The run completed and may have left work undone, as a read of the run answers it.",
                 }),
               ),
+              stopReason: StringEnum(STOP_REASONS, {
+                description: "The stopReason of the outcome that stands.",
+              }),
+              error: Type.Optional(
+                Type.Object(
+                  {
+                    code: StringEnum(RUN_ERROR_CODES),
+                    transient: Type.Boolean(),
+                  },
+                  {
+                    ...CLOSED,
+                    description: "The error of the outcome that stands, without its message.",
+                  },
+                ),
+              ),
             },
             {
               ...CLOSED,
               description:
-                "The run as this call recorded it. Present only when this call's outcome is the " +
-                "one that stands; absent on a repeat, which records nothing.",
+                "The run as it is recorded: the same on the call that recorded it and on every " +
+                "repeat, whichever outcome the call carried.",
             },
           ),
         ),

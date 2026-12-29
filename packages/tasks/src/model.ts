@@ -216,6 +216,8 @@ export interface RunRecord {
   sharedBy?: number;
   events?: OfferedEvent[];
   error?: string;
+  /** The code of the error the outcome carried, which `error` words for a reader. */
+  errorCode?: string;
   transient?: boolean;
   stopReason?: string;
   spendAccountId?: string;
