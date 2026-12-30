@@ -76,7 +76,6 @@ describe("buildSignInAuthorizeRequest", () => {
       const r = forPerson(sdkUrl("read"), {}, OIDC);
       expect(r.prompt).toBe("login");
       expect(r.added.freshLogin).toBe(true);
-      expect(r.added.noFreshLogin).toBeUndefined();
     });
 
     test("goes in front of the consent the request carries", () => {
@@ -89,7 +88,7 @@ describe("buildSignInAuthorizeRequest", () => {
       for (const identity of [PLAIN, undefined]) {
         const r = forPerson(sdkUrl("read"), {}, identity);
         expect(r.prompt).toBeNull();
-        expect(r.added).toMatchObject({ freshLogin: false, noFreshLogin: "not-openid" });
+        expect(r.added.freshLogin).toBe(false);
       }
     });
 
@@ -97,7 +96,7 @@ describe("buildSignInAuthorizeRequest", () => {
       expect(forPerson(sdkUrl("x"), { scopes: ["openid", "read"] }, PLAIN).prompt).toBe("login");
       const without = forPerson(sdkUrl("x"), { scopes: ["read"] }, OIDC);
       expect(without.prompt).toBeNull();
-      expect(without.added.noFreshLogin).toBe("not-openid");
+      expect(without.added.freshLogin).toBe(false);
     });
 
     test("an operator's own prompt stands as written", () => {
@@ -107,20 +106,20 @@ describe("buildSignInAuthorizeRequest", () => {
         OIDC,
       );
       expect(r.prompt).toBe("select_account");
-      expect(r.added.noFreshLogin).toBe("operator-prompt");
+      expect(r.added.freshLogin).toBe(false);
     });
 
     test.each(["none", "login"])("a request that already carries %s is left alone", (carried) => {
       const r = forPerson(sdkUrl("read", carried), {}, OIDC);
       expect(r.prompt).toBe(carried);
-      expect(r.added.noFreshLogin).toBe("prompt-set");
+      expect(r.added.freshLogin).toBe(false);
     });
 
     test("is not asked on a request no person will see", () => {
       const url = sdkUrl("read");
       const added = buildSignInAuthorizeRequest(url, {}, { personWillSee: false, identity: OIDC });
       expect(url.searchParams.get("prompt")).toBeNull();
-      expect(added).toMatchObject({ freshLogin: false, noFreshLogin: "unseen" });
+      expect(added.freshLogin).toBe(false);
     });
   });
 

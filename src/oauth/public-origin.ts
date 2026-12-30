@@ -50,7 +50,7 @@
  * config and can't leak a stale value between calls or tests.
  */
 
-const PUBLIC_ORIGIN_ENV = "NB_PUBLIC_ORIGIN";
+export const PUBLIC_ORIGIN_ENV = "NB_PUBLIC_ORIGIN";
 const PLATFORM_HOST_ENV = "NB_PLATFORM_HOST";
 const CUSTOM_DOMAIN_ENV = "NB_CUSTOM_DOMAIN";
 const CUSTOM_DOMAIN_CANONICAL_ENV = "NB_CUSTOM_DOMAIN_CANONICAL";

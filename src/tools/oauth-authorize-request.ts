@@ -1,10 +1,7 @@
 /**
  * The authorize request a connector's sign-in sends: what NimbleBrain adds to
  * the URL the MCP SDK builds, in one order, and what it takes back out when a
- * server refuses. `WorkspaceOAuthProvider` sends the request this builds. The
- * catalog probe (`scripts/check-catalog-dcr.ts`) sends the same one to learn
- * how a vendor answers it, so a change here changes both, and neither can
- * build a request the other does not.
+ * server refuses. `WorkspaceOAuthProvider` sends the request this builds.
  *
  * Pure: no I/O and no flow state. The caller reads the server's identity
  * metadata and owns the flow.
@@ -38,8 +35,6 @@ export interface AuthorizeRequestContext {
 export interface AuthorizeAdditions {
   /** `login` joined `prompt`. A server may refuse it with `invalid_request`. */
   freshLogin: boolean;
-  /** Why `login` did not join, when it did not. */
-  noFreshLogin?: "unseen" | "operator-prompt" | "prompt-set" | "not-openid";
   /**
    * The scope before the identity scopes joined it, or `null` when none did. A
    * server may refuse them with `invalid_scope`.
@@ -97,18 +92,18 @@ function joinFreshLogin(
   url: URL,
   config: AuthorizeRequestConfig,
   context: AuthorizeRequestContext,
-): AuthorizeAdditions["noFreshLogin"] {
-  if (!context.personWillSee) return "unseen";
-  if (config.additionalAuthorizationParams?.prompt !== undefined) return "operator-prompt";
+): boolean {
+  if (!context.personWillSee) return false;
+  if (config.additionalAuthorizationParams?.prompt !== undefined) return false;
   const prompt = promptValues(url);
-  if (prompt.includes("none") || prompt.includes("login")) return "prompt-set";
+  if (prompt.includes("none") || prompt.includes("login")) return false;
   const oidc =
     config.scopes && config.scopes.length > 0
       ? config.scopes.includes("openid")
       : context.identity?.scopesSupported.includes("openid");
-  if (!oidc) return "not-openid";
+  if (!oidc) return false;
   url.searchParams.set("prompt", ["login", ...prompt].join(" "));
-  return undefined;
+  return true;
 }
 
 /**
@@ -137,7 +132,7 @@ export function buildSignInAuthorizeRequest(
     url.searchParams.set(key, value);
   }
   applyConfiguredScopes(url, config.scopes);
-  const noFreshLogin = joinFreshLogin(url, config, context);
+  const freshLogin = joinFreshLogin(url, config, context);
   let scopeBeforeIdentity: string | null = null;
   if (!config.scopes || config.scopes.length === 0) {
     const scope = url.searchParams.get("scope");
@@ -147,11 +142,7 @@ export function buildSignInAuthorizeRequest(
       scopeBeforeIdentity = scope;
     }
   }
-  return {
-    freshLogin: noFreshLogin === undefined,
-    ...(noFreshLogin ? { noFreshLogin } : {}),
-    scopeBeforeIdentity,
-  };
+  return { freshLogin, scopeBeforeIdentity };
 }
 
 /**
