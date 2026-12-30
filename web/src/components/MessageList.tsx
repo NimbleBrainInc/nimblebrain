@@ -11,6 +11,7 @@ import { BlockTimeline } from "./BlockTimeline";
 import { FileAttachment } from "./FileAttachment";
 import { LedgerLine } from "./LedgerLine";
 import { PluginRequestAnswerLine } from "./PluginRequestCard";
+import { Tooltip } from "./ui/tooltip";
 
 function formatTokens(count: number): string {
   if (count >= 1000) return `${(count / 1000).toFixed(1)}k`;
@@ -120,21 +121,24 @@ function CopyButton({ content }: { content: string }) {
   }, [content]);
 
   return (
-    <button
-      type="button"
-      onClick={handleCopy}
-      className="p-1 text-muted-foreground hover:text-foreground rounded transition-all"
-      aria-label={state === "failed" ? "Copy failed" : "Copy message"}
-      title={state === "failed" ? "Copy failed" : undefined}
+    <Tooltip
+      label={state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : "Copy message"}
     >
-      {state === "copied" ? (
-        <Check className="w-3.5 h-3.5 text-success" />
-      ) : state === "failed" ? (
-        <AlertCircle className="w-3.5 h-3.5 text-destructive" />
-      ) : (
-        <Copy className="w-3.5 h-3.5" />
-      )}
-    </button>
+      <button
+        type="button"
+        onClick={handleCopy}
+        className="p-1 text-muted-foreground hover:text-foreground rounded transition-all"
+        aria-label={state === "failed" ? "Copy failed" : "Copy message"}
+      >
+        {state === "copied" ? (
+          <Check className="w-3.5 h-3.5 text-success" />
+        ) : state === "failed" ? (
+          <AlertCircle className="w-3.5 h-3.5 text-destructive" />
+        ) : (
+          <Copy className="w-3.5 h-3.5" />
+        )}
+      </button>
+    </Tooltip>
   );
 }
 
@@ -147,16 +151,17 @@ function ScheduleThisButton({ request }: { request: string }) {
   const answer = useChatAnswer();
   if (!answer || !request.trim()) return null;
   return (
-    <button
-      type="button"
-      onClick={() => void answer.send(scheduleThisMessage(request))}
-      disabled={!answer.canAnswer}
-      className="p-1 text-muted-foreground hover:text-foreground rounded transition-all disabled:opacity-40"
-      aria-label="Schedule this"
-      title="Schedule this: run it again on a schedule"
-    >
-      <CalendarClock className="w-3.5 h-3.5" />
-    </button>
+    <Tooltip label="Schedule this">
+      <button
+        type="button"
+        onClick={() => void answer.send(scheduleThisMessage(request))}
+        disabled={!answer.canAnswer}
+        className="p-1 text-muted-foreground hover:text-foreground rounded transition-all disabled:opacity-40"
+        aria-label="Schedule this"
+      >
+        <CalendarClock className="w-3.5 h-3.5" />
+      </button>
+    </Tooltip>
   );
 }
 
@@ -621,7 +626,7 @@ export function MessageList({
   const ledgerRows = ledgerChanges(messages);
 
   return (
-    <div className="relative flex-1 min-h-0">
+    <div className="relative flex-1 min-h-0" data-compact={compact ? "true" : undefined}>
       <div ref={scrollRef} className="h-full overflow-y-auto">
         <div className={`py-6 flex flex-col gap-10 ${compact ? "px-4" : "px-8 max-w-4xl mx-auto"}`}>
           {messages.map((msg, idx) => (
@@ -645,14 +650,16 @@ export function MessageList({
 
       {/* Jump to bottom */}
       {!isAtBottom && (
-        <button
-          type="button"
-          onClick={() => scrollToBottom("smooth")}
-          aria-label="Jump to bottom"
-          className="absolute bottom-4 left-1/2 -translate-x-1/2 p-1.5 rounded-full border border-border bg-card text-muted-foreground hover:text-foreground hover:border-foreground/20 transition-colors cursor-pointer z-10"
-        >
-          <ChevronDown className="w-4 h-4" />
-        </button>
+        <Tooltip label="Jump to bottom" side="top">
+          <button
+            type="button"
+            onClick={() => scrollToBottom("smooth")}
+            aria-label="Jump to bottom"
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 flex size-8 items-center justify-center rounded-full border border-border bg-popover text-muted-foreground shadow-md hover:bg-muted hover:text-foreground hover:border-foreground/20 transition-colors cursor-pointer z-10"
+          >
+            <ChevronDown className="w-4 h-4" />
+          </button>
+        </Tooltip>
       )}
     </div>
   );

@@ -626,7 +626,7 @@ function CategoryFilter({
 function CatalogReadErrors({ errors }: { errors: Array<{ file: string; message: string }> }) {
   if (errors.length === 0) return null;
   return (
-    <div className="text-xs text-amber-600">
+    <div className="text-xs text-warning">
       {errors.map((e) => (
         <div key={e.file}>
           Couldn't read <span className="font-medium">{e.file}</span>: {e.message}

@@ -11,6 +11,7 @@ import { describe, expect, test } from "bun:test";
 import {
   ariaKeyShortcuts,
   matchesShortcut,
+  NEW_CHAT_PWA_SHORTCUT,
   SHORTCUTS,
   shortcutKeys,
   shortcutLabel,
@@ -48,6 +49,9 @@ describe("matchesShortcut", () => {
   test("each chord is distinct", () => {
     expect(matchesShortcut(press("j", { meta: true }), SHORTCUTS.search)).toBe(false);
     expect(matchesShortcut(press("b", { meta: true }), SHORTCUTS.sidebar)).toBe(true);
+    expect(matchesShortcut(press("o", { meta: true, shift: true }), SHORTCUTS.newChat)).toBe(true);
+    expect(matchesShortcut(press("o", { meta: true }), SHORTCUTS.newChat)).toBe(false);
+    expect(matchesShortcut(press("n", { meta: true }), NEW_CHAT_PWA_SHORTCUT)).toBe(true);
   });
 });
 

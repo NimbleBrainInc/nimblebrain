@@ -1,4 +1,6 @@
+import { Check, ChevronDown } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { ProviderIcon } from "./ProviderIcon";
 
 /**
  * The model control in the composer's action row.
@@ -165,7 +167,7 @@ function Option({
       }`}
     >
       <span className="text-xs truncate">{shortModelName(model.name)}</span>
-      {isCurrent && !bound && <span className="text-3xs text-primary">✓</span>}
+      {isCurrent && !bound && <Check className="size-3.5 shrink-0 text-primary" aria-hidden />}
     </button>
   );
 }
@@ -312,48 +314,46 @@ export function ModelPicker({
         // few percent of luminance; the text step is what actually reads as
         // "this responds". Staying lit while open keeps the menu anchored to
         // the thing that opened it.
-        className={`flex items-center gap-1 max-w-[11rem] px-1.5 py-1 rounded-sm text-xs cursor-pointer hover:bg-muted hover:text-foreground disabled:cursor-default disabled:opacity-50 transition-colors ${
+        className={`flex items-center gap-1.5 max-w-[12rem] px-2 py-1 rounded-sm text-xs font-medium cursor-pointer hover:bg-muted hover:text-foreground disabled:cursor-default disabled:opacity-50 transition-colors ${
           open ? "bg-muted text-foreground" : "text-muted-foreground"
         }`}
       >
+        {currentRow && <ProviderIcon provider={currentRow.provider} size={13} />}
         <span className="truncate">{label}</span>
-        <span aria-hidden className="text-[0.5rem] opacity-60">
-          ▾
-        </span>
+        <ChevronDown className="size-3 shrink-0 opacity-60" aria-hidden />
       </button>
 
       {open && (
-        <div className="absolute right-0 bottom-full mb-1 z-50 w-72 rounded-sm border bg-popover text-popover-foreground shadow-md overflow-hidden">
-          {bound ? (
-            <p className="px-3 pt-2 pb-1 text-3xs text-muted-foreground">
-              This conversation uses <span className="text-foreground">{label}</span>. Start a new
-              one with:
+        <div className="absolute left-0 bottom-full mb-1.5 z-50 w-72 rounded-sm border border-border bg-popover text-popover-foreground shadow-md overflow-hidden">
+          {bound && (
+            <p className="border-b border-border px-3 py-2 text-3xs text-muted-foreground">
+              This conversation uses <span className="font-medium text-foreground">{label}</span>.
+              Start a new one with:
             </p>
-          ) : (
-            <div className="border-b p-2">
-              {/* The keys are handled here rather than on the popup because
-                  this is where focus is; the highlight travels as
-                  aria-activedescendant so the caret never leaves the field. */}
-              <input
-                ref={inputRef}
-                value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setActive(0);
-                }}
-                onKeyDown={onSearchKeyDown}
-                placeholder="Search models"
-                aria-label="Search models"
-                role="combobox"
-                aria-expanded
-                aria-controls={listId}
-                aria-activedescendant={hits[active] ? optionId(hits[active].id) : undefined}
-                autoComplete="off"
-                spellCheck={false}
-                className="w-full bg-transparent border-none outline-none text-xs text-foreground placeholder:text-muted-foreground"
-              />
-            </div>
           )}
+          <div className="border-b border-border p-2">
+            {/* The keys are handled here rather than on the popup because
+                this is where focus is; the highlight travels as
+                aria-activedescendant so the caret never leaves the field. */}
+            <input
+              ref={inputRef}
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setActive(0);
+              }}
+              onKeyDown={onSearchKeyDown}
+              placeholder="Search models"
+              aria-label="Search models"
+              role="combobox"
+              aria-expanded
+              aria-controls={listId}
+              aria-activedescendant={hits[active] ? optionId(hits[active].id) : undefined}
+              autoComplete="off"
+              spellCheck={false}
+              className="w-full bg-transparent border-none outline-none text-xs text-foreground placeholder:text-muted-foreground"
+            />
+          </div>
 
           {hits.length === 0 ? (
             <p className="px-2 py-3 text-center text-3xs text-muted-foreground">
@@ -398,9 +398,10 @@ export function ModelPicker({
                           three rows in. */}
                     <div
                       id={groupId(group.provider)}
-                      className="sticky top-0 z-10 bg-popover px-2 pt-2 pb-1 text-3xs uppercase tracking-wide text-muted-foreground"
+                      className="sticky top-0 z-10 flex items-center gap-1.5 bg-popover px-2 pt-2 pb-1 text-3xs uppercase tracking-wide text-muted-foreground"
                     >
-                      {providerLabel(group.provider)}
+                      <ProviderIcon provider={group.provider} size={11} />
+                      <span>{providerLabel(group.provider)}</span>
                     </div>
                     {rows}
                   </div>

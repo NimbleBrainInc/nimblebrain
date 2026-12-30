@@ -124,23 +124,29 @@ function ChatHeader({
             <ArrowLeft style={{ width: 18, height: 18 }} />
           </button>
         )}
-        <button
-          type="button"
-          onClick={onCopyId}
+        <Tooltip
+          label={copiedId ? "Copied conversation ID" : "Copy conversation ID"}
           disabled={!conversationId}
-          className={`font-heading text-base font-medium text-foreground flex items-center gap-1.5 transition-all duration-200 min-w-0 truncate ${
-            conversationId ? "cursor-pointer hover:text-primary active:scale-95" : "cursor-default"
-          }`}
-          title={conversationId ? `Click to copy conversation ID: ${conversationId}` : undefined}
         >
-          <span className="truncate">{displayTitle || "New chat"}</span>
-          {copiedId && (
-            <Check className="shrink-0 text-success" style={{ width: 14, height: 14 }} />
-          )}
-        </button>
+          <button
+            type="button"
+            onClick={onCopyId}
+            disabled={!conversationId}
+            className={`font-heading text-base font-medium text-foreground flex items-center gap-1.5 transition-all duration-200 min-w-0 truncate ${
+              conversationId
+                ? "cursor-pointer hover:text-primary active:scale-95"
+                : "cursor-default"
+            }`}
+          >
+            <span className="truncate">{displayTitle || "New chat"}</span>
+            {copiedId && (
+              <Check className="shrink-0 text-success" style={{ width: 14, height: 14 }} />
+            )}
+          </button>
+        </Tooltip>
       </div>
       {/* Grouped by altitude: conversation actions · skills · window controls.
-          Learn-once shortcuts live on the composer's "?" footer, not here. */}
+          Keyboard shortcuts open from "?" outside inputs or Help → Keyboard shortcuts. */}
       <TooltipProvider>
         <div className="flex items-center gap-2 shrink-0">
           <div className="flex items-center gap-0.5">
@@ -148,12 +154,13 @@ function ChatHeader({
               activeConversationId={conversationId}
               onOpen={onOpenConversation}
             />
-            <Tooltip label="New chat">
+            <Tooltip label="New chat" shortcut={SHORTCUTS.newChat}>
               <button
                 onClick={onNewChat}
                 type="button"
                 disabled={isStreaming}
                 aria-label="New chat"
+                aria-keyshortcuts={ariaKeyShortcuts(SHORTCUTS.newChat)}
                 className="p-1.5 hover:bg-muted rounded-sm transition-all text-muted-foreground hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <SquarePen style={{ width: 16, height: 16 }} />
@@ -354,7 +361,6 @@ export const ChatPanel = forwardRef<ChatPanelRef, ChatPanelProps>(function ChatP
           conversationKey={conversationKey}
           busy={isStreaming}
           onNewConversation={handleNewChat}
-          onShowShortcuts={() => setShowShortcuts(true)}
           onStop={stop}
           models={models}
           runsOn={runsOn}

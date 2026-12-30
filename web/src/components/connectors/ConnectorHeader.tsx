@@ -607,17 +607,17 @@ function StatusDot({
   className?: string;
 }) {
   const cls: Record<InstalledConnector["status"], string> = {
-    ready: "bg-emerald-500",
-    needs_setup: "bg-amber-500",
+    ready: "bg-success",
+    needs_setup: "bg-warning",
     // At rest, not a warning: never connected, or disconnected on purpose.
     not_connected: "bg-muted-foreground/50",
-    needs_auth: "bg-amber-500",
+    needs_auth: "bg-warning",
     // Pulse on connecting/starting is the one motion exception — it
     // signals "in-flight, do not retry yet" and disappears as soon
     // as the state resolves. Silent CSS, no JS animation library.
-    connecting: "bg-blue-500 animate-pulse",
-    starting: "bg-blue-500 animate-pulse",
-    failed: "bg-rose-500",
+    connecting: "bg-primary animate-pulse",
+    starting: "bg-primary animate-pulse",
+    failed: "bg-destructive",
   };
   return (
     <span className={`${className} h-2 w-2 rounded-full ${cls[status]} shrink-0`} aria-hidden />

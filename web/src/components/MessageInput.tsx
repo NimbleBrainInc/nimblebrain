@@ -2,10 +2,10 @@ import { ArrowUp, Paperclip, Square } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useComposerDraft } from "../hooks/useChat";
 import { attachmentLimitHint, attachmentLimitProblem } from "../lib/attachment-limits";
-import { SHORTCUTS, shortcutLabel } from "../lib/shortcuts";
 import type { FileLimits, RunsOnInfo } from "../types";
 import { FileAttachmentChips } from "./FileAttachmentChips";
 import { ModelPicker, type PickerModel } from "./ModelPicker";
+import { Tooltip } from "./ui/tooltip";
 
 const MAX_TEXTAREA_HEIGHT = 200;
 
@@ -39,73 +39,47 @@ function RunsOnLabel({ runsOn }: { runsOn: RunsOnInfo }) {
 }
 
 /**
- * The right-hand cluster of the composer's action row: which model, and go.
- * They sit together because they answer one question between them — what is
- * about to happen when you press send.
+ * The right-hand primary action of the composer: Send or Stop.
+ * Sits solo on the right so configure controls (attach + model on the left)
+ * and execute (send/stop on the right) never crowd narrow panels (`web/DESIGN.md`).
  */
-function ComposerActions({
-  models,
-  runsOn,
-  boundModel,
-  defaultModel,
-  pendingModel,
-  onPendingModelChange,
-  onNewConversationWithModel,
+function ComposerSubmit({
   busy,
   canSend,
   onSend,
   onStop,
 }: {
-  models?: PickerModel[];
-  runsOn?: RunsOnInfo;
-  boundModel?: string;
-  defaultModel?: string;
-  pendingModel?: string;
-  onPendingModelChange?: (model: string) => void;
-  onNewConversationWithModel?: (model: string) => void;
   busy: boolean;
   canSend: boolean;
   onSend: () => void;
   onStop?: () => void;
 }) {
+  if (busy && onStop) {
+    return (
+      <button
+        onClick={onStop}
+        type="button"
+        aria-label="Stop generating"
+        className="shrink-0 flex items-center justify-center w-8 h-8 rounded-sm transition-all duration-200 cursor-pointer bg-primary hover:bg-primary/90 text-primary-foreground"
+      >
+        <Square style={{ width: 14, height: 14 }} fill="currentColor" />
+      </button>
+    );
+  }
   return (
-    <div className="flex items-center gap-1">
-      {runsOn && <RunsOnLabel runsOn={runsOn} />}
-      {models && models.length > 0 && (
-        <ModelPicker
-          models={models}
-          selected={pendingModel ?? defaultModel}
-          bound={boundModel}
-          onSelect={(id) => onPendingModelChange?.(id)}
-          onNewConversation={onNewConversationWithModel}
-          disabled={busy}
-        />
-      )}
-      {busy && onStop ? (
-        <button
-          onClick={onStop}
-          type="button"
-          aria-label="Stop generating"
-          className="shrink-0 flex items-center justify-center w-8 h-8 rounded-sm transition-all duration-200 cursor-pointer bg-primary hover:bg-primary/90 text-primary-foreground"
-        >
-          <Square style={{ width: 14, height: 14 }} fill="currentColor" />
-        </button>
-      ) : (
-        <button
-          onClick={onSend}
-          disabled={!canSend}
-          type="button"
-          aria-label="Send message"
-          className={`shrink-0 flex items-center justify-center w-8 h-8 rounded-sm transition-all duration-200 ${
-            canSend
-              ? "cursor-pointer bg-primary hover:bg-primary/90 text-primary-foreground"
-              : "bg-muted text-muted-foreground cursor-not-allowed"
-          }`}
-        >
-          <ArrowUp style={{ width: 18, height: 18 }} />
-        </button>
-      )}
-    </div>
+    <button
+      onClick={onSend}
+      disabled={!canSend}
+      type="button"
+      aria-label="Send message"
+      className={`shrink-0 flex items-center justify-center w-8 h-8 rounded-sm transition-all duration-200 ${
+        canSend
+          ? "cursor-pointer bg-primary hover:bg-primary/90 text-primary-foreground"
+          : "bg-muted text-muted-foreground cursor-not-allowed"
+      }`}
+    >
+      <ArrowUp style={{ width: 18, height: 18 }} />
+    </button>
   );
 }
 
@@ -131,8 +105,6 @@ interface MessageInputProps {
    *  editable so the next message can be written while the agent works. */
   busy: boolean;
   onNewConversation?: () => void;
-  /** Open the keyboard-shortcuts dialog — the footer "?" affordance. */
-  onShowShortcuts?: () => void;
   /** Stop the in-flight turn. When provided, the send button becomes a Stop
    *  button while a turn is streaming. */
   onStop?: () => void;
@@ -140,8 +112,6 @@ interface MessageInputProps {
   fileLimits?: FileLimits;
   /** What the empty box says. Defaults to "Ask anything...". */
   placeholder?: string;
-  /** Show the shortcut hints under the box. Off where the panel's shortcuts do not apply. */
-  hints?: boolean;
   /** The box's accessible name. */
   label?: string;
 }
@@ -158,11 +128,9 @@ export function MessageInput({
   onNewConversationWithModel,
   busy,
   onNewConversation,
-  onShowShortcuts,
   onStop,
   fileLimits,
   placeholder = "Ask anything...",
-  hints = true,
   label,
 }: MessageInputProps) {
   const [draft, setDraft] = useComposerDraft(conversationKey);
@@ -307,16 +275,16 @@ export function MessageInput({
     <div ref={composerRef} className="py-3 shrink-0">
       {/* biome-ignore lint/a11y/noStaticElementInteractions: a drop target, not a control: the attach button is the keyboard way to add the same files */}
       <div
-        // The raised card + blue ring follows focus alone. A running turn does
-        // not dim the composer: writing the next message while the agent works
-        // is expected. The "working" cue lives in the conversation ("Thinking…"
-        // + the streaming reply) and the Stop button, not the input box.
+        // Crisp resting boundary (`bg-card border-input shadow-sm`) so the
+        // composer stands out clearly in both light and dark modes (`web/DESIGN.md`).
+        // A running turn never dims the composer: writing the next message
+        // while the agent works is expected.
         className={`rounded-lg border transition-all duration-200 ${
           isDragOver
-            ? "bg-card border-primary shadow-lg shadow-primary/20"
+            ? "bg-card border-primary shadow-md shadow-primary/20"
             : isFocused
-              ? "bg-card border-ring shadow-lg shadow-ring/10"
-              : "bg-muted border-transparent"
+              ? "bg-card border-ring shadow-md shadow-ring/10"
+              : "bg-card border-input shadow-sm"
         }`}
         role="presentation"
         onDragOver={handleDragOver}
@@ -349,9 +317,9 @@ export function MessageInput({
             {limitProblem}
           </p>
         )}
-        {/* Action buttons — attach left, send right */}
-        <div className="flex items-center justify-between px-3 pb-3 pt-1">
-          <div>
+        {/* Action row — configure (attach + model) left, execute (send/stop) right */}
+        <div className="flex items-center justify-between gap-2 px-3 pb-3 pt-1">
+          <div className="flex items-center gap-1 min-w-0">
             <input
               ref={fileInputRef}
               type="file"
@@ -359,74 +327,38 @@ export function MessageInput({
               className="hidden"
               onChange={handleFileInputChange}
             />
-            <button
-              onClick={() => fileInputRef.current?.click()}
-              type="button"
-              aria-label={attachmentLimitHint(fileLimits)}
-              title={attachmentLimitHint(fileLimits)}
-              className="shrink-0 flex items-center justify-center w-8 h-8 rounded-sm transition-all duration-200 text-muted-foreground cursor-pointer hover:text-foreground hover:bg-muted"
-            >
-              <Paperclip style={{ width: 16, height: 16 }} />
-            </button>
+            <Tooltip label={attachmentLimitHint(fileLimits)} side="top">
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                type="button"
+                aria-label={attachmentLimitHint(fileLimits)}
+                className="shrink-0 flex items-center justify-center w-8 h-8 rounded-sm transition-all duration-200 text-muted-foreground cursor-pointer hover:text-foreground hover:bg-muted"
+              >
+                <Paperclip style={{ width: 16, height: 16 }} />
+              </button>
+            </Tooltip>
+            {models && models.length > 0 && (
+              <ModelPicker
+                models={models}
+                selected={pendingModel ?? defaultModel}
+                bound={boundModel}
+                onSelect={(id) => onPendingModelChange?.(id)}
+                onNewConversation={onNewConversationWithModel}
+                disabled={busy}
+              />
+            )}
+            {runsOn && <RunsOnLabel runsOn={runsOn} />}
           </div>
-          <ComposerActions
-            models={models}
-            runsOn={runsOn}
-            boundModel={boundModel}
-            defaultModel={defaultModel}
-            pendingModel={pendingModel}
-            onPendingModelChange={onPendingModelChange}
-            onNewConversationWithModel={onNewConversationWithModel}
-            busy={busy}
-            canSend={canSend}
-            onSend={handleSend}
-            onStop={onStop}
-          />
+          <ComposerSubmit busy={busy} canSend={canSend} onSend={handleSend} onStop={onStop} />
         </div>
       </div>
 
-      {/* Shortcut hints — status copy lives on the BlockTimeline / LiveCursor, not here. */}
-      <div
-        className="flex items-center justify-center gap-3 mt-2 text-3xs text-muted-foreground"
-        hidden={!hints && !sendWaiting}
-      >
-        {sendWaiting ? (
+      {/* Transient send-waiting notice only — persistent shortcut strips are retired (`web/DESIGN.md`). */}
+      {sendWaiting && (
+        <div className="flex items-center justify-center mt-2 text-3xs text-muted-foreground">
           <span role="status">Still replying — send when it finishes, or press Stop.</span>
-        ) : (
-          <>
-            {onNewConversation && (
-              <button
-                type="button"
-                onClick={onNewConversation}
-                className="cursor-pointer hover:text-foreground transition-colors"
-              >
-                <kbd className="px-1 py-0.5 font-mono bg-muted rounded border border-border text-3xs">
-                  /clear
-                </kbd>{" "}
-                reset
-              </button>
-            )}
-            <span>
-              <kbd className="px-1 py-0.5 font-mono bg-muted rounded border border-border text-3xs">
-                {shortcutLabel(SHORTCUTS.chat)}
-              </kbd>{" "}
-              close
-            </span>
-            {onShowShortcuts && (
-              <button
-                type="button"
-                onClick={onShowShortcuts}
-                className="cursor-pointer hover:text-foreground transition-colors"
-              >
-                <kbd className="px-1 py-0.5 font-mono bg-muted rounded border border-border text-3xs">
-                  ?
-                </kbd>{" "}
-                shortcuts
-              </button>
-            )}
-          </>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

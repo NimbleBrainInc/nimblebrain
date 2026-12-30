@@ -3,10 +3,11 @@
 //
 // A launcher: one centered column holding the composer and, under it, one list
 // of next steps.
-//   1. Ask: the chat's own composer (`MessageInput`), sending into the panel's
-//      conversation. A question sent here opens the chat over the whole main
-//      area, since a conversation started from the overview is the work, not a
-//      side panel beside it.
+//   1. Ask: the overview's own launcher composer (`MessageInput`), owning an
+//      isolated workspace-scoped draft that survives route remounts and always
+//      starts a fresh conversation. Sending opens chat fullscreen over the main
+//      area, and the shell suppresses the docked sidebar here so only one
+//      composer is ever interactive (`web/DESIGN.md`).
 //   2. Next steps: rows ranked by `overviewActions`: what needs a member
 //      (alerts), then the workspace's next setup step, then the last
 //      conversation, then conversation starters from the installed plugins.
@@ -16,12 +17,9 @@
 // The column is the full-screen chat's (`max-w-4xl` with `px-8`, as in
 // ChatPanel), centered, so a send reads as the page turning into the
 // conversation rather than a jump to another box. When the main area is wide,
-// the column starts far enough down that the composer sits near the optical
-// center (about 40% down a typical window), and the rows hang below it. The
-// composer is placed, not the whole group centered: the rows arrive after the
-// composer renders, and centering the group would move the composer under the
-// pointer when they do. When the docked chat narrows the main area the column
-// fills it; widths come from container queries on the main area
+// the column anchors near the top (`@3xl:pt-[14vh]`) so the composer and next
+// steps stay visible together above the fold; the rows arrive below it without
+// shifting the composer. Widths come from container queries on the main area
 // (web/DESIGN.md), never the viewport.
 // ---------------------------------------------------------------------------
 
@@ -35,6 +33,7 @@ import { useChatPanelContext } from "../context/ChatPanelContext";
 import { useSession } from "../context/SessionContext";
 import { useWorkspaceAppIcons } from "../context/WorkspaceAppIconsContext";
 import { useWorkspaceContext } from "../context/WorkspaceContext";
+import { chatStore, overviewDraftKey } from "../hooks/chat-store";
 import { useComposerModel } from "../hooks/useComposerModel";
 import { useConversationStarters } from "../hooks/useConversationStarters";
 import { type RecentConversation, useRecentConversations } from "../hooks/useRecentConversations";
@@ -50,7 +49,8 @@ export function WorkspaceOverviewPage() {
   const navigate = useNavigate();
   const session = useSession();
   const chat = useChatContext();
-  const { openFullscreen } = useChatPanelContext();
+  const { panelState, openFullscreen } = useChatPanelContext();
+  const coveredByChat = panelState === "fullscreen";
 
   const workspace = slug ? wsCtx.workspaces.find((w) => toSlug(w.id) === slug) : undefined;
 
@@ -72,11 +72,11 @@ export function WorkspaceOverviewPage() {
   // connector needing attention never appears after the rest have settled.
   const connectorsReady = workspace != null && connectors?.workspaceId === workspace.id;
 
-  /** Send a question and open the chat over the main area. */
+  /** Start a fresh conversation and open the chat over the main area. */
   const ask = useCallback(
     (text: string, files?: File[], model?: string) => {
       openFullscreen();
-      void chat.sendMessage(text, undefined, files, model);
+      void chat.startNewConversation(text, undefined, files, model);
     },
     [openFullscreen, chat],
   );
@@ -129,13 +129,20 @@ export function WorkspaceOverviewPage() {
     : null;
 
   return (
-    <div className="@container h-full overflow-y-auto" data-testid="workspace-overview-page">
-      <div className="mx-auto w-full max-w-4xl px-8 pt-10 pb-12 @3xl:pt-[28vh]">
-        <h1 className="mb-2 ml-1 truncate text-sm text-muted-foreground">
+    <div
+      className="@container h-full overflow-y-auto"
+      data-testid="workspace-overview-page"
+      inert={coveredByChat}
+      aria-hidden={coveredByChat}
+    >
+      <div className="mx-auto w-full max-w-4xl px-8 pt-8 pb-12 @3xl:pt-[14vh]">
+        <h1 className="mb-3 ml-1 truncate text-sm text-muted-foreground">
           Working in <span className="font-semibold text-foreground">{workspace.name}</span>
         </h1>
 
-        {chatEnabled && <OverviewComposer workspaceName={workspace.name} onAsk={ask} />}
+        {chatEnabled && (
+          <OverviewComposer workspaceId={workspace.id} workspaceName={workspace.name} onAsk={ask} />
+        )}
 
         {actions && (
           <ActionRows
@@ -176,47 +183,49 @@ function useOverviewChat(workspaceId: string | undefined) {
 }
 
 /**
- * The chat's composer, on the overview. It edits and sends the panel's
- * conversation, as the docked panel's composer does, and states the same model.
- * Its own component so typing and streaming re-renders stay out of the page.
+ * The workspace overview launcher composer. It owns an isolated workspace-scoped
+ * draft slot (`overview:<workspaceId>`) in the store's draft map — never shared
+ * with the chat panel's active conversation and never occupying a conversation
+ * cache slice — and always begins a brand-new conversation on send, so typing
+ * here can never mirror into or silently append to an existing thread.
  */
 function OverviewComposer({
+  workspaceId,
   workspaceName,
   onAsk,
 }: {
+  workspaceId: string;
   workspaceName: string;
   onAsk: (text: string, files?: File[], model?: string) => void;
 }) {
-  const chat = useChatContext();
   const { fileLimits } = useChatConfigContext();
-  const { models, runsOn, boundModel, defaultModel, pendingModel, setPendingModel } =
-    useComposerModel();
-  // A bound conversation's menu offers a new conversation on the chosen model.
-  const { newConversation } = chat;
-  const newConversationWithModel = useCallback(
-    (model: string) => {
-      newConversation();
-      setPendingModel(model);
+  const { models, runsOn, defaultModel, pendingModel, setPendingModel } = useComposerModel({
+    fresh: true,
+  });
+  const draftKey = overviewDraftKey(workspaceId);
+
+  const handleSend = useCallback(
+    (text: string, files?: File[], model?: string) => {
+      chatStore.setDraft(draftKey, { text: "", files: [] });
+      onAsk(text, files, model);
     },
-    [newConversation, setPendingModel],
+    [draftKey, onAsk],
   );
+
   return (
     <div data-testid="workspace-overview-ask" data-tour="ask">
       <MessageInput
-        conversationKey={chat.conversationKey}
-        onSend={onAsk}
-        busy={chat.isStreaming}
+        conversationKey={draftKey}
+        onSend={handleSend}
+        busy={false}
         models={models}
         runsOn={runsOn}
-        boundModel={boundModel}
         defaultModel={defaultModel}
         pendingModel={pendingModel}
         onPendingModelChange={setPendingModel}
-        onNewConversationWithModel={newConversationWithModel}
         fileLimits={fileLimits}
         placeholder="Ask anything, or pick something below…"
         label={`Ask anything in ${workspaceName}`}
-        hints={false}
       />
     </div>
   );

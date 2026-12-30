@@ -808,6 +808,7 @@ export function App() {
     // login screen. Its first act is a bootstrap probe, and one sent while the
     // cookie is still set succeeds and signs the user straight back in.
     await logout();
+    chatStore.reset();
     setAuthToken(null);
     setBootstrap(null);
     setAuthenticated(false);

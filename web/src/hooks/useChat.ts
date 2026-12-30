@@ -33,6 +33,17 @@ export interface UseChatReturn {
     files?: File[],
     pluginRequestAnswer?: PluginRequestAnswer,
   ) => Promise<void>;
+  /**
+   * Atomically create and send into a brand-new conversation (never appending
+   * to the currently open thread). Used by the workspace overview composer and
+   * quick actions so a launcher send always begins a fresh chat.
+   */
+  startNewConversation: (
+    text: string,
+    appContext?: AppContext,
+    model?: string,
+    files?: File[],
+  ) => Promise<void>;
   /** Show the unsent chat. `text` replaces what its composer holds; nothing is sent. */
   newConversation: (text?: string) => void;
   loadConversation: (id: string) => Promise<void>;
@@ -72,7 +83,9 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
   // The panel's unsent chat. New chat returns to it rather than minting another
   // key, because nothing else reopens a draft key: text typed into a chat that
   // was never sent would otherwise be stranded by New chat, by a workspace
-  // switch, or by opening a conversation from Recent.
+  // switch, or by opening a conversation from Recent. Drafts live in the
+  // store's draft map (decoupled from the LRU slice cache), so they survive
+  // slice eviction automatically without pinning cache slots.
   const unsentChatKeyRef = useRef<string | null>(isDraftKey(activeKey) ? activeKey : null);
 
   const subscribe = useCallback(
@@ -104,11 +117,17 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
         const appStateEntry = getAppState(appContext.serverName);
         if (appStateEntry) enrichedContext = { ...appContext, appState: appStateEntry };
       }
+      if (activeKey === unsentChatKeyRef.current) {
+        unsentChatKeyRef.current = null;
+      }
       const hadConversation = !!chatStore.getSnapshot(activeKey).conversationId;
       await chatStore.sendTurn(
         activeKey,
         { text, appContext: enrichedContext, model, files, currentUserId, pluginRequestAnswer },
-        { onConversationId: (id) => setActiveKey(id) },
+        {
+          onConversationId: (id) =>
+            setActiveKey((current) => (current === activeKey ? id : current)),
+        },
       );
       captureEvent("web.chat_sent", {
         is_resume: hadConversation,
@@ -116,6 +135,30 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
       });
     },
     [activeKey, currentUserId],
+  );
+
+  const startNewConversation = useCallback(
+    async (text: string, appContext?: AppContext, model?: string, files?: File[]) => {
+      const key = freshDraftKey();
+      chatStore.ensureSlice(key);
+      setActiveKey(key);
+      let enrichedContext = appContext;
+      if (appContext) {
+        const { getAppState } = await import("../bridge/bridge");
+        const appStateEntry = getAppState(appContext.serverName);
+        if (appStateEntry) enrichedContext = { ...appContext, appState: appStateEntry };
+      }
+      await chatStore.sendTurn(
+        key,
+        { text, appContext: enrichedContext, model, files, currentUserId },
+        { onConversationId: (id) => setActiveKey((current) => (current === key ? id : current)) },
+      );
+      captureEvent("web.chat_sent", {
+        is_resume: false,
+        has_app_context: !!appContext,
+      });
+    },
+    [currentUserId],
   );
 
   const newConversation = useCallback((text?: string) => {
@@ -170,6 +213,7 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
       error: snap.error,
       canRetry: snap.canRetry,
       sendMessage,
+      startNewConversation,
       newConversation,
       loadConversation,
       stop,
@@ -180,6 +224,7 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
       snap,
       activeKey,
       sendMessage,
+      startNewConversation,
       newConversation,
       loadConversation,
       stop,

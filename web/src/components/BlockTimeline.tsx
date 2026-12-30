@@ -18,19 +18,20 @@
  *      settled and active when something inside it is in flight. There is
  *      no separate turn-level status surface.
  *
- *   4. **One live cursor for the gaps.** When the engine is mid-flight but
- *      no block is currently absorbing the state (initial warm-up,
- *      post-tool analyzing), a small `<LiveCursor>`
- *      at the bottom of the message body covers the transition. The
- *      moment the next block starts streaming, the block's own active
- *      state takes over and the cursor steps aside.
+ *   4. **One live row per work phase (`web/DESIGN.md`).** Pre-first-block
+ *      warm-up (or a gap after prose) renders a quiet `<LiveCursor>` with the
+ *      same pulsing brand dot and foreground shimmer as an active chip. Once
+ *      an activity phase exists at the tail of the timeline, post-tool
+ *      `analyzing` stays inside that same chip row (updating its label in
+ *      place) rather than settling the chip and spawning a second row below —
+ *      eliminating dual indicators and `1 → 2 → 1` vertical jitter.
  *
  * Within a phase: consecutive tool blocks whose calls share a single tool
  * name fold into one tool row with `×N`. Reasoning rows each keep their
  * own row. The chip's body lists the rows in stream order.
  */
 
-import { AlertCircle, Check, Copy, Loader2 } from "lucide-react";
+import { AlertCircle, Check, Copy } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { Streamdown } from "streamdown";
 import type { Plugin } from "../_generated/platform-schemas/plugins";
@@ -202,6 +203,16 @@ export function BlockTimeline({
     [items],
   );
 
+  const tailLiveState =
+    isCurrentMessage && (streamingState === "analyzing" || streamingState === "thinking")
+      ? streamingState
+      : null;
+  const trailingActivityAbsorbsCursor =
+    tailLiveState !== null &&
+    displayDetail !== "quiet" &&
+    items.length > 0 &&
+    items[items.length - 1]?.kind === "activity";
+
   return (
     <>
       {items.map((item, idx) => {
@@ -228,6 +239,7 @@ export function BlockTimeline({
             <ActivityChip
               rows={item.rows}
               isReasoningTailStreaming={isTailDelta && lastRow(item.rows)?.kind === "reasoning"}
+              tailLiveState={isLast ? tailLiveState : null}
               displayDetail={displayDetail}
             />
             <ToolWidgets
@@ -238,7 +250,9 @@ export function BlockTimeline({
           </div>
         );
       })}
-      {isCurrentMessage && <LiveCursor streamingState={streamingState} />}
+      {isCurrentMessage && !trailingActivityAbsorbsCursor && (
+        <LiveCursor streamingState={streamingState} />
+      )}
     </>
   );
 }
@@ -275,9 +289,11 @@ function LiveCursor({ streamingState }: { streamingState: StreamingState }) {
   const elapsed = useElapsedSeconds(label);
   if (label === null) return null;
   return (
-    <div className="live-cursor" role="status" aria-live="polite">
-      <Loader2 className="live-cursor__spinner" style={{ width: 12, height: 12 }} />
-      <span className="live-cursor__label">{label}</span>
+    <div className="live-cursor">
+      <span className="live-dot" aria-hidden />
+      <span className="live-cursor__label" role="status" aria-live="polite">
+        {label}
+      </span>
       {elapsed >= ELAPSED_VISIBLE_AFTER_S && (
         <span className="live-cursor__elapsed">{elapsed}s</span>
       )}
@@ -331,10 +347,18 @@ interface ActivityChipProps {
   rows: ReadonlyArray<ActivityRow>;
   /** True when the trailing row is reasoning still receiving deltas. */
   isReasoningTailStreaming: boolean;
+  /** Non-null on the trailing chip when the turn is in a gap (`thinking` / `analyzing`)
+   *  so the single phase row absorbs the state in place instead of spawning a second line. */
+  tailLiveState: "thinking" | "analyzing" | null;
   displayDetail: DisplayDetail;
 }
 
-function ActivityChip({ rows, isReasoningTailStreaming, displayDetail }: ActivityChipProps) {
+function ActivityChip({
+  rows,
+  isReasoningTailStreaming,
+  tailLiveState,
+  displayDetail,
+}: ActivityChipProps) {
   const [open, setOpen] = useState(false);
   const toggle = useCallback(() => setOpen((v) => !v), []);
 
@@ -360,42 +384,63 @@ function ActivityChip({ rows, isReasoningTailStreaming, displayDetail }: Activit
     [allCalls, plugins],
   );
 
+  // When all smoothed tools are settled and no reasoning delta is streaming,
+  // a trailing `analyzing` or `thinking` state stays on this same row rather
+  // than jumping to a second line underneath.
+  const absorbedGap = group.tone !== "running" && !isReasoningTailStreaming ? tailLiveState : null;
+  const elapsed = useElapsedSeconds(absorbedGap);
+
   if (displayDetail === "quiet") return null;
 
-  // Reasoning-tail streaming counts as "running" for the chip even though
-  // no tool is in flight — the only piece of state the aggregator can't
-  // see on its own (it knows tools, not reasoning).
-  const tone: Tone = group.tone === "running" || isReasoningTailStreaming ? "running" : group.tone;
-  const head = chipHead(rows, group, isReasoningTailStreaming);
+  // Reasoning-tail streaming or absorbed post-tool analysis keeps the phase
+  // row live so there is always exactly one active indicator per phase.
+  const tone: Tone =
+    group.tone === "running" || isReasoningTailStreaming || absorbedGap !== null
+      ? "running"
+      : group.tone;
+  const head = chipHead(rows, group, isReasoningTailStreaming, absorbedGap);
   const isSingleRow = rows.length === 1;
 
   return (
-    <Disclosure
-      variant="turn-pill"
-      tone={tone}
-      expanded={open}
-      onToggle={toggle}
-      glyph={<HeadIcon tone={tone} />}
-      body={
-        isSingleRow ? (
-          <SingleRowBody row={smoothedRows[0]} shownPluginId={plugin?.id} />
-        ) : (
-          smoothedRows.map((row, idx) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: a segment's rows come from append-only blocks, so rows are only added at the end
-            <ActivityRowView key={`row:${idx}`} row={row} chipPluginId={plugin?.id} />
-          ))
-        )
-      }
-    >
-      <span className="turn-pill__label">{head.label}</span>
-      {head.subject && <span className="turn-pill__row-subject">· {head.subject}</span>}
-      {plugin && <PluginLabel plugin={plugin} />}
-      {head.countSuffix > 1 && <span className="turn-pill__row-count">×{head.countSuffix}</span>}
-      {tone !== "running" && head.totalMs != null && (
-        <span className="turn-pill__ms">· {formatDuration(head.totalMs)}</span>
+    <>
+      <Disclosure
+        variant="turn-pill"
+        tone={tone}
+        expanded={open}
+        onToggle={toggle}
+        glyph={<HeadIcon tone={tone} />}
+        body={
+          isSingleRow ? (
+            <SingleRowBody row={smoothedRows[0]} shownPluginId={plugin?.id} />
+          ) : (
+            smoothedRows.map((row, idx) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: a segment's rows come from append-only blocks, so rows are only added at the end
+              <ActivityRowView key={`row:${idx}`} row={row} chipPluginId={plugin?.id} />
+            ))
+          )
+        }
+      >
+        <span className="turn-pill__label">{head.label}</span>
+        {head.subject && <span className="turn-pill__row-subject">· {head.subject}</span>}
+        {plugin && <PluginLabel plugin={plugin} />}
+        {head.countSuffix > 1 && <span className="turn-pill__row-count">×{head.countSuffix}</span>}
+        {tone !== "running" && head.totalMs != null && (
+          <span className="turn-pill__ms">· {formatDuration(head.totalMs)}</span>
+        )}
+        {head.tokenLabel && <span className="turn-pill__ms">· {head.tokenLabel}</span>}
+        {absorbedGap !== null && elapsed >= ELAPSED_VISIBLE_AFTER_S && (
+          <span className="live-cursor__elapsed">{elapsed}s</span>
+        )}
+      </Disclosure>
+      {/* Keep one polite live region for the absorbed phase label so screen
+          readers still hear Thinking… / Analyzing… without announcing elapsed
+          seconds every tick. */}
+      {absorbedGap !== null && (
+        <span className="sr-only" role="status" aria-live="polite">
+          {head.label}
+        </span>
       )}
-      {head.tokenLabel && <span className="turn-pill__ms">· {head.tokenLabel}</span>}
-    </Disclosure>
+    </>
   );
 }
 
@@ -424,11 +469,30 @@ function chipHead(
   rows: ReadonlyArray<ActivityRow>,
   group: GroupDescription,
   isReasoningTailStreaming: boolean,
+  absorbedGap: "thinking" | "analyzing" | null,
 ): ChipHead {
   const totalReasoningChars = rows.reduce(
     (acc, r) => (r.kind === "reasoning" ? acc + r.text.length : acc),
     0,
   );
+
+  // Absorbed post-tool gap: update the single live row in place so the user
+  // sees Analyzing… (or Thinking…) without spawning a second row underneath.
+  if (absorbedGap !== null) {
+    const label =
+      absorbedGap === "thinking"
+        ? "Thinking…"
+        : group.object
+          ? `Analyzing ${group.object}…`
+          : "Analyzing…";
+    return {
+      label,
+      subject: null,
+      countSuffix: 0,
+      totalMs: null,
+      tokenLabel: null,
+    };
+  }
 
   // Pure reasoning — no tool calls in this segment.
   if (group.count === 0) {
@@ -875,12 +939,7 @@ function ToolWidgets({
 
 function HeadIcon({ tone }: { tone: Tone }) {
   if (tone === "running") {
-    return (
-      <Loader2
-        className="turn-pill__icon turn-pill__icon--running"
-        style={{ width: 12, height: 12 }}
-      />
-    );
+    return <span className="live-dot" aria-hidden />;
   }
   if (tone === "error") {
     return (

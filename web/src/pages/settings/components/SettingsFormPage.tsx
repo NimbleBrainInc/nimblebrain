@@ -104,7 +104,7 @@ function FeedbackMessage({
   const isSuccess = feedback.type === "success";
   return (
     <p
-      className={cn("text-sm", isSuccess ? "text-success dark:text-green-400" : "text-destructive")}
+      className={cn("text-sm", isSuccess ? "text-success" : "text-destructive")}
       role={isSuccess ? "status" : "alert"}
     >
       {feedback.message}

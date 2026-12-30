@@ -1385,7 +1385,7 @@ function PersonalStatus({ plugin }: { plugin: Plugin }) {
         aria-hidden
         className={cn(
           "h-2 w-2 shrink-0 rounded-full",
-          ready ? "bg-emerald-500" : "bg-muted-foreground/50",
+          ready ? "bg-success" : "bg-muted-foreground/50",
         )}
       />
       {label}

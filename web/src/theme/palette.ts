@@ -69,23 +69,23 @@ export const layout = {
  * values the Tailwind `@theme inline` block aliases as `--color-*`.
  */
 export const colors = {
-  background: ["#ffffff", "#141414"],
-  foreground: ["#09090b", "#ededed"],
-  card: ["#ffffff", "#1c1c1c"],
-  "card-foreground": ["#09090b", "#ededed"],
-  popover: ["#ffffff", "#1f1f1f"],
-  "popover-foreground": ["#09090b", "#ededed"],
-  // NimbleBrain Blue. The single accent: every primary action, focus ring, and
-  // live state. There is no second accent hue; status colors are the only
-  // other hues in the interface.
-  primary: ["#315EDB", "#799ff5"],
+  background: ["#ffffff", "#121215"],
+  foreground: ["#09090b", "#f4f4f6"],
+  card: ["#ffffff", "#1c1c21"],
+  "card-foreground": ["#09090b", "#f4f4f6"],
+  popover: ["#ffffff", "#222228"],
+  "popover-foreground": ["#09090b", "#f4f4f6"],
+  // NimbleBrain Electric Blue. The single accent: every primary action, focus
+  // ring, and live state. There is no second accent hue; status colors are the
+  // only other hues in the interface.
+  primary: ["#1433F9", "#709bff"],
   "primary-foreground": ["#ffffff", "#000000"],
-  secondary: ["#f4f4f5", "#262626"],
-  "secondary-foreground": ["#09090b", "#ededed"],
-  muted: ["#f4f4f5", "#262626"],
-  "muted-foreground": ["#5c5c66", "#a3a3a3"],
-  accent: ["#f4f4f5", "#262626"],
-  "accent-foreground": ["#09090b", "#ededed"],
+  secondary: ["#f4f4f5", "#26262d"],
+  "secondary-foreground": ["#09090b", "#f4f4f6"],
+  muted: ["#f4f4f5", "#26262d"],
+  "muted-foreground": ["#5c5c66", "#a6a6b0"],
+  accent: ["#f4f4f5", "#26262d"],
+  "accent-foreground": ["#09090b", "#f4f4f6"],
   destructive: ["#c02a24", "#f77970"],
   "destructive-foreground": ["#ffffff", "#000000"],
   // Translucent 10% tints of `foreground` and `destructive`, used as the chat
@@ -101,16 +101,16 @@ export const colors = {
   // reason the tint was mixed rather than fixed.
   //
   // The channels must track their source token. `contrast.test.ts` asserts that.
-  "foreground-tint": ["rgba(9, 9, 11, 0.1)", "rgba(237, 237, 237, 0.1)"],
+  "foreground-tint": ["rgba(9, 9, 11, 0.1)", "rgba(244, 244, 246, 0.1)"],
   "destructive-tint": ["rgba(192, 42, 36, 0.1)", "rgba(247, 121, 112, 0.1)"],
-  border: ["#e4e4e7", "#2b2b2b"],
-  input: ["#e4e4e7", "#333333"],
-  ring: ["#315EDB", "#799ff5"],
+  border: ["#e4e4e7", "#303038"],
+  input: ["#d4d4d8", "#3b3b46"],
+  ring: ["#1433F9", "#709bff"],
   success: ["#0f7a4f", "#3fbf85"],
   warning: ["#8a5f0a", "#e0aa3c"],
   processing: ["#6d3ecf", "#ab90ff"],
   "processing-light": ["#f0ecfd", "#211d38"],
-  "info-light": ["#eaf0ff", "#283041"],
+  "info-light": ["#eaf0ff", "#212a3d"],
   // Skill-scope tones for the Context Ledger — one hue per tier (org /
   // workspace / user / provided, which the ledger labels "connector").
   // Shell-only (no ext-apps projection); shape and
@@ -134,18 +134,18 @@ export const colors = {
   "chart-3": ["#b45309", "#f0a24a"],
   "chart-4": ["#7c3aed", "#b39afb"],
   "chart-5": ["#be185d", "#f27aa8"],
-  sidebar: ["#fafafa", "#181818"],
-  "sidebar-foreground": ["#5c5c66", "#a3a3a3"],
-  "sidebar-border": ["#e4e4e7", "#2b2b2b"],
-  "sidebar-hover": ["#f4f4f5", "#212121"],
+  sidebar: ["#fafafa", "#17171b"],
+  "sidebar-foreground": ["#5c5c66", "#a6a6b0"],
+  "sidebar-border": ["#e4e4e7", "#303038"],
+  "sidebar-hover": ["#f4f4f5", "#212128"],
   // The active sidebar row, as an opaque token so a brand can fill the row
   // with its highlight color. Light mode is `sidebar-foreground` at 10% over
   // `sidebar`; dark mode sets the row explicitly, a step above `sidebar-hover`.
-  "sidebar-active": ["#eaeaeb", "#2a2a2a"],
-  "sidebar-active-foreground": ["#09090b", "#ededed"],
+  "sidebar-active": ["#eaeaeb", "#2a2a33"],
+  "sidebar-active-foreground": ["#09090b", "#f4f4f6"],
   // The tooltip pill (`components/ui/tooltip.tsx`): a dark chip in both modes,
   // lifted off the black ground in dark mode so it still reads as a surface.
-  tooltip: ["#18181b", "#383838"],
+  tooltip: ["#18181b", "#383842"],
   "tooltip-foreground": ["#fafafa", "#fafafa"],
 } as const satisfies Record<string, Pair>;
 
@@ -155,11 +155,11 @@ export const colors = {
  * the ext-apps projection never hardcodes a value.
  */
 export const extOnlyColors = {
-  "background-tertiary": ["#f4f4f5", "#262626"],
+  "background-tertiary": ["#f4f4f5", "#26262d"],
   // Ext-apps only: `paletteToRootCss` emits `colors`, so the shell never sees
   // these. They reach embedded iframes via `paletteToExtAppsTokens`, which is
   // the only place they meet, and `contrast.test.ts` checks exactly that pair.
-  "text-tertiary": ["#6b6b73", "#8f8f8f"],
+  "text-tertiary": ["#6b6b73", "#9595a0"],
 } as const satisfies Record<string, Pair>;
 
 /**

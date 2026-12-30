@@ -80,7 +80,7 @@ const TRANSITION_STANDARD = "300ms cubic-bezier(0.33, 1, 0.68, 1)";
 const TRANSITION_FULLSCREEN = "350ms cubic-bezier(0.4, 0, 0.2, 1)";
 
 export function AppWithChat({ placement }: AppWithChatProps) {
-  const { panelState, openPanel, toggleFullscreen } = useChatPanelContext();
+  const { panelState, openPanel } = useChatPanelContext();
 
   const chat = useChatContext();
   const { chat: chatEnabled } = useChatConfigContext();
@@ -104,18 +104,6 @@ export function AppWithChat({ placement }: AppWithChatProps) {
       current && DELIVERIES_APPS.has(placement.serverName) ? offeredDeliveries(current) : undefined,
     [current, placement.serverName],
   );
-
-  // Collapse fullscreen when navigating to a different route
-  const prevPathnameRef = useRef(location.pathname);
-  const collapseFullscreen = useEffectEvent(() => {
-    if (panelState === "fullscreen") toggleFullscreen();
-  });
-  useEffect(() => {
-    if (location.pathname !== prevPathnameRef.current) {
-      prevPathnameRef.current = location.pathname;
-      collapseFullscreen();
-    }
-  }, [location.pathname]);
 
   // Deep-link: open chat from ?chat=<conversationId> on mount. Otherwise, on a
   // fresh page load, reopen the last-viewed conversation (per-tab, via

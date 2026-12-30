@@ -254,11 +254,6 @@ interface ConversationSlice {
   hydrated: boolean;
   lastActiveAt: number;
   snapshot: ChatSnapshot;
-  /** The unsent composer text and files. A draft belongs to the conversation
-   *  it was written in, not to the one composer the panel mounts, so switching
-   *  conversations mid-turn never carries it into another. Replaced, never
-   *  mutated, so `getDraft` hands React a stable reference between edits. */
-  draft: ComposerDraft;
 }
 
 /** What the composer holds before a send. */
@@ -518,6 +513,7 @@ type ResumeOutcome = "handled" | "drop" | "fallthrough";
 // ---------------------------------------------------------------------------
 
 const DRAFT_PREFIX = "draft:";
+const OVERVIEW_DRAFT_PREFIX = "overview:";
 let draftCounter = 0;
 
 export function freshDraftKey(): string {
@@ -527,6 +523,11 @@ export function freshDraftKey(): string {
 
 export function isDraftKey(key: string): boolean {
   return key.startsWith(DRAFT_PREFIX);
+}
+
+/** Deterministic draft slot key for a workspace Overview launcher composer. */
+export function overviewDraftKey(workspaceId: string): string {
+  return `${OVERVIEW_DRAFT_PREFIX}${workspaceId}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -549,13 +550,18 @@ export interface ChatStore {
   ensureSlice(key: string, opts?: { conversationId?: string | null }): void;
   getSnapshot(key: string): ChatSnapshot;
   subscribeSlice(key: string, cb: () => void): () => void;
-  /** The composer draft for a conversation (empty when it has none). On its
-   *  own channel, apart from `subscribeSlice`, so a keystroke notifies the
-   *  composer and not every transcript subscriber. */
+  /** The composer draft for a slot (empty when it has none). Stored outside
+   *  the LRU conversation slice cache and notified on its own channel, so
+   *  typing never allocates or pins a conversation slice, evicting idle
+   *  transcripts never loses typed text or attachments, and keystrokes notify
+   *  only the composer rather than transcript subscribers. */
   getDraft(key: string): ComposerDraft;
   subscribeDraft(key: string, cb: () => void): () => void;
-  /** Merge a patch into a conversation's draft, creating its slice if needed. */
+  /** Merge a patch into a composer slot's draft without touching the slice cache. */
   setDraft(key: string, patch: Partial<ComposerDraft>): void;
+  /** Bind the store to the signed-in user id, resetting all slices and drafts
+   *  whenever a different authenticated user takes ownership. */
+  syncUser(userId: string | undefined): void;
   markActive(key: string): void;
   markInactive(key: string): void;
   /** Send a message: start a server turn, then watch its stream. */
@@ -596,9 +602,17 @@ export function createChatStore(): ChatStore {
   const byKey = new Map<string, ConversationSlice>();
   const allSlices = new Set<ConversationSlice>();
   const listeners = new Map<string, Set<() => void>>();
-  const draftListeners = new Map<string, Set<() => void>>();
   const activeCounts = new Map<string, number>();
   const toolDoneListeners = new Set<(call: FinishedToolCall) => void>();
+
+  // Client-owned unsent drafts, decoupled from the LRU conversation slice
+  // cache so evicting idle transcripts never loses user input and typing never
+  // allocates or pins a conversation slice.
+  const drafts = new Map<string, ComposerDraft>();
+  const draftAliases = new Map<string, string>();
+  const draftReverseAliases = new Map<string, Set<string>>();
+  const draftListeners = new Map<string, Set<() => void>>();
+  let ownerUserId: string | undefined;
 
   // -- snapshot + notification --
 
@@ -621,25 +635,57 @@ export function createChatStore(): ChatStore {
     for (const cb of set) cb();
   }
 
-  function notifyDraft(slice: ConversationSlice): void {
-    for (const key of slice.keys) {
-      const set = draftListeners.get(key);
-      if (!set) continue;
-      for (const cb of set) cb();
-    }
+  function resolveDraftKey(key: string): string {
+    return draftAliases.get(key) ?? key;
   }
 
-  function hasDraft(slice: ConversationSlice): boolean {
-    return slice.draft.text.length > 0 || slice.draft.files.length > 0;
+  function fireDraftListeners(key: string): void {
+    const set = draftListeners.get(key);
+    if (!set) return;
+    for (const cb of set) cb();
+  }
+
+  function notifyDraftKey(canonical: string): void {
+    fireDraftListeners(canonical);
+    const aliases = draftReverseAliases.get(canonical);
+    if (!aliases) return;
+    for (const alias of aliases) fireDraftListeners(alias);
+  }
+
+  function getDraft(key: string): ComposerDraft {
+    return drafts.get(resolveDraftKey(key)) ?? EMPTY_DRAFT;
   }
 
   function setDraft(key: string, patch: Partial<ComposerDraft>): void {
-    ensureSlice(key);
-    const slice = byKey.get(key);
-    if (!slice) return;
-    const next = { ...slice.draft, ...patch };
-    slice.draft = next.text.length === 0 && next.files.length === 0 ? EMPTY_DRAFT : next;
-    notifyDraft(slice);
+    const canonical = resolveDraftKey(key);
+    const current = drafts.get(canonical) ?? EMPTY_DRAFT;
+    const next = { ...current, ...patch };
+    if (next.text.length === 0 && next.files.length === 0) {
+      if (!drafts.has(canonical)) return;
+      drafts.delete(canonical);
+    } else {
+      drafts.set(canonical, next);
+    }
+    notifyDraftKey(canonical);
+  }
+
+  function aliasDraft(fromKey: string, toKey: string): void {
+    if (fromKey === toKey) return;
+    draftAliases.set(fromKey, toKey);
+    let reverse = draftReverseAliases.get(toKey);
+    if (!reverse) {
+      reverse = new Set();
+      draftReverseAliases.set(toKey, reverse);
+    }
+    reverse.add(fromKey);
+    const carried = drafts.get(fromKey);
+    if (carried !== undefined) {
+      drafts.delete(fromKey);
+      if (!drafts.has(toKey)) drafts.set(toKey, carried);
+    }
+    if (carried !== undefined || drafts.has(toKey)) {
+      notifyDraftKey(toKey);
+    }
   }
 
   function commit(slice: ConversationSlice): void {
@@ -663,14 +709,13 @@ export function createChatStore(): ChatStore {
     allSlices.delete(slice);
   }
 
-  function evict(): void {
+  function evict(exclude?: ConversationSlice): void {
     if (allSlices.size <= MAX_SLICES) return;
     const idle = [...allSlices]
-      // A draft is the user's words, not a cache entry, so a conversation holding
-      // one is kept. Only slices with a conversation id qualify, the ones Recent
-      // can reopen: an unsent chat is reached through the panel's New chat, which
-      // the store cannot see, and exempting it would pin text nothing may reach.
-      .filter((s) => !s.isStreaming && !isActive(s) && !(s.conversationId !== null && hasDraft(s)))
+      // Pure LRU over server-backed conversation slices: active or streaming
+      // slices stay resident, and an incoming slice is never evicted during its
+      // own creation. Composer drafts live outside this cache and are untouched.
+      .filter((s) => s !== exclude && !s.isStreaming && !isActive(s))
       .sort((a, b) => a.lastActiveAt - b.lastActiveAt);
     let over = allSlices.size - MAX_SLICES;
     for (const s of idle) {
@@ -705,12 +750,11 @@ export function createChatStore(): ChatStore {
       hydrated: isDraftKey(key),
       lastActiveAt: Date.now(),
       snapshot: EMPTY_SNAPSHOT,
-      draft: EMPTY_DRAFT,
     };
     slice.snapshot = buildSnapshot(slice);
     byKey.set(key, slice);
     allSlices.add(slice);
-    evict();
+    evict(slice);
     return slice;
   }
 
@@ -731,6 +775,9 @@ export function createChatStore(): ChatStore {
 
   function aliasSlice(slice: ConversationSlice, conversationId: string): void {
     if (slice.keys.has(conversationId)) return;
+    for (const existingKey of slice.keys) {
+      aliasDraft(existingKey, conversationId);
+    }
     slice.keys.add(conversationId);
     byKey.set(conversationId, slice);
   }
@@ -1288,9 +1335,12 @@ export function createChatStore(): ChatStore {
     // (a turn is already running) leaves every word of it in place. Only the
     // text that went out is cleared: the caller may await between Enter and
     // here, and a draft edited in that gap is the next message, not this one.
-    if (slice.draft.text.trim() === params.text.trim()) {
-      slice.draft = EMPTY_DRAFT;
-      notifyDraft(slice);
+    const currentDraft = getDraft(key);
+    if (
+      currentDraft.text.trim() === params.text.trim() &&
+      (currentDraft.text.length > 0 || currentDraft.files.length > 0)
+    ) {
+      setDraft(key, EMPTY_DRAFT);
     }
 
     // Capture the send so retry can replay it verbatim (text + model + context).
@@ -1484,12 +1534,24 @@ export function createChatStore(): ChatStore {
     byKey.clear();
     allSlices.clear();
     activeCounts.clear();
+    drafts.clear();
+    draftAliases.clear();
+    draftReverseAliases.clear();
+    ownerUserId = undefined;
     for (const set of listeners.values()) {
       for (const cb of set) cb();
     }
     for (const set of draftListeners.values()) {
       for (const cb of set) cb();
     }
+  }
+
+  function syncUser(userId: string | undefined): void {
+    if (userId === undefined) return;
+    if (ownerUserId !== undefined && ownerUserId !== userId) {
+      reset();
+    }
+    ownerUserId = userId;
   }
 
   function closeAllConnections(): void {
@@ -1533,9 +1595,7 @@ export function createChatStore(): ChatStore {
     getSnapshot(key) {
       return byKey.get(key)?.snapshot ?? EMPTY_SNAPSHOT;
     },
-    getDraft(key) {
-      return byKey.get(key)?.draft ?? EMPTY_DRAFT;
-    },
+    getDraft,
     subscribeDraft(key, cb) {
       let set = draftListeners.get(key);
       if (!set) {
@@ -1551,6 +1611,7 @@ export function createChatStore(): ChatStore {
       };
     },
     setDraft,
+    syncUser,
     subscribeSlice(key, cb) {
       let set = listeners.get(key);
       if (!set) {
@@ -1574,6 +1635,12 @@ export function createChatStore(): ChatStore {
       const n = (activeCounts.get(key) ?? 0) - 1;
       if (n <= 0) activeCounts.delete(key);
       else activeCounts.set(key, n);
+      if (allSlices.size > MAX_SLICES) {
+        const released = byKey.get(key);
+        if (released && !released.isStreaming && !isActive(released)) {
+          removeSlice(released);
+        }
+      }
     },
     sendTurn,
     loadConversation,

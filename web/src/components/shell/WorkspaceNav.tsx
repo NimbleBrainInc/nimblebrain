@@ -494,23 +494,24 @@ function AppLink({
   return (
     <div className="group/app relative">
       {link}
-      <button
-        type="button"
-        onClick={onTogglePin}
-        aria-label={pinned ? `Unpin ${label}` : `Pin ${label} to the top`}
-        aria-pressed={pinned}
-        title={pinned ? "Unpin" : "Pin to top"}
-        data-testid="sidebar-workspace-app-pin"
-        data-app-route={serverName}
-        className={cn(
-          "absolute top-1/2 right-1 -translate-y-1/2 rounded-xs p-1 transition-opacity",
-          "hover:bg-sidebar-foreground/10 hover:text-foreground",
-          "focus-visible:opacity-100 group-hover/app:opacity-100 [@media(pointer:coarse)]:opacity-100",
-          pinned ? "opacity-60" : "opacity-0",
-        )}
-      >
-        <Pin className={cn("size-3", pinned && "fill-current")} aria-hidden="true" />
-      </button>
+      <Tooltip label={pinned ? "Unpin" : "Pin to top"} side="right">
+        <button
+          type="button"
+          onClick={onTogglePin}
+          aria-label={pinned ? `Unpin ${label}` : `Pin ${label} to the top`}
+          aria-pressed={pinned}
+          data-testid="sidebar-workspace-app-pin"
+          data-app-route={serverName}
+          className={cn(
+            "absolute top-1/2 right-1 -translate-y-1/2 rounded-xs p-1 transition-opacity",
+            "hover:bg-sidebar-foreground/10 hover:text-foreground",
+            "focus-visible:opacity-100 group-hover/app:opacity-100 [@media(pointer:coarse)]:opacity-100",
+            pinned ? "opacity-60" : "opacity-0",
+          )}
+        >
+          <Pin className={cn("size-3", pinned && "fill-current")} aria-hidden="true" />
+        </button>
+      </Tooltip>
     </div>
   );
 }

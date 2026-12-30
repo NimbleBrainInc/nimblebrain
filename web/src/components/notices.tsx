@@ -61,7 +61,7 @@ const LEVELS: Record<
     timeout: 6000,
     priority: "low",
     icon: Info,
-    surface: "bg-info-light border-primary/30",
+    surface: "bg-info-light border-primary/20",
     iconClass: "text-primary",
   },
   warning: {

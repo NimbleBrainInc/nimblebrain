@@ -316,8 +316,8 @@ function PolicyButton({
   // it's clickable.
   const activeCls =
     variant === "allow"
-      ? "border-emerald-500/60 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-      : "border-rose-500/60 bg-rose-500/10 text-rose-600 dark:text-rose-400";
+      ? "border-success/60 bg-success/10 text-success"
+      : "border-destructive/60 bg-destructive/10 text-destructive";
   const inactiveCls = "border-border text-muted-foreground hover:bg-muted hover:text-foreground";
   return (
     <button
