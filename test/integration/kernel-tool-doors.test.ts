@@ -75,6 +75,17 @@ const NEEDS_ORG_ADMIN = {
   requires: ["org-admin"],
 };
 
+/**
+ * What `list` answers an org admin. The handler's own refusal is not an error
+ * result, so the list is what shows the door admitted the call and it ran.
+ */
+const LISTS_BOTH_WORKSPACES = {
+  workspaces: expect.arrayContaining([
+    expect.objectContaining({ id: ADMIN_WS }),
+    expect.objectContaining({ id: MEMBER_WS }),
+  ]),
+};
+
 const testDir = join(tmpdir(), `nb-kernel-tool-doors-${Date.now()}`);
 let runtime: Runtime;
 let handle: ServerHandle;
@@ -245,6 +256,7 @@ describe("the /mcp/<wsId> door", () => {
 
       const allowed = await orgAdmin.callTool(list);
       expect(allowed.isError).toBeFalsy();
+      expect(allowed.structuredContent).toMatchObject(LISTS_BOTH_WORKSPACES);
     } finally {
       await member.close();
       await orgAdmin.close();
@@ -270,6 +282,7 @@ describe("the REST tools/call door in a workspace", () => {
 
     const allowed = await restCall(MEMBER_WS, list);
     expect(allowed.isError).toBe(false);
+    expect(allowed.structuredContent).toMatchObject(LISTS_BOTH_WORKSPACES);
   });
 
   // `nb__status` states a table by case (`jobs` needs an org admin), and its
