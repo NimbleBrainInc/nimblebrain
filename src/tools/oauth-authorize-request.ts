@@ -78,7 +78,7 @@ function removePromptValue(url: URL, value: string): void {
 
 /**
  * Ask an OpenID Connect server to authenticate the person again (`login` in
- * `prompt`, OIDC Core §3.1.2.1), and say why not when it does not. An
+ * `prompt`, OIDC Core §3.1.2.1), and say whether it was asked. An
  * authorization server keeps its own browser session, which Sign out and
  * Remove cannot end, so a request without it signs the person back in as the
  * account they left, on a consent screen that may offer no other.

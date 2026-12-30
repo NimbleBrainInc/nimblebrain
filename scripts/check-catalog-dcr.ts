@@ -50,8 +50,9 @@
  * the prompt report shows the answer without the fresh login beside it when
  * the two differ.
  *
- * Every vendor is left holding one registered client, as it is after any
- * sign-in that is not finished.
+ * A vendor sign-in registers with is left holding that client, as it is after
+ * any sign-in that is not finished. One that takes the client metadata
+ * document holds nothing.
  *
  * Network-dependent by design — NOT part of `bun run verify` (which is
  * offline). The production catalog lives in the deploy repo, so the automated
@@ -87,7 +88,7 @@ import {
   buildRemoteConnectorRef,
   validateRemoteOAuthInstall,
 } from "../src/tools/connector-tools.ts";
-import { setCredentialStore } from "../src/tools/credential-store.ts";
+import { getCredentialStore, setCredentialStore } from "../src/tools/credential-store.ts";
 import {
   createCredentialStore,
   registerBuiltinCredentialStoreBackends,
@@ -319,7 +320,10 @@ export function formatStatus(r: CheckResult): string {
 export interface Probe {
   /** Run the probe steps against one of the entries the probe was opened with. */
   check(s: ServerDetail): Promise<CheckResult>;
-  /** Remove the work directory and put back what opening the probe set. */
+  /**
+   * Remove the work directory and the catalog the runtime read from, and put
+   * back the credential store that was installed before, when one was.
+   */
   close(): void;
 }
 
@@ -341,6 +345,7 @@ export function openProbe(
 ): Probe {
   const workDir = mkdtempSync(join(tmpdir(), "nb-catalog-probe-"));
   mkdirSync(join(workDir, "workspaces", PROBE_WORKSPACE), { recursive: true });
+  const storeBefore = getCredentialStore();
   registerBuiltinCredentialStoreBackends();
   setCredentialStore(createCredentialStore({ workDir }));
 
@@ -355,6 +360,7 @@ export function openProbe(
     check: (s) => checkEntryIn({ lifecycle, workDir, redirectUri, clientMetadataUrl }, s),
     close: () => {
       setInBandAuthErrorsCatalog(null);
+      if (storeBefore) setCredentialStore(storeBefore);
       rmSync(workDir, { recursive: true, force: true });
     },
   };
@@ -543,7 +549,7 @@ async function checkLink(
       return next === null ? undefined : new URL(next);
     },
   };
-  if (answer.challenged) readChallenged(result, check);
+  if (answer.challenged) readChallenged(result, check, walked);
   else if (took(answer, redirectUri)) await readTaken(result, check, walked);
   else await readRefused(result, check, answer);
 }
@@ -553,12 +559,21 @@ async function checkLink(
  * For a registered client, registration already accepted the redirect URI,
  * which is the step most allowlists check.
  */
-function readChallenged(result: CheckResult, check: LinkCheck): void {
+function readChallenged(result: CheckResult, check: LinkCheck, walked: Walked): void {
   result.pass = true;
   result.unverified =
     check.presented === "our redirect URI"
       ? "/authorize is behind a bot challenge, so the redirect check is unverified"
       : "/authorize is behind a bot challenge, so the document and redirect check is unverified";
+  if (walked.leftOut.includes("fresh-login")) {
+    // The vendor refused `login` and the challenge met the link without it.
+    result.prompt = promptCheck(
+      check,
+      "unverified",
+      "refused with invalid_request, and the link without it is behind a bot challenge",
+    );
+    return;
+  }
   result.prompt = check.withoutLogin()
     ? promptCheck(check, "unverified", "/authorize is behind a bot challenge")
     : notAsked(check.s, check.sent);
@@ -621,19 +636,31 @@ async function readRefused(
 function notAsked(s: ServerDetail, sent: string | undefined): PromptCheck {
   const meta = getNimbleBrainConnectorMeta(s);
   const own = meta?.additionalAuthorizationParams?.prompt;
+  const carried = sent?.split(" ") ?? [];
+  const scopes = meta?.requiredScopes ?? [];
   let detail: string;
   if (own !== undefined) detail = `the entry's own prompt=${own} is on the link`;
-  else if (meta?.requiredScopes?.length) detail = "requiredScopes leave out openid";
-  else detail = "the server does not advertise openid";
+  else if (carried.includes("none") || carried.includes("login")) {
+    detail = `the link already carries prompt=${sent}`;
+  } else if (scopes.length > 0) {
+    detail = scopes.includes("openid")
+      ? "sign-in added no login"
+      : "requiredScopes leave out openid";
+  } else detail = "the server does not advertise openid";
   return { ...(sent !== undefined ? { sent } : {}), outcome: "not-asked", detail };
 }
 
 /**
  * Send `link` and go on as sign-in does. A redirect back to our callback that
- * carries an error is handed to the flow the `state` on it names, as the
- * callback hands it (`takeFallback`): the flow answers with its next link,
- * without what the vendor refused, or with none. The probe sends that link
- * too, and returns the last answer with what was left out.
+ * carries an error is handed to the link's flow, as the callback hands it
+ * (`takeFallback`): the flow answers with its next link, without what the
+ * vendor refused, or with none. The probe sends that link too, and returns the
+ * last answer with what was left out.
+ *
+ * The probe is the browser that started this one sign-in, so only a redirect
+ * that names this link's `state` reaches the flow. The callback refuses one
+ * from a browser its flow is not bound to, and every entry's flow is pending
+ * here at once: a vendor that hands back another's `state` must not move it.
  */
 async function sendAsSignIn(link: URL, redirectUri: string): Promise<Walked> {
   const leftOut: Walked["leftOut"] = [];
@@ -641,8 +668,9 @@ async function sendAsSignIn(link: URL, redirectUri: string): Promise<Walked> {
   for (;;) {
     const answer = await sendAuthorize(request);
     const refusal = redirectError(answer, redirectUri);
-    const state = answer.location?.searchParams.get("state");
-    const next = refusal?.toCallback && state ? takeFallback(state, refusal.error) : null;
+    const state = request.searchParams.get("state");
+    const named = state !== null && answer.location?.searchParams.get("state") === state;
+    const next = refusal?.toCallback && named ? takeFallback(state, refusal.error) : null;
     if (next === null) return { answer, leftOut };
     const retry = new URL(next);
     const hadLogin = (request.searchParams.get("prompt") ?? "").split(" ").includes("login");

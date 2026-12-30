@@ -390,7 +390,7 @@ describe("WorkspaceOAuthProvider — Track A: pre-registered client + scopes + e
       serverName: "granola",
       callbackUrl: CALLBACK,
     });
-    expect(p.clientMetadata.client_name).toBe("NimbleBrain (Engineering Team)");
+    expect(p.clientMetadata.client_name).toBe("NimbleBrain - Engineering Team");
   });
 
   it("clientMetadata.client_name falls back to the raw wsId when no ownerDisplayName", () => {
@@ -399,7 +399,7 @@ describe("WorkspaceOAuthProvider — Track A: pre-registered client + scopes + e
       serverName: "granola",
       callbackUrl: CALLBACK,
     });
-    expect(p.clientMetadata.client_name).toBe("NimbleBrain (ws_007f28a694754d35)");
+    expect(p.clientMetadata.client_name).toBe("NimbleBrain - ws 007f28a694754d35");
   });
 
   it("clientMetadata.client_name uses ownerDisplayName for user-scoped owners too", () => {
@@ -409,7 +409,33 @@ describe("WorkspaceOAuthProvider — Track A: pre-registered client + scopes + e
       serverName: "granola",
       callbackUrl: CALLBACK,
     });
-    expect(p.clientMetadata.client_name).toBe("NimbleBrain (Mat's Workspace)");
+    expect(p.clientMetadata.client_name).toBe("NimbleBrain - Mat s Workspace");
+  });
+
+  it("clientMetadata.client_name holds only letters, digits, spaces and hyphens, which a vendor's registration may require", () => {
+    const named = (ownerDisplayName: string | undefined, brand = "NimbleBrain") =>
+      new WorkspaceOAuthProvider({
+        owner: { type: "user", userId: "user_01ABCDEF" },
+        ...(ownerDisplayName ? { ownerDisplayName } : {}),
+        clientIdentity: { name: brand },
+        serverName: "granola",
+        callbackUrl: CALLBACK,
+      }).clientMetadata.client_name ?? "";
+    for (const name of [
+      named("R&D (EMEA) / Sales_Ops: Q4!"),
+      named(undefined),
+      named("Team", "Acme, Inc."),
+      named("Café Zürich"),
+    ]) {
+      expect(name).toMatch(/^[\p{L}\p{N} -]+$/u);
+    }
+    expect(named("R&D (EMEA) / Sales_Ops: Q4!")).toBe("NimbleBrain - R D EMEA Sales Ops Q4");
+    expect(named(undefined)).toBe("NimbleBrain - user user 01ABCDEF");
+    expect(named("Team", "Acme, Inc.")).toBe("Acme Inc - Team");
+    // Letters of any script stay: the name is for a person to read.
+    expect(named("Café Zürich")).toBe("NimbleBrain - Café Zürich");
+    // A name that is all punctuation leaves the brand alone, with no dangling separator.
+    expect(named("***")).toBe("NimbleBrain");
   });
 
   it("clientMetadata carries NimbleBrain client_uri + logo_uri for consent-screen branding", () => {
@@ -436,7 +462,7 @@ describe("WorkspaceOAuthProvider — Track A: pre-registered client + scopes + e
       serverName: "granola",
       callbackUrl: CALLBACK,
     });
-    expect(p.clientMetadata.client_name).toBe("ACME (Engineering Team)");
+    expect(p.clientMetadata.client_name).toBe("ACME - Engineering Team");
     expect(p.clientMetadata.client_uri).toBe("https://acme.example");
     expect(p.clientMetadata.logo_uri).toBe("https://static.example.com/brands/acme/mark-128.png");
   });
@@ -448,7 +474,7 @@ describe("WorkspaceOAuthProvider — Track A: pre-registered client + scopes + e
       serverName: "granola",
       callbackUrl: CALLBACK,
     });
-    expect(p.clientMetadata.client_name).toBe("ACME (ws_test)");
+    expect(p.clientMetadata.client_name).toBe("ACME - ws test");
     expect("client_uri" in p.clientMetadata).toBe(false);
     expect("logo_uri" in p.clientMetadata).toBe(false);
   });

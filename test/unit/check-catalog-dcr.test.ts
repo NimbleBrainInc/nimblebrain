@@ -1,16 +1,23 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   checkEntry,
   formatPromptCheck,
   formatStatus,
   isBotChallenge,
+  openProbe,
   selectDcrEntries,
 } from "../../scripts/check-catalog-dcr.ts";
 import { readCatalogServers } from "../../src/connectors/catalog/read.ts";
-import { _clearAll } from "../../src/tools/oauth-flow-registry.ts";
+import { getCredentialStore } from "../../src/tools/credential-store.ts";
+import { _clearAll, register as registerFlow } from "../../src/tools/oauth-flow-registry.ts";
 import { CONNECTOR_FIXTURE_DIR } from "../helpers/connector-fixtures.ts";
-import { resetTestCredentialStore } from "../helpers/credential-store.ts";
+import {
+  installTestCredentialStore,
+  resetTestCredentialStore,
+} from "../helpers/credential-store.ts";
 
 /**
  * Offline coverage for the DCR rot-detector's entry selection. The
@@ -437,6 +444,67 @@ describe("check-catalog-dcr checkEntry with the sign-in prompt", () => {
     },
   );
 
+  test("a refusal that names another pending sign-in's state does not move that sign-in", async () => {
+    // Every entry's flow is pending at once. A vendor that hands back one that
+    // is not this link's must not get that flow's next link credited to it.
+    let asked = 0;
+    const other = registerFlow(
+      "another-entrys-state",
+      { kind: "workspace", wsId: "ws_0076759dbbe19fcc" },
+      "another-entry",
+      60_000,
+      () => {
+        asked++;
+        return `${ISSUER}/authorize?state=another-entrys-state`;
+      },
+    );
+    other.catch(() => {});
+    const v = vendor({
+      scopes: OIDC,
+      authorize: (request) =>
+        request.searchParams.get("state") === "another-entrys-state"
+          ? login()
+          : refusal("invalid_request", request, "another-entrys-state"),
+    });
+    const r = await probe(v);
+    expect(asked).toBe(0);
+    expect(r.pass).toBe(false);
+    expect(v.seen.authorize.map((u) => u.searchParams.get("state"))).not.toContain(
+      "another-entrys-state",
+    );
+  });
+
+  test("a refused login whose retry meets a bot challenge is unverified, not unasked", async () => {
+    const v = vendor({
+      authorize: (request) =>
+        request.searchParams.has("prompt")
+          ? refusal("invalid_request", request)
+          : new Response("challenge", { status: 403, headers: { "cf-mitigated": "challenge" } }),
+    });
+    const r = await probe(v, entryWith({ requiredScopes: ["read", "openid"] }));
+    expect(v.prompts()).toEqual(["login", null]);
+    expect(r.pass).toBe(true);
+    expect(r.prompt).toEqual({
+      sent: "login",
+      outcome: "unverified",
+      detail: "refused with invalid_request, and the link without it is behind a bot challenge",
+    });
+  });
+
+  test("an authorize endpoint that already carries a prompt is not asked, and the report says why", async () => {
+    const v = vendor({
+      scopes: OIDC,
+      metadata: { authorization_endpoint: `${ISSUER}/authorize?prompt=none` },
+    });
+    const r = await probe(v);
+    expect(v.prompts()).toEqual(["none"]);
+    expect(r.prompt).toEqual({
+      sent: "none",
+      outcome: "not-asked",
+      detail: "the link already carries prompt=none",
+    });
+  });
+
   test("another error back for login alone fails the entry: sign-in does not go on from it", async () => {
     const v = vendor({
       scopes: OIDC,
@@ -570,6 +638,16 @@ describe("check-catalog-dcr checkEntry with the identity scopes sign-in adds", (
   });
 });
 
+describe("check-catalog-dcr openProbe", () => {
+  test("closing puts back the credential store that was installed before", async () => {
+    const mine = installTestCredentialStore(mkdtempSync(join(tmpdir(), "nb-probe-store-")));
+    const opened = openProbe([entryWith()], REDIRECT);
+    expect(getCredentialStore()).not.toBe(mine);
+    opened.close();
+    expect(getCredentialStore()).toBe(mine);
+  });
+});
+
 describe("check-catalog-dcr report lines", () => {
   const base = {
     name: "com.example/mcp",
@@ -653,6 +731,23 @@ describe("check-catalog-dcr checkEntry with a client metadata document", () => {
     expect(r.pass).toBe(false);
     expect(r.failureReason).toStartWith("sign-in could not start: ");
     expect(v.seen.register).toBe(1);
+  });
+
+  test("with no document given, the instance's own document is not presented in its place", async () => {
+    // An instance with an https public origin serves a document of its own, which
+    // sign-in presents by default. The probe signs in as the client it was given.
+    const before = process.env.NB_PUBLIC_ORIGIN;
+    process.env.NB_PUBLIC_ORIGIN = "https://prod.example.com";
+    try {
+      const v = vendor({ metadata: { client_id_metadata_document_supported: true } });
+      const r = await probe(v);
+      expect(r.client).toBe("registered");
+      expect(v.seen.register).toBe(1);
+      expect(clientIds(v)).toEqual(["probe-client"]);
+    } finally {
+      if (before === undefined) delete process.env.NB_PUBLIC_ORIGIN;
+      else process.env.NB_PUBLIC_ORIGIN = before;
+    }
   });
 
   test("a vendor that does not advertise support registers even when a document is given", async () => {

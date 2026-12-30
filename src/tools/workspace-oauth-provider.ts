@@ -100,9 +100,9 @@ export interface WorkspaceOAuthProviderOptions {
    */
   owner: OAuthOwnerContext;
   /**
-   * Human-readable label for the owner, used verbatim in the OAuth
-   * `client_name` the vendor renders on its consent screen ("<brand name>
-   * (<ownerDisplayName>) would like access…"). When omitted, the provider
+   * Human-readable label for the owner, used in the OAuth `client_name` the
+   * vendor renders on its consent screen ("<brand name> - <ownerDisplayName>
+   * would like access…", see `registeredClientName`). When omitted, the provider
    * falls back to the raw owner id (`owner.wsId` / `user:<userId>`), which
    * is an opaque token the end user can't read and a tenant identifier we'd
    * rather not hand a third party. Callers resolve this from the
@@ -260,6 +260,22 @@ function canonicalEndpoint(u: URL): string {
   const origin = u.origin.toLowerCase();
   const path = u.pathname.replace(/\/+$/, "") || "/";
   return `${origin}${path}`;
+}
+
+/**
+ * The `client_name` a dynamic registration sends: the brand, then the owner the
+ * client acts for, as a vendor's consent screen shows them. Letters, digits,
+ * spaces and hyphens only. A vendor's registration may refuse any other
+ * character (`invalid_client_metadata`), and a client that cannot register is
+ * a connector nobody can connect. Anything else becomes a space.
+ */
+export function registeredClientName(brand: string, owner: string): string {
+  const plain = (part: string) =>
+    part
+      .replace(/[^\p{L}\p{N} -]+/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  return [plain(brand), plain(owner)].filter(Boolean).join(" - ");
 }
 
 /**
@@ -756,7 +772,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
       this.ownerDisplayName ??
       (this.owner.type === "workspace" ? this.owner.wsId : `user:${this.owner.userId}`);
     const meta: OAuthClientMetadata = {
-      client_name: `${this.clientIdentity.name} (${ownerLabel})`,
+      client_name: registeredClientName(this.clientIdentity.name, ownerLabel),
       ...(this.clientIdentity.clientUri ? { client_uri: this.clientIdentity.clientUri } : {}),
       ...(this.clientIdentity.logoUri ? { logo_uri: this.clientIdentity.logoUri } : {}),
       redirect_uris: [this.callbackUrl],
