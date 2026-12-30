@@ -16,6 +16,7 @@ import { join } from "node:path";
 import type { ApiErrorBody, ChatStartResponse } from "../../src/api/schemas/responses.ts";
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
+import { ChatRoleRequiredError } from "../../src/runtime/errors.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
@@ -121,6 +122,18 @@ describe("starting a chat", () => {
     expect((await readJson<ApiErrorBody>(res)).error).toBe("permission_denied");
     expect(await fileCount(UNKNOWN_ROLE_WS)).toBe(files);
     expect(await conversationCount(UNKNOWN_ROLE_WS)).toBe(conversations);
+  });
+
+  it("is refused at the runtime's door too, for a caller that is not the route", async () => {
+    const before = await conversationCount(UNKNOWN_ROLE_WS);
+    await expect(
+      runtime.startTurn({
+        message: "hello",
+        workspaceId: UNKNOWN_ROLE_WS,
+        identity: DEV_IDENTITY,
+      }),
+    ).rejects.toBeInstanceOf(ChatRoleRequiredError);
+    expect(await conversationCount(UNKNOWN_ROLE_WS)).toBe(before);
   });
 });
 
