@@ -13,6 +13,11 @@
  * org admin governs them without being a member. Reading the roster is open
  * to every member (`canReadWorkspaceMembers`).
  *
+ * Every rule here is one question, `can`: does this person's seat in this
+ * workspace carry a role that holds the permission (ADR-0092). The named
+ * helpers below ask it for the permission their callers mean and keep the
+ * wording those callers show.
+ *
  * Pure (no I/O): callers fetch the `Workspace` and pass it in. The
  * structured `WorkspaceWriteDecision` lets each call site adapt to its own
  * return convention (`PermissionDecision`, `ToolResult`, or `boolean`).
@@ -20,53 +25,95 @@
 
 import type { UserIdentity } from "../identity/provider.ts";
 import { ORG_ADMIN_ROLES } from "../identity/types.ts";
-import type { Workspace } from "./types.ts";
+import { baseRoleHolds, baseRoleOfSeat, type Permission } from "./permissions.ts";
+import type { Workspace, WorkspaceMember } from "./types.ts";
 
 /** Outcome of a workspace-scoped write authorization check. */
 export type WorkspaceWriteDecision = { allowed: true } | { allowed: false; reason: string };
 
+/** Why `can` refused. Each caller words its own message from this. */
+export type AccessRefusal =
+  | "unauthenticated"
+  | "no_workspace"
+  | "not_member"
+  | "missing_permission";
+
+/** Outcome of `can`. */
+export type AccessDecision = { allowed: true } | { allowed: false; refusal: AccessRefusal };
+
+/**
+ * Whether the role on a seat holds `permission`. A role the kernel does not
+ * know holds nothing.
+ *
+ * For rules about a roster itself, such as keeping someone on it who can
+ * manage it. A rule about what a person may do asks `can`.
+ */
+export function seatHolds(seat: Pick<WorkspaceMember, "role">, permission: Permission): boolean {
+  const role = baseRoleOfSeat(seat.role);
+  return role !== null && baseRoleHolds(role, permission);
+}
+
+/**
+ * Decide whether `identity` holds `permission` in `ws`: they are seated
+ * there, and the role on their seat holds it.
+ *
+ * `orgRole` is never consulted. What the org role governs in a workspace, its
+ * roster and its name, is decided by `canManageWorkspaceMembers`.
+ */
+export function can(
+  identity: Pick<UserIdentity, "id"> | null | undefined,
+  ws: Workspace | null | undefined,
+  permission: Permission,
+): AccessDecision {
+  if (!identity) return { allowed: false, refusal: "unauthenticated" };
+  if (!ws) return { allowed: false, refusal: "no_workspace" };
+
+  // Fail closed on a malformed workspace record: a non-array `members`
+  // is treated as "no members" → not a member → deny, rather than
+  // throwing. Preserves the defensive posture authorization helpers need.
+  if (!Array.isArray(ws.members)) return { allowed: false, refusal: "not_member" };
+
+  const seat = ws.members.find((m) => m.userId === identity.id);
+  if (!seat) return { allowed: false, refusal: "not_member" };
+  if (!seatHolds(seat, permission)) return { allowed: false, refusal: "missing_permission" };
+  return { allowed: true };
+}
+
 /**
  * Decide whether `identity` may perform a workspace-scoped write in `ws`.
  *
- * Allowed only when the user is a workspace member with `role === "admin"`.
- * `orgRole` is deliberately never consulted — there is no org-admin bypass
- * for workspace-scoped writes.
+ * Allowed only when the user holds `workspace:manage` there, which of the
+ * roles a seat stores is `admin`. `orgRole` is deliberately never consulted:
+ * there is no org-admin bypass for workspace-scoped writes.
  */
 export function canWriteWorkspaceScoped(
   identity: Pick<UserIdentity, "id"> | null | undefined,
   ws: Workspace | null | undefined,
 ): WorkspaceWriteDecision {
-  if (!identity) {
-    return { allowed: false, reason: "Not authenticated" };
+  const decision = can(identity, ws, "workspace:manage");
+  if (decision.allowed) return decision;
+  switch (decision.refusal) {
+    case "unauthenticated":
+      return { allowed: false, reason: "Not authenticated" };
+    case "no_workspace":
+      return { allowed: false, reason: "Workspace not found" };
+    case "not_member":
+      return { allowed: false, reason: `Not a member of workspace "${ws?.id}"` };
+    case "missing_permission":
+      return {
+        allowed: false,
+        reason: `Workspace-scope writes require workspace admin in "${ws?.id}"`,
+      };
   }
-  if (!ws) {
-    return { allowed: false, reason: "Workspace not found" };
-  }
-
-  // Fail closed on a malformed workspace record: a non-array `members`
-  // is treated as "no members" → not a member → deny, rather than
-  // throwing. Preserves the defensive posture authorization helpers need.
-  if (!Array.isArray(ws.members)) {
-    return { allowed: false, reason: `Not a member of workspace "${ws.id}"` };
-  }
-
-  const member = ws.members.find((m) => m.userId === identity.id);
-  if (!member) {
-    return { allowed: false, reason: `Not a member of workspace "${ws.id}"` };
-  }
-  if (member.role !== "admin") {
-    return {
-      allowed: false,
-      reason: `Workspace-scope writes require workspace admin in "${ws.id}"`,
-    };
-  }
-
-  return { allowed: true };
 }
 
 /**
- * Decide whether `identity` may manage `ws`'s membership: list, add, remove,
- * and change the role of its members.
+ * Decide whether `identity` may manage `ws`'s membership (list, add, remove,
+ * and change the role of its members) and rename it.
+ *
+ * A workspace's name, like its roster, is governance rather than content, so
+ * one rule decides both. Its connector list stays with org admins
+ * (`manage_workspaces update` with `connectors`).
  *
  * Membership is access governance, not workspace content, so it is decided at
  * org scope as well as workspace scope: an org admin may manage the
@@ -86,19 +133,13 @@ export function canManageWorkspaceMembers(
   return canWriteWorkspaceScoped(identity, ws);
 }
 
-/**
- * Decide whether `identity` may rename `ws`.
- *
- * A workspace's name, like its roster, is governance rather than content: the
- * workspace's own admins and an org admin decide it, as they decide who
- * belongs. So the rule is `canManageWorkspaceMembers`'. Its connector list stays
- * with org admins (`manage_workspaces update` with `connectors`).
- */
-export function canRenameWorkspace(
-  identity: Pick<UserIdentity, "id" | "orgRole"> | null | undefined,
+/** Whether `identity` has a seat in `ws`, whatever role is on it. */
+export function isSeated(
+  identity: Pick<UserIdentity, "id"> | null | undefined,
   ws: Workspace | null | undefined,
-): WorkspaceWriteDecision {
-  return canManageWorkspaceMembers(identity, ws);
+): boolean {
+  if (!identity || !ws || !Array.isArray(ws.members)) return false;
+  return ws.members.some((m) => m.userId === identity.id);
 }
 
 /**
@@ -116,8 +157,6 @@ export function canReadWorkspaceMembers(
   if (!identity) return { allowed: false, reason: "Not authenticated" };
   if (!ws) return { allowed: false, reason: "Workspace not found" };
   if (ORG_ADMIN_ROLES.has(identity.orgRole)) return { allowed: true };
-  if (Array.isArray(ws.members) && ws.members.some((m) => m.userId === identity.id)) {
-    return { allowed: true };
-  }
+  if (isSeated(identity, ws)) return { allowed: true };
   return { allowed: false, reason: `Not a member of workspace "${ws.id}"` };
 }

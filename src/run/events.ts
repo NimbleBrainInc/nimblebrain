@@ -525,6 +525,12 @@ export const ConnectorUninstalledPayload = Type.Object({
 });
 export type ConnectorUninstalledPayload = Static<typeof ConnectorUninstalledPayload>;
 
+/** A workspace's UI placements changed outside an install or uninstall (a catalog refresh). */
+export const PlacementsChangedPayload = Type.Object({
+  wsId: Type.String(),
+});
+export type PlacementsChangedPayload = Static<typeof PlacementsChangedPayload>;
+
 /**
  * A person turned their personal connector on or off in a workspace: the
  * stored grant changed. The grant is that person's own, so the event names
@@ -782,6 +788,7 @@ export interface RunEventPayloads {
   "context.assembled": ContextAssembledPayload & { runId: string };
   "connector.installed": ConnectorInstalledPayload;
   "connector.uninstalled": ConnectorUninstalledPayload;
+  "placements.changed": PlacementsChangedPayload;
   /**
    * A personal connector's grant into a workspace changed (`grant_connector`,
    * `revoke_connector`, a personal disconnect's revokes, an identity install

@@ -451,6 +451,14 @@ export class ConnectorLifecycleManager {
     return this.instances.delete(`${serverName}|${wsId}`);
   }
 
+  /** Update an existing instance's host UI metadata (workspace-scoped). */
+  setInstanceUi(serverName: string, wsId: string, ui: ConnectorUiMeta | null): boolean {
+    const instance = this.instances.get(`${serverName}|${wsId}`);
+    if (!instance) return false;
+    instance.ui = ui;
+    return true;
+  }
+
   // ---- Connector skills -------------------------------------------
 
   /**

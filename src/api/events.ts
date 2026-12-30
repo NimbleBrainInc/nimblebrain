@@ -75,6 +75,7 @@ const SSE_ROUTES: { [K in WorkspaceStreamRunEvent]?: SseRoute<K> } = {
   // event drops at the boundary below.
   "connector.installed": { scope: "workspace", wsIdField: "wsId" },
   "connector.uninstalled": { scope: "workspace", wsIdField: "wsId" },
+  "placements.changed": { scope: "workspace", wsIdField: "wsId" },
   // A personal connector's grant into a workspace. The grant is the person's
   // own business, so the event is routed by `userId` alone and reaches that
   // identity's tabs; `wsId` is data, not the audience. Routing it by workspace

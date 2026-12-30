@@ -92,6 +92,7 @@ import {
   type ManageConnectorsContext,
 } from "../../src/tools/connector-tools.ts";
 import { ToolRegistry } from "../../src/tools/registry.ts";
+import type { WorkspaceRole } from "../../src/workspace/types.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
 import { connectorListPluginRuntime } from "../helpers/connector-list-catalog.ts";
 import { stub } from "../helpers/stub.ts";
@@ -377,7 +378,7 @@ function stubCtx(opts: {
   entry: ConnectorCatalogEntry | null;
   ensureSourceRegisteredError?: Error;
   identity?: UserIdentity;
-  role?: "admin" | "member";
+  role?: WorkspaceRole;
   connectors?: ConnectorRef[];
 }): ManageConnectorsContext & { __calls: StubCalls } {
   const identity = opts.identity ?? ADMIN;
@@ -672,6 +673,61 @@ describe("manage_connectors.connect_api_key — lifecycle tail", () => {
     // de-authorized). The new account is NOT deleted.
     expect(apiKeyCalls.deletedIds).toContain("ca_old");
     expect(apiKeyCalls.deletedIds).not.toContain("ca_new");
+  });
+
+  test("a member connects a first account", async () => {
+    process.env.COMPOSIO_API_KEY = "k_test";
+    setConnectorsConfig({ providers: { composio: { authConfigs: { posthog: "ac_posthog" } } } });
+    _resetComposioConfigForTest();
+    apiKeyCalls.initiateImpl = () => ({
+      id: "ca_ph",
+      waitForConnection: async () => ({ id: "ca_ph", status: "ACTIVE" }),
+    });
+
+    const ctx = stubCtx({
+      workDir,
+      wsId: WS,
+      entry: POSTHOG_ENTRY,
+      identity: MEMBER,
+      role: "member",
+    });
+    const r = await createManageConnectorsTool(ctx).handler({
+      action: "connect_api_key",
+      catalogId: POSTHOG_ID,
+      fields: { api_key: "phx_member", subdomain: "us" },
+    });
+
+    expect(r.isError).toBe(false);
+    const conn = await readComposioConnection(workDir, { type: "workspace", wsId: WS }, POSTHOG_ID);
+    expect(conn?.connectedAccountId).toBe("ca_ph");
+  });
+
+  test("a first connect needs a role that holds the permission: a seat with a role the kernel does not know is refused", async () => {
+    process.env.COMPOSIO_API_KEY = "k_test";
+    setConnectorsConfig({ providers: { composio: { authConfigs: { posthog: "ac_posthog" } } } });
+    _resetComposioConfigForTest();
+
+    const ctx = stubCtx({
+      workDir,
+      wsId: WS,
+      entry: POSTHOG_ENTRY,
+      identity: MEMBER,
+      // biome-ignore lint/plugin/never-cast: a stored role outside the type, as a hand-edited or newer file could hold
+      role: "auditor" as never,
+    });
+    const r = await createManageConnectorsTool(ctx).handler({
+      action: "connect_api_key",
+      catalogId: POSTHOG_ID,
+      fields: { api_key: "phx_unknown", subdomain: "us" },
+    });
+
+    expect(r.isError).toBe(true);
+    expect((r.structuredContent as { error?: string })?.error).toBe("permission_denied");
+    expect(apiKeyCalls.initiateArgs.length).toBe(0);
+    expect(
+      await readComposioConnection(workDir, { type: "workspace", wsId: WS }, POSTHOG_ID),
+    ).toBeNull();
+    expect(ctx.__calls.recordConnectionStateChange.callCount).toBe(0);
   });
 
   test("rotation is admin-gated: a non-admin member can't replace the credential", async () => {

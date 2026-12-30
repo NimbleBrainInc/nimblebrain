@@ -51,8 +51,14 @@ const ReactDOMClient = await import("react-dom/client");
 const { act } = await import("react");
 const { useEvents } = await import("../hooks/useEvents");
 
-function Probe(props: { onReconnect: () => void }): null {
-  useEvents({ onReconnect: props.onReconnect });
+function Probe(props: {
+  onReconnect: () => void;
+  onPlacementsChanged?: (event: { wsId: string }) => void;
+}): null {
+  useEvents({
+    onReconnect: props.onReconnect,
+    onPlacementsChanged: props.onPlacementsChanged,
+  });
   return null;
 }
 
@@ -85,9 +91,21 @@ describe("useEvents", () => {
     });
 
     // The hook opened exactly one underlying connection and registered
-    // its subscriptions on the singleton: eleven event types + onReconnect.
+    // its subscriptions on the singleton: twelve event types + onReconnect.
     expect(__internal__.hasConnection()).toBe(true);
-    expect(__internal__.subscriberCount()).toBe(12);
+    expect(__internal__.subscriberCount()).toBe(13);
+  });
+
+  test("placements.changed invokes onPlacementsChanged with the workspace id", () => {
+    const onPlacementsChanged = mock((_event: { wsId: string }) => {});
+    act(() => {
+      root.render(<Probe onReconnect={() => {}} onPlacementsChanged={onPlacementsChanged} />);
+    });
+    expect(lastOptions?.onEvent).toBeDefined();
+
+    lastOptions?.onEvent("placements.changed", { wsId: "ws_00079598e311c160" });
+    expect(onPlacementsChanged).toHaveBeenCalledTimes(1);
+    expect(onPlacementsChanged).toHaveBeenCalledWith({ wsId: "ws_00079598e311c160" });
   });
 
   test("singleton reconnect fires the consumer's onReconnect, and unmount unregisters it", () => {

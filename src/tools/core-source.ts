@@ -21,7 +21,7 @@ import { structuredContent, textContent } from "../run/content-helpers.ts";
 import type { ThinkingEffort, ToolResult } from "../run/types.ts";
 import type { Runtime } from "../runtime/runtime.ts";
 import { TelemetryLockedError } from "../telemetry/manager.ts";
-import { type InProcessTool, READ_ONLY, typedTool } from "./in-process-app.ts";
+import { type KernelTool, READ_ONLY, typedTool } from "./in-process-app.ts";
 import { McpSource } from "./mcp-source.ts";
 import { createOpenAppTool } from "./open-app.ts";
 import { SharedSourceRef } from "./registry.ts";
@@ -504,10 +504,10 @@ function workspaceMcpSource(runtime: Runtime, wsId: string, serverName: string):
 /**
  * Factory that creates core platform management tool definitions.
  * Each tool is a thin wrapper delegating to Runtime methods.
- * Returns raw InProcessTool[] — caller (the `nb` system source factory)
- * passes them to `defineInProcessApp` to build the in-process MCP server.
+ * Returns raw KernelTool[] — caller (the `nb` system source factory)
+ * passes them to `defineKernelApp` to build the in-process MCP server.
  */
-export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
+export function createCoreToolDefs(runtime: Runtime): KernelTool[] {
   // One collector per runtime: its listing and count caches are keyed by
   // workspace, server and facet, never by the member who asked.
   const briefingCollector = createBriefingCollector({
@@ -515,9 +515,10 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
     connectorTitles: (wsId) => runtime.connectorTitles({ kind: "workspace", wsId }),
   });
 
-  const toolDefs: InProcessTool[] = [
+  const toolDefs: KernelTool[] = [
     {
       name: "get_config",
+      requires: "caller",
       description:
         "Get current runtime configuration: default model, configured providers, and limits.",
       meta: { ui: { visibility: ["app"] }, ...WORKSPACE_OPTIONAL_META },
@@ -592,6 +593,7 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
       // If concurrency becomes a real concern, gate writes on a per-path
       // mutex via async-mutex or similar.
       name: "set_model_config",
+      requires: "org-admin",
       description:
         "Update model selection and runtime limits. A patch: omit a field to leave it unchanged, pass a value to set it, or pass null to clear the override and revert to the default. Writes atomically to nimblebrain.overrides.json (preserved across deploys). Does not allow changing API keys or secrets.",
       meta: { ui: { visibility: ["app"] }, ...WORKSPACE_OPTIONAL_META },
@@ -730,6 +732,7 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
     },
     typedTool({
       name: "set_preferences",
+      requires: "caller",
       description:
         "Set user preferences: display name, timezone, locale, theme, or the model this user's new conversations run on. Use this when the user says their name, asks to change timezone/language/theme, or asks to use a particular model. A patch: omit a field to leave it, pass a value to set it, or pass null to clear it so the deployment's default applies again (when the user asks to go back to the default). The display name has no default, so null is refused for it. The result reports each preference in force and whether it is the user's own or the default.",
       meta: { ...WORKSPACE_OPTIONAL_META },
@@ -790,6 +793,7 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
     }),
     {
       name: "workspace_info",
+      requires: "caller",
       description:
         "Get workspace metadata: platform version, telemetry status, and install ID. Used by the web client on startup.",
       meta: { ui: { visibility: ["app"] }, ...WORKSPACE_OPTIONAL_META },
@@ -819,6 +823,7 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
     },
     typedTool({
       name: "about",
+      requires: "caller",
       annotations: READ_ONLY,
       description:
         "Describe what runs this installation's turns, asked live: the default agent runtime (a worker's agent with its name and version, the contract version it announces, and whether this runtime admits it or it is not answering), whether a model gateway is configured and enforces a run's grant, and who holds a run with a spend budget (the gateway, or nobody, so it is refused). Names no URL or host. Read by the org settings About tab.",
@@ -836,6 +841,7 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
     }),
     {
       name: "set_telemetry",
+      requires: "org-admin",
       description:
         "Record a person's answer to whether this install sends anonymous usage telemetry. Org admins only. Fails when the deployment's configuration decides it.",
       // The person answers; the model never decides this for them.
@@ -883,6 +889,7 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
     },
     {
       name: "list_artifacts",
+      requires: "seat",
       annotations: READ_ONLY,
       description:
         "List stored artifacts in this workspace (anything a capability has saved to the artifact store), newest first. Optionally filter by `type`. Returns each artifact's id, title, type, and created_at; read one's content with read_artifact. Workspace-scoped — only this workspace's artifacts are returned.",
@@ -924,6 +931,7 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
     },
     {
       name: "read_artifact",
+      requires: "seat",
       annotations: READ_ONLY,
       description:
         "Read a stored artifact's content by its `artifact://` URI (or bare id), scoped to this workspace. Use this to retrieve an artifact referenced in this or a past conversation (a tool result's resource link), or an id from list_artifacts. Returns the artifact text.",
@@ -956,6 +964,7 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
     // --- Briefing tool: the workspace's open counts, read from its apps ---
     {
       name: "briefing",
+      requires: "seat",
       description:
         "List what is waiting in this workspace's apps: one item per facet an app's server reports through the ai.nimblebrain/facets extension, with its count and the app to open. The same for every member.",
       meta: { ui: { visibility: ["app"] } },
@@ -995,6 +1004,7 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
     // --- Conversation starters: what the workspace's plugins offer to try ---
     {
       name: "conversation_starters",
+      requires: "seat",
       description:
         "List conversation starters for this workspace: a few for each installed plugin, as its install recorded them, each a short title and the text to send. The same for every member. Empty when no installed plugin has any.",
       meta: { ui: { visibility: ["app"] } },

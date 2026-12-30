@@ -30,6 +30,7 @@ import { collectDeliveredSkillNames } from "../../history/event-reconstructor.ts
 import { clearSkillOffs, setSkillOnIn, skillsOffIn } from "../../identity/skills-off-store.ts";
 import { ORG_ADMIN_ROLES } from "../../identity/types.ts";
 import { log } from "../../observability/log.ts";
+import type { RequirementCases } from "../../permissions/kernel-requirement.ts";
 import { formatActivatedSkillBlock } from "../../prompt/containment.ts";
 import { textContent } from "../../run/content-helpers.ts";
 import {
@@ -85,8 +86,8 @@ import {
   writeSkill,
 } from "../../skills/writer.ts";
 import {
-  defineInProcessApp,
-  type InProcessTool,
+  defineKernelApp,
+  type KernelTool,
   READ_ONLY,
   type ToolErrorResult,
   type TypedToolResult,
@@ -319,6 +320,41 @@ export function isTaskForbiddenSkillTool(wireName: string): boolean {
   return !SKILLS_TASK_SAFE_TOOLS.has(bareToolName);
 }
 
+/**
+ * What reading a skill needs, by the tier its file sits in. A plugin's managed
+ * skill reads under the tier that holds it.
+ */
+export const SKILL_READ_REQUIRES = {
+  org: "caller",
+  workspace: "seat",
+  user: "caller",
+  provided: "caller",
+} as const satisfies RequirementCases;
+
+/**
+ * What reading a skill's saved versions needs, by tier. A connector's vendored
+ * skill and a plugin's managed one keep no versions to read.
+ */
+export const SKILL_HISTORY_REQUIRES = {
+  org: "caller",
+  workspace: "seat",
+  user: "caller",
+  provided: "nobody",
+  managed: "nobody",
+} as const satisfies RequirementCases;
+
+/**
+ * What writing a skill needs, by tier. A connector's vendored skill and a
+ * plugin's managed one are not the caller's to change.
+ */
+export const SKILL_WRITE_REQUIRES = {
+  org: "org-admin",
+  workspace: "workspace:manage",
+  user: "caller",
+  provided: "nobody",
+  managed: "nobody",
+} as const satisfies RequirementCases;
+
 export function createSkillsSource(
   runtime: Runtime,
   eventSink: EventSink,
@@ -332,9 +368,10 @@ export function createSkillsSource(
     "../../skills/builtin/authoring-guide.md",
   );
 
-  const tools: InProcessTool[] = [
+  const tools: KernelTool[] = [
     typedTool({
       name: "list",
+      requires: "caller",
       annotations: READ_ONLY,
       description: SKILLS_LIST_DESCRIPTION,
       meta: { ...WORKSPACE_OPTIONAL_META },
@@ -355,6 +392,7 @@ export function createSkillsSource(
     }),
     typedTool({
       name: "read",
+      requires: SKILL_READ_REQUIRES,
       annotations: READ_ONLY,
       description: SKILLS_READ_DESCRIPTION,
       meta: { ...WORKSPACE_OPTIONAL_META },
@@ -370,6 +408,7 @@ export function createSkillsSource(
     }),
     typedTool({
       name: "loading_log",
+      requires: "seat",
       annotations: READ_ONLY,
       description: SKILLS_LOADING_LOG_DESCRIPTION,
       inputSchema: SkillsLoadingLogInput,
@@ -389,6 +428,7 @@ export function createSkillsSource(
     }),
     typedTool({
       name: "create",
+      requires: SKILL_WRITE_REQUIRES,
       description: SKILLS_CREATE_DESCRIPTION,
       meta: { ...WORKSPACE_OPTIONAL_META },
       inputSchema: SkillsCreateInput,
@@ -403,6 +443,7 @@ export function createSkillsSource(
     }),
     typedTool({
       name: "update",
+      requires: SKILL_WRITE_REQUIRES,
       description: SKILLS_UPDATE_DESCRIPTION,
       meta: { ...WORKSPACE_OPTIONAL_META },
       inputSchema: SkillsUpdateInput,
@@ -417,6 +458,7 @@ export function createSkillsSource(
     }),
     typedTool({
       name: "history",
+      requires: SKILL_HISTORY_REQUIRES,
       annotations: READ_ONLY,
       description: SKILLS_HISTORY_DESCRIPTION,
       inputSchema: SkillsHistoryInput,
@@ -431,6 +473,7 @@ export function createSkillsSource(
     }),
     typedTool({
       name: "restore",
+      requires: SKILL_WRITE_REQUIRES,
       description: SKILLS_RESTORE_DESCRIPTION,
       inputSchema: SkillsRestoreInput,
       outputSchema: SkillsRestoreOutput,
@@ -444,6 +487,7 @@ export function createSkillsSource(
     }),
     typedTool({
       name: "delete",
+      requires: SKILL_WRITE_REQUIRES,
       description: SKILLS_DELETE_DESCRIPTION,
       meta: { ...WORKSPACE_OPTIONAL_META },
       inputSchema: SkillsDeleteInput,
@@ -458,6 +502,7 @@ export function createSkillsSource(
     }),
     typedTool({
       name: "copy",
+      requires: SKILL_READ_REQUIRES,
       description: SKILLS_COPY_DESCRIPTION,
       meta: { ...WORKSPACE_OPTIONAL_META },
       inputSchema: SkillsCopyInput,
@@ -472,6 +517,7 @@ export function createSkillsSource(
     }),
     typedTool({
       name: "set_status",
+      requires: SKILL_WRITE_REQUIRES,
       description: SKILLS_SET_STATUS_DESCRIPTION,
       meta: { ui: { visibility: ["app"] }, ...WORKSPACE_OPTIONAL_META },
       inputSchema: SkillsSetStatusInput,
@@ -493,6 +539,7 @@ export function createSkillsSource(
     }),
     typedTool({
       name: "set_here",
+      requires: "seat",
       description: SKILLS_SET_HERE_DESCRIPTION,
       meta: { ui: { visibility: ["app"] } },
       inputSchema: SkillsSetHereInput,
@@ -507,6 +554,7 @@ export function createSkillsSource(
     }),
     typedTool({
       name: "activate",
+      requires: "seat",
       description: SKILLS_ACTIVATE_DESCRIPTION,
       inputSchema: SkillsActivateInput,
       outputSchema: SkillsActivationOutput,
@@ -520,6 +568,7 @@ export function createSkillsSource(
     }),
     typedTool({
       name: "deactivate",
+      requires: "seat",
       description: SKILLS_DEACTIVATE_DESCRIPTION,
       inputSchema: SkillsDeactivateInput,
       outputSchema: SkillsActivationOutput,
@@ -554,7 +603,7 @@ export function createSkillsSource(
   // other at the `tools:` argument below is the failure mode this ordering
   // removes — and it is not one the suite would catch, because a `features`
   // branch is only taken in production (unit fixtures omit the parameter).
-  const enabled: InProcessTool[] = features
+  const enabled: KernelTool[] = features
     ? tools.filter((t) => isToolEnabled(`${SKILLS_SOURCE_NAME}__${t.name}`, features))
     : tools;
 
@@ -564,7 +613,7 @@ export function createSkillsSource(
   // preserved across the per-call restamp), so the wall does not depend on
   // which router dispatched the call, or on the tool ever having been surfaced
   // to the model.
-  const walled: InProcessTool[] = enabled.map((tool) =>
+  const walled: KernelTool[] = enabled.map((tool) =>
     SKILLS_TASK_SAFE_TOOLS.has(tool.name)
       ? tool
       : {
@@ -603,7 +652,7 @@ export function createSkillsSource(
     ],
   ]);
 
-  return defineInProcessApp(
+  return defineKernelApp(
     {
       name: SKILLS_SOURCE_NAME,
       version: "1.0.0",
@@ -1165,9 +1214,10 @@ async function readSkillHandler(
  * occasional and worth the round trip. This one is how the agent *uses* a skill
  * mid-task. Different audience, different resting place.
  */
-export function createUseSkillToolDef(runtime: Runtime): InProcessTool {
+export function createUseSkillToolDef(runtime: Runtime): KernelTool {
   return typedTool({
     name: "use_skill",
+    requires: "seat",
     description: USE_SKILL_DESCRIPTION,
     inputSchema: UseSkillInput,
     outputSchema: SkillsUseOutput,

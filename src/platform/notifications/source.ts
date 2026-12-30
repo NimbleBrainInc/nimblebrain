@@ -24,8 +24,8 @@ import type { EventSink } from "../../run/types.ts";
 import { getRequestContext } from "../../runtime/request-context.ts";
 import type { Runtime } from "../../runtime/runtime.ts";
 import {
-  defineInProcessApp,
-  type InProcessTool,
+  defineKernelApp,
+  type KernelTool,
   READ_ONLY,
   type ToolErrorResult,
   type ToolSuccessResult,
@@ -354,9 +354,10 @@ export function createNotificationsSource(runtime: Runtime, eventSink: EventSink
     eventSink,
   });
 
-  const tools: InProcessTool[] = [
+  const tools: KernelTool[] = [
     typedTool({
       name: "list",
+      requires: "seat",
       annotations: READ_ONLY,
       description: LIST_DESCRIPTION,
       inputSchema: NotificationsListInput,
@@ -380,6 +381,7 @@ export function createNotificationsSource(runtime: Runtime, eventSink: EventSink
     }),
     typedTool({
       name: "mark_read",
+      requires: "seat",
       description: MARK_READ_DESCRIPTION,
       inputSchema: NotificationsMarkReadInput,
       outputSchema: NotificationsMarkReadOutput,
@@ -414,6 +416,7 @@ export function createNotificationsSource(runtime: Runtime, eventSink: EventSink
     }),
     typedTool({
       name: "settings",
+      requires: "workspace:manage",
       description: SETTINGS_DESCRIPTION,
       meta: { ui: { visibility: ["app"] } },
       inputSchema: NotificationsSettingsInput,
@@ -426,6 +429,7 @@ export function createNotificationsSource(runtime: Runtime, eventSink: EventSink
     }),
     typedTool({
       name: "set_source_level",
+      requires: "workspace:manage",
       description: SET_SOURCE_LEVEL_DESCRIPTION,
       meta: { ui: { visibility: ["app"] } },
       inputSchema: NotificationsSetSourceLevelInput,
@@ -459,6 +463,7 @@ export function createNotificationsSource(runtime: Runtime, eventSink: EventSink
     }),
     typedTool({
       name: "set_routes",
+      requires: "workspace:manage",
       description: SET_ROUTES_DESCRIPTION,
       meta: { ui: { visibility: ["app"] } },
       inputSchema: NotificationsSetRoutesInput,
@@ -485,6 +490,7 @@ export function createNotificationsSource(runtime: Runtime, eventSink: EventSink
     }),
     typedTool({
       name: "send_test",
+      requires: "workspace:manage",
       description: SEND_TEST_DESCRIPTION,
       meta: { ui: { visibility: ["app"] } },
       inputSchema: NotificationsSendTestInput,
@@ -511,7 +517,7 @@ export function createNotificationsSource(runtime: Runtime, eventSink: EventSink
     }),
   ];
 
-  const source = defineInProcessApp({ name: "notifications", version: "1.0.0", tools }, eventSink);
+  const source = defineKernelApp({ name: "notifications", version: "1.0.0", tools }, eventSink);
 
   // The poller is owned by this factory, not by the MCP server: a timer that
   // outlives `Runtime.shutdown()` keeps a test process alive and keeps

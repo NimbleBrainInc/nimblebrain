@@ -11,7 +11,7 @@ import { createViewsSource } from "./views/source.ts";
 /**
  * Create every platform app source, started and ready to register.
  *
- * A platform app is an in-process MCP server (`defineInProcessApp`) that talks
+ * A platform app is an in-process MCP server (`defineKernelApp`) that talks
  * to the runtime over the same MCP transport a remote connector does — just an
  * `InMemoryTransport` instead of stdio/HTTP. They have tools, resources,
  * placements, and (in the future) any other MCP capability the SDK adds.

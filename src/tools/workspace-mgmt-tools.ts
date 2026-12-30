@@ -5,18 +5,16 @@ import type { UserIdentity } from "../identity/provider.ts";
 import { ORG_ADMIN_ROLES } from "../identity/types.ts";
 import type { UserStore } from "../identity/user.ts";
 import { log } from "../observability/log.ts";
+import { meets, type RequirementCases } from "../permissions/kernel-requirement.ts";
 import { textContent } from "../run/content-helpers.ts";
 import type { ToolResult } from "../run/types.ts";
 import type { Runtime, WorkspacePurgeResult } from "../runtime/runtime.ts";
 import { isHttpUrl } from "../util/url.ts";
-import {
-  canManageWorkspaceMembers,
-  canReadWorkspaceMembers,
-  canRenameWorkspace,
-} from "../workspace/authz.ts";
+import { seatHolds } from "../workspace/authz.ts";
+import { isSeatRole } from "../workspace/permissions.ts";
 import { MAX_WORKSPACE_NAME_CHARS, type WorkspaceMember } from "../workspace/types.ts";
 import type { WorkspaceStore } from "../workspace/workspace-store.ts";
-import type { InProcessTool } from "./in-process-app.ts";
+import type { KernelTool } from "./in-process-app.ts";
 import { WORKSPACE_OPTIONAL_META } from "./workspace-optional.ts";
 
 /**
@@ -98,9 +96,58 @@ function permissionDenied(): ToolResult {
 
 // ── Tool factory ──────────────────────────────────────────────────
 
-export function createManageWorkspacesTool(ctx: ManageWorkspacesContext): InProcessTool {
+const WORKSPACE_ACTIONS = [
+  "create",
+  "update",
+  "delete",
+  "list",
+  "list_deleted",
+  "restore",
+  "purge",
+  "add_member",
+  "remove_member",
+  "update_member",
+  "list_members",
+] as const;
+
+type WorkspaceAction = (typeof WORKSPACE_ACTIONS)[number];
+
+const MEMBER_ACTIONS = [
+  "add_member",
+  "remove_member",
+  "update_member",
+  "list_members",
+] as const satisfies readonly WorkspaceAction[];
+
+type MemberAction = (typeof MEMBER_ACTIONS)[number];
+
+function isMemberAction(action: string): action is MemberAction {
+  return (MEMBER_ACTIONS as readonly string[]).includes(action);
+}
+
+/**
+ * What each action needs. A workspace's existence is the org's; its roster and
+ * its name are the org's and the workspace's both; its connector list, set
+ * through `update`, is the org's.
+ */
+export const MANAGE_WORKSPACES_REQUIRES = {
+  create: "org-admin",
+  update: { connectors: "org-admin", rename: "org-admin-or-manage" },
+  delete: "org-admin",
+  list: "org-admin",
+  list_deleted: "org-admin",
+  restore: "org-admin",
+  purge: "org-admin",
+  add_member: "org-admin-or-manage",
+  remove_member: "org-admin-or-manage",
+  update_member: "org-admin-or-manage",
+  list_members: "org-admin-or-seat",
+} as const satisfies Record<WorkspaceAction, RequirementCases>;
+
+export function createManageWorkspacesTool(ctx: ManageWorkspacesContext): KernelTool {
   return {
     name: "manage_workspaces",
+    requires: MANAGE_WORKSPACES_REQUIRES,
     description:
       "Manage workspaces and their members. Workspace CRUD requires org admin, except a rename (update with only name), which a workspace admin member may also make. Listing members is open to any member of the workspace. Changing members requires org admin or workspace admin membership, so an org admin can seat themselves as admin of any workspace, including one left with no admin member. add_member takes the person's userId or the email of someone in the organization. A deleted workspace can be restored until its purge time; list_deleted, restore and purge (org admin) list deleted workspaces with their purge time, bring one back as it was, and purge one now, which cannot be undone.",
     meta: { ui: { visibility: ["app"] }, ...WORKSPACE_OPTIONAL_META },
@@ -109,19 +156,7 @@ export function createManageWorkspacesTool(ctx: ManageWorkspacesContext): InProc
       properties: {
         action: {
           type: "string",
-          enum: [
-            "create",
-            "update",
-            "delete",
-            "list",
-            "list_deleted",
-            "restore",
-            "purge",
-            "add_member",
-            "remove_member",
-            "update_member",
-            "list_members",
-          ],
+          enum: [...WORKSPACE_ACTIONS],
           description: "Action to perform.",
         },
         name: {
@@ -184,7 +219,7 @@ export function createManageWorkspacesTool(ctx: ManageWorkspacesContext): InProc
       }
 
       // Member management — requires workspace admin or org admin
-      if (["add_member", "remove_member", "update_member", "list_members"].includes(action)) {
+      if (isMemberAction(action)) {
         return dispatchMemberAction(ctx, action, input);
       }
 
@@ -193,7 +228,7 @@ export function createManageWorkspacesTool(ctx: ManageWorkspacesContext): InProc
   };
 }
 
-/** Gate a name-only update on `canRenameWorkspace`, then rename. */
+/** Gate a name-only update on what a rename needs, then rename. */
 async function dispatchRename(
   ctx: ManageWorkspacesContext,
   input: Record<string, unknown>,
@@ -206,7 +241,7 @@ async function dispatchRename(
   if (!ws) {
     return { content: textContent(`Workspace not found: ${workspaceId}`), isError: true };
   }
-  if (!canRenameWorkspace(ctx.getIdentity(), ws).allowed) {
+  if (!meets(MANAGE_WORKSPACES_REQUIRES.update.rename, ctx.getIdentity(), ws)) {
     return {
       content: textContent(
         "You don't have permission to rename this workspace. Requires org admin or workspace admin membership.",
@@ -223,6 +258,8 @@ async function dispatchWorkspaceAction(
   action: string,
   input: Record<string, unknown>,
 ): Promise<ToolResult> {
+  // Every action routed here needs an org admin, a connector-list update
+  // included; none of them is decided in a workspace, so none is passed.
   const identity = ctx.getIdentity();
   if (!isAdmin(identity)) return permissionDenied();
 
@@ -249,7 +286,7 @@ async function dispatchWorkspaceAction(
 /** Validate the store + workspaceId, gate on org admin or workspace-admin membership, then route to its handler. */
 async function dispatchMemberAction(
   ctx: ManageWorkspacesContext,
-  action: string,
+  action: MemberAction,
   input: Record<string, unknown>,
 ): Promise<ToolResult> {
   if (!ctx.userStore) {
@@ -662,19 +699,16 @@ async function handlePurge(
 
 /**
  * Check whether the requesting user may take a member action in the given
- * workspace. Listing is open to any member (`canReadWorkspaceMembers`);
- * changing the roster needs an org admin or an `admin` member of this
- * workspace (`canManageWorkspaceMembers`).
+ * workspace. Listing is open to any member and to an org admin; changing the
+ * roster needs an org admin or `workspace:manage` there.
  */
 async function memberActionAllowed(
   ctx: MemberActionContext,
   workspaceId: string,
-  action: string,
+  action: MemberAction,
 ): Promise<boolean> {
-  const identity = ctx.getIdentity();
   const ws = await ctx.workspaceStore.get(workspaceId);
-  const decide = action === "list_members" ? canReadWorkspaceMembers : canManageWorkspaceMembers;
-  return decide(identity, ws).allowed;
+  return meets(MANAGE_WORKSPACES_REQUIRES[action], ctx.getIdentity(), ws);
 }
 
 /**
@@ -752,7 +786,7 @@ async function handleAddMember(
   const userId = user.id;
 
   const role = input.role ? String(input.role) : "member";
-  if (role !== "admin" && role !== "member") {
+  if (!isSeatRole(role)) {
     return {
       content: textContent(`Invalid role: ${role}. Must be "admin" or "member".`),
       isError: true,
@@ -788,7 +822,7 @@ async function handleAddMember(
  * the minimum. Mirrors `activeAdminCount` in user-tools.ts at the workspace level.
  */
 async function activeAdminCount(members: WorkspaceMember[], userStore: UserStore): Promise<number> {
-  const admins = members.filter((m) => m.role === "admin");
+  const admins = members.filter((m) => seatHolds(m, "workspace:manage"));
   const users = await Promise.all(admins.map((m) => userStore.get(m.userId)));
   return users.filter((u) => !u?.deletedAt).length;
 }
@@ -839,7 +873,7 @@ async function handleRemoveMember(
     };
   }
 
-  if (target.role === "admin") {
+  if (seatHolds(target, "workspace:manage")) {
     // Only guard when the target is an active admin — removing an already
     // deactivated admin can't drop the active-admin count below the minimum.
     const targetUser = await ctx.userStore.get(userId);
@@ -894,7 +928,7 @@ async function handleUpdateMember(
     };
   }
 
-  if (role !== "admin" && role !== "member") {
+  if (!isSeatRole(role)) {
     return {
       content: textContent(`Invalid role: ${role}. Must be "admin" or "member".`),
       isError: true,
@@ -918,7 +952,7 @@ async function handleUpdateMember(
     };
   }
 
-  if (target.role === "admin" && role === "member") {
+  if (seatHolds(target, "workspace:manage") && !seatHolds({ role }, "workspace:manage")) {
     const guard = await lastActiveAdminGuard(
       ctx,
       ws.members,

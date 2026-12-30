@@ -8,9 +8,10 @@ import {
 } from "../identity/provider.ts";
 import { ORG_ADMIN_ROLES, type OrgRole } from "../identity/types.ts";
 import { type User, UserConflictError, type UserStore } from "../identity/user.ts";
+import type { RequirementCases } from "../permissions/kernel-requirement.ts";
 import { textContent } from "../run/content-helpers.ts";
 import type { ToolResult } from "../run/types.ts";
-import type { InProcessTool } from "./in-process-app.ts";
+import type { KernelTool } from "./in-process-app.ts";
 import { WORKSPACE_OPTIONAL_META } from "./workspace-optional.ts";
 
 // ── Types ─────────────────────────────────────────────────────────
@@ -91,9 +92,23 @@ async function isLastActiveAdmin(ctx: ManageUsersContext, user: User): Promise<b
 
 // ── Tool factory ──────────────────────────────────────────────────
 
-export function createManageUsersTool(ctx: ManageUsersContext): InProcessTool {
+const USER_ACTIONS = ["create", "update", "delete", "restore", "list"] as const;
+
+type UserAction = (typeof USER_ACTIONS)[number];
+
+/** What each action needs. The org's users are the org's to manage and to list. */
+export const MANAGE_USERS_REQUIRES = {
+  create: "org-admin",
+  update: "org-admin",
+  delete: "org-admin",
+  restore: "org-admin",
+  list: "org-admin",
+} as const satisfies Record<UserAction, RequirementCases>;
+
+export function createManageUsersTool(ctx: ManageUsersContext): KernelTool {
   return {
     name: "manage_users",
+    requires: MANAGE_USERS_REQUIRES,
     description:
       "Create, update, delete, or list workspace users. Only org admins can use this tool.",
     meta: { ui: { visibility: ["app"] }, ...WORKSPACE_OPTIONAL_META },
@@ -102,7 +117,7 @@ export function createManageUsersTool(ctx: ManageUsersContext): InProcessTool {
       properties: {
         action: {
           type: "string",
-          enum: ["create", "update", "delete", "restore", "list"],
+          enum: [...USER_ACTIONS],
           description:
             'Action to perform. "delete" deactivates the user (soft delete) and revokes access; "restore" re-enables a deactivated user.',
         },

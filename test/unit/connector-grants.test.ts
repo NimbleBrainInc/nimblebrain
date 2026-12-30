@@ -70,6 +70,8 @@ async function buildHarness(opts: {
   /** Personal connectors brokered by Composio, keyed by the catalog connector id. */
   composioConnectors?: string[];
   memberOfShared?: boolean;
+  /** The role on the caller's seat in the shared workspace. Absent → `member`. */
+  sharedRole?: string;
   /** Same-pod probe result — `true` makes every listed connector read `running`. */
   connectorRunning?: boolean;
   /** The workspace the call is made in (the request URL's). */
@@ -97,7 +99,8 @@ async function buildHarness(opts: {
   const workspaceStore = new WorkspaceStore(workDir);
   await seedWorkspace(workspaceStore, SHARED_WS, { name: "Helix" });
   if (opts.memberOfShared !== false) {
-    await workspaceStore.addMember(SHARED_WS, ALICE.id, "member");
+    // biome-ignore lint/plugin/never-cast: a test seats a role outside the type, as a hand-edited or newer file could hold
+    await workspaceStore.addMember(SHARED_WS, ALICE.id, (opts.sharedRole ?? "member") as never);
   }
   // A workspace only the caller belongs to — just a workspace.
   await seedWorkspace(workspaceStore, personalWs, {
@@ -258,6 +261,18 @@ describe("manage_connectors — personal-connector grants", () => {
       wsId: SHARED_WS,
     });
     expect(res.isError).toBe(true);
+    expect(await h.store.getConnectorGrants(ALICE.id, "granola")).toEqual([]);
+  });
+
+  test("grant_connector needs a role that holds the permission: a seat with a role the kernel does not know is refused", async () => {
+    h = await buildHarness({ personalConnectors: ["granola"], sharedRole: "auditor" });
+    const res = await h.tool.handler({
+      action: "grant_connector",
+      serverName: "granola",
+      wsId: SHARED_WS,
+    });
+    expect(res.isError).toBe(true);
+    expect(res.structuredContent).toEqual({ error: "permission_denied" });
     expect(await h.store.getConnectorGrants(ALICE.id, "granola")).toEqual([]);
   });
 

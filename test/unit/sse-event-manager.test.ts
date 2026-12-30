@@ -591,3 +591,35 @@ describe("SseEventManager — connector.grant_changed reaches the granter alone"
     expect(bob.events).toEqual([]);
   });
 });
+
+describe("SseEventManager — placements.changed is workspace-scoped", () => {
+  let mgr: SseEventManager;
+  const released: Array<() => void> = [];
+
+  beforeEach(() => {
+    mgr = new SseEventManager(1_000_000);
+    mgr.start();
+  });
+
+  afterEach(() => {
+    for (const r of released.splice(0)) r();
+    mgr.stop();
+  });
+
+  test("reaches members of the affected workspace only", async () => {
+    const wsA = "ws_00079598e311c160";
+    const wsB = "ws_0071a5bbf40116e6";
+    const alice = collect(mgr.addIdentityClient("usr_alice", new Set([wsA])));
+    const bob = collect(mgr.addIdentityClient("usr_bob", new Set([wsB])));
+    released.push(alice.release, bob.release);
+
+    mgr.emit({
+      type: "placements.changed",
+      data: { wsId: wsA },
+    });
+    await flush();
+
+    expect(alice.events).toEqual(["placements.changed"]);
+    expect(bob.events).toEqual([]);
+  });
+});

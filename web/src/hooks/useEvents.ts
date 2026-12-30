@@ -9,6 +9,7 @@ import type {
   NotificationDeliveredEvent,
   NotificationDeliveryFailedEvent,
   NotificationReadEvent,
+  PlacementsChangedEvent,
   ServerNotificationEvent,
 } from "../types";
 
@@ -28,6 +29,11 @@ export interface UseEventsOptions {
    * downstream action is the same.
    */
   onConnectorLifecycleChanged?: () => void;
+  /**
+   * Called when a workspace's UI placements changed outside an install or
+   * uninstall (for example, an unpinned catalog listing refresh).
+   */
+  onPlacementsChanged?: (event: PlacementsChangedEvent) => void;
   /**
    * Called when this identity turned one of its personal plugins on or off in
    * a workspace (from any tab). The plugin set is unchanged, only whether the
@@ -92,6 +98,8 @@ export function useEvents(options?: UseEventsOptions): void {
   onConnectionStateChangedRef.current = options?.onConnectionStateChanged;
   const onConnectorLifecycleChangedRef = useRef(options?.onConnectorLifecycleChanged);
   onConnectorLifecycleChangedRef.current = options?.onConnectorLifecycleChanged;
+  const onPlacementsChangedRef = useRef(options?.onPlacementsChanged);
+  onPlacementsChangedRef.current = options?.onPlacementsChanged;
   const onConnectorGrantChangedRef = useRef(options?.onConnectorGrantChanged);
   onConnectorGrantChangedRef.current = options?.onConnectorGrantChanged;
   const onNotificationCreatedRef = useRef(options?.onNotificationCreated);
@@ -137,6 +145,11 @@ export function useEvents(options?: UseEventsOptions): void {
     unsubs.push(
       subscribe("connector.uninstalled", () => {
         onConnectorLifecycleChangedRef.current?.();
+      }),
+    );
+    unsubs.push(
+      subscribe("placements.changed", (data) => {
+        onPlacementsChangedRef.current?.(data);
       }),
     );
     unsubs.push(
