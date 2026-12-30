@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.105.1] - 2026-12-30
+
 ### Fixed
 
 - Updating, reinstalling, or uninstalling a workspace plugin immediately reconciles its connectors' live host UI placements and refreshes open web shells without a restart ([#2603](https://github.com/NimbleBrainInc/nimblebrain/issues/2603)).
