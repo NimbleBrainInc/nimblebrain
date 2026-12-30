@@ -58,7 +58,7 @@ export interface ConnectorUninstalledEvent {
     connectorName: string;
     wsId: string;
 }
-/** A workspace's UI placements changed outside an install or uninstall. */
+/** A workspace's UI placements changed outside a connector install or uninstall (a catalog refresh or an installed plugin's record change). */
 export interface PlacementsChangedEvent {
     wsId: string;
 }

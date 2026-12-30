@@ -135,6 +135,23 @@ function ownerFields(owner: PluginOwner): Record<string, unknown> {
     : { scope: "identity" };
 }
 
+/**
+ * Re-derive live workspace connector UI placements after a plugin record
+ * changes, so `instance.ui`, `PlacementRegistry`, and open web shells
+ * (`placements.changed`) reflect the new record immediately without a restart.
+ */
+async function reconcileWorkspaceUi(runtime: Runtime, owner: PluginOwner): Promise<void> {
+  if (owner.kind !== "workspace") return;
+  try {
+    await runtime.reconcileCatalogUi(owner.wsId);
+  } catch (err) {
+    log.warn("[plugins] workspace UI reconcile failed", {
+      wsId: owner.wsId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
 /** The policy of the configured catalog named `catalog`, or null when none is configured. */
 export function catalogPolicy(runtime: Runtime, catalog: string): CatalogPolicy | null {
   return (
@@ -391,6 +408,7 @@ async function installPluginNow(
     required: requiredFor(ctx.runtime, owner, entry),
   });
   await store.put(owner, record);
+  await reconcileWorkspaceUi(ctx.runtime, owner);
 
   const alreadyInstalled = !!prior && connected.connected.every((c) => c.alreadyInstalled);
   return installedResult(owner, address, digest, connected.connected, skills, alreadyInstalled);
@@ -536,6 +554,7 @@ async function uninstallPluginNow(
   );
   if ("isError" in released) return released;
   await store.remove(owner, address);
+  await reconcileWorkspaceUi(ctx.runtime, owner);
 
   const parts = [`Uninstalled ${address}.`, ...released.reports.map(reportText)];
   if (released.kept.length > 0) {
@@ -629,6 +648,7 @@ async function updatePluginNow(
       required: requiredFor(ctx.runtime, owner, entry),
     }),
   );
+  await reconcileWorkspaceUi(ctx.runtime, owner);
   return {
     content: textContent(`Updated ${address} to ${digest}.${reconnectedNote(connected.connected)}`),
     structuredContent: {

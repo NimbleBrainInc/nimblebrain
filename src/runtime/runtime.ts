@@ -1002,9 +1002,10 @@ export class Runtime {
    * workspace run one after another (`reconcileRequiredPlugins`).
    */
   private readonly _requiredPasses = new Map<string, Promise<unknown>>();
-  /** In-flight catalog UI placement reconciliation and coalesced re-run flag. */
+  /** In-flight catalog UI placement reconciliation and coalesced pending scope. */
   private _uiReconcileInFlight: Promise<void> | null = null;
-  private _uiReconcileAgain = false;
+  private _uiReconcilePendingAll = false;
+  private readonly _uiReconcilePendingWsIds = new Set<string>();
   /** Earliest epoch ms when an unresolved placement read should retry, or null when clean. */
   private _uiReconcileRetryAt: number | null = null;
   private _catalogRefreshHandle: JobHandle | null = null;
@@ -6255,31 +6256,50 @@ export class Runtime {
 
   /**
    * Re-derive installed workspace connectors' UI placements from the current
-   * catalog listings, updating `instance.ui` and `PlacementRegistry` and
-   * emitting `placements.changed` only for workspaces whose sanitized
-   * placements actually changed. Serialized and coalesced so concurrent catalog
-   * changes never interleave out of order.
+   * catalog listings and installed plugin records, updating `instance.ui` and
+   * `PlacementRegistry` and emitting `placements.changed` only for workspaces
+   * whose sanitized placements actually changed. Pass `wsId` to scope a
+   * workspace-local mutation without sweeping unrelated workspaces. Serialized
+   * and coalesced so concurrent refreshes and mutations never interleave out of
+   * order.
    */
-  reconcileCatalogUi(): Promise<void> {
+  reconcileCatalogUi(wsId?: string): Promise<void> {
+    if (wsId === undefined) {
+      this._uiReconcilePendingAll = true;
+      this._uiReconcilePendingWsIds.clear();
+    } else if (!this._uiReconcilePendingAll) {
+      this._uiReconcilePendingWsIds.add(wsId);
+    }
     if (this._uiReconcileInFlight) {
-      this._uiReconcileAgain = true;
       return this._uiReconcileInFlight;
     }
-    this._uiReconcileInFlight = (async () => {
-      do {
-        this._uiReconcileAgain = false;
-        await this.runCatalogUiReconcile();
-      } while (this._uiReconcileAgain);
-    })().finally(() => {
-      this._uiReconcileInFlight = null;
-    });
-    return this._uiReconcileInFlight;
+    const run = (async () => {
+      try {
+        while (this._uiReconcilePendingAll || this._uiReconcilePendingWsIds.size > 0) {
+          if (this._uiReconcilePendingAll) {
+            this._uiReconcilePendingAll = false;
+            this._uiReconcilePendingWsIds.clear();
+            await this.runCatalogUiReconcile();
+          } else {
+            const wsIds = [...this._uiReconcilePendingWsIds];
+            this._uiReconcilePendingWsIds.clear();
+            await this.runCatalogUiReconcile(wsIds);
+          }
+        }
+      } finally {
+        this._uiReconcileInFlight = null;
+      }
+    })();
+    this._uiReconcileInFlight = run;
+    return run;
   }
 
-  private async runCatalogUiReconcile(): Promise<void> {
-    const instances = this.lifecycle.getInstances();
+  private async runCatalogUiReconcile(wsIds?: readonly string[]): Promise<void> {
+    const scope = wsIds ? new Set(wsIds) : null;
+    const allInstances = this.lifecycle.getInstances();
+    const instances = scope ? allInstances.filter((inst) => scope.has(inst.wsId)) : allInstances;
     if (instances.length === 0) {
-      this._uiReconcileRetryAt = null;
+      if (!scope) this._uiReconcileRetryAt = null;
       return;
     }
     const base = this.getConnectorCatalog();
@@ -6299,9 +6319,17 @@ export class Runtime {
     for (const wsId of affected) {
       this.defaultEvents.emit({ type: "placements.changed", data: { wsId } });
     }
-    this._uiReconcileRetryAt = retryAt;
-    if (retryAt !== null) {
-      this._catalogRefreshHandle?.wake({ at: retryAt });
+    if (scope) {
+      if (retryAt !== null) {
+        this._uiReconcileRetryAt =
+          this._uiReconcileRetryAt === null ? retryAt : Math.min(this._uiReconcileRetryAt, retryAt);
+        this._catalogRefreshHandle?.wake({ at: this._uiReconcileRetryAt });
+      }
+    } else {
+      this._uiReconcileRetryAt = retryAt;
+      if (retryAt !== null) {
+        this._catalogRefreshHandle?.wake({ at: retryAt });
+      }
     }
   }
 

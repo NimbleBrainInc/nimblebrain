@@ -30,8 +30,8 @@ export interface UseEventsOptions {
    */
   onConnectorLifecycleChanged?: () => void;
   /**
-   * Called when a workspace's UI placements changed outside an install or
-   * uninstall (for example, an unpinned catalog listing refresh).
+   * Called when a workspace's UI placements changed outside a connector install
+   * or uninstall (a catalog refresh or an installed plugin's record change).
    */
   onPlacementsChanged?: (event: PlacementsChangedEvent) => void;
   /**
