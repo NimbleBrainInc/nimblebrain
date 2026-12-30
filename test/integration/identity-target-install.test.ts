@@ -107,6 +107,7 @@ function unsupportedEntry(): CatalogListing {
 
 interface Harness {
   workDir: string;
+  workspaces: WorkspaceStore;
   sharedWsId: string;
   /** A workspace the caller alone belongs to — the kind provisioning gives a new user. */
   ownWsId: string;
@@ -198,6 +199,7 @@ async function buildHarness(hostLoopback: string | null = null): Promise<Harness
   };
   return {
     workDir,
+    workspaces: workspaceStore,
     sharedWsId,
     ownWsId,
     grants,
@@ -522,6 +524,26 @@ describe("manage_connectors.install scope:identity with wsId — install and gra
     expect(grantChanges(h)).toEqual([
       { userId: USER.id, serverName: "ai-granola-mcp", wsId: h.sharedWsId, granted: true },
     ]);
+  });
+
+  test("a seat with a role the kernel does not know is refused, and nothing is installed or granted", async () => {
+    // biome-ignore lint/plugin/never-cast: a stored role outside the type, as a hand-edited or newer file could hold
+    await h.workspaces.updateMemberRole(h.sharedWsId, USER.id, "auditor" as never);
+    const result = await h.tool.handler({
+      action: "install",
+      entry: dcrEntry(),
+      scope: "identity",
+      wsId: h.sharedWsId,
+    });
+    expect(result.isError).toBe(true);
+    expect(await new IdentityConnectorStore({ workDir: h.workDir }).list(USER.id)).toHaveLength(0);
+    expect(h.grants).toEqual({});
+    expect(grantChanges(h)).toEqual([]);
+
+    // The same person installs it for themselves, with no workspace to grant in.
+    const own = await h.tool.handler({ action: "install", entry: dcrEntry(), scope: "identity" });
+    expect(own.isError).toBe(false);
+    expect(h.grants).toEqual({});
   });
 
   test("without wsId, nothing is granted (the profile's install)", async () => {

@@ -34,6 +34,13 @@ import type { Workspace } from "../../../src/workspace/types.ts";
 
 // What reading and writing a skill need, by the tier its file sits in.
 const SKILL_READ = { org: "caller", workspace: "seat", user: "caller", provided: "caller" };
+const SKILL_HISTORY = {
+  org: "caller",
+  workspace: "seat",
+  user: "caller",
+  provided: "nobody",
+  managed: "nobody",
+};
 const SKILL_WRITE = {
   org: "org-admin",
   workspace: "workspace:manage",
@@ -55,7 +62,6 @@ const EXPECTED: Record<string, string> = {
   // ── nb: org governance ──────────────────────────────────────────────
   nb__set_model_config: "org-admin",
   nb__set_telemetry: "org-admin",
-  nb__manage_users: "org-admin",
   // ── nb: reads of the workspace the call is in ───────────────────────
   nb__list_artifacts: "seat",
   nb__read_artifact: "seat",
@@ -68,6 +74,12 @@ const EXPECTED: Record<string, string> = {
   "nb__status other": "seat",
   nb__use_skill: "seat",
   nb__request_plugin: "seat",
+  // ── nb__manage_users ────────────────────────────────────────────────
+  "nb__manage_users create": "org-admin",
+  "nb__manage_users update": "org-admin",
+  "nb__manage_users delete": "org-admin",
+  "nb__manage_users restore": "org-admin",
+  "nb__manage_users list": "org-admin",
   // ── nb__manage_workspaces ───────────────────────────────────────────
   "nb__manage_workspaces create": "org-admin",
   "nb__manage_workspaces update/connectors": "org-admin",
@@ -93,6 +105,7 @@ const EXPECTED: Record<string, string> = {
   "nb__manage_connectors install/catalog": "workspace:install",
   "nb__manage_connectors install/byUrl": "workspace:manage",
   "nb__manage_connectors install/personal": "caller",
+  "nb__manage_connectors install/personalWithGrant": "workspace:own-connectors",
   "nb__manage_connectors update_plugin/workspace": "workspace:manage",
   "nb__manage_connectors update_plugin/personal": "caller",
   "nb__manage_connectors connect_api_key/first": "workspace:connect",
@@ -135,7 +148,7 @@ const EXPECTED: Record<string, string> = {
   // ── skills ──────────────────────────────────────────────────────────
   skills__list: "caller",
   ...rows("skills__read", SKILL_READ),
-  ...rows("skills__history", SKILL_READ),
+  ...rows("skills__history", SKILL_HISTORY),
   ...rows("skills__copy", SKILL_READ),
   ...rows("skills__create", SKILL_WRITE),
   ...rows("skills__update", SKILL_WRITE),
@@ -226,7 +239,7 @@ describe("what every kernel tool needs", () => {
   });
 
   test("a tool with an action argument answers for exactly the actions it takes", async () => {
-    let checked = 0;
+    const withActions: string[] = [];
     for (const source of sources) {
       const requirements = kernelToolRequirements(source);
       for (const tool of await source.tools()) {
@@ -234,14 +247,15 @@ describe("what every kernel tool needs", () => {
           | Record<string, { enum?: string[] }>
           | undefined;
         const actions = properties?.action?.enum;
+        if (!actions) continue;
+        withActions.push(tool.name);
         const requires = requirements?.get(tool.name.slice(source.name.length + 2));
-        if (!actions || typeof requires !== "object") continue;
-        expect(Object.keys(requires).sort()).toEqual([...actions].sort());
-        checked++;
+        // One answer for the whole tool would cover an action nobody decided.
+        expect(typeof requires, `${tool.name} answers per action`).toBe("object");
+        expect(Object.keys(requires ?? {}).sort()).toEqual([...actions].sort());
       }
     }
-    // manage_workspaces and manage_connectors.
-    expect(checked).toBe(2);
+    expect(withActions.length).toBeGreaterThan(0);
   });
 
   test("a source built without stating what its tools need has no answers", () => {

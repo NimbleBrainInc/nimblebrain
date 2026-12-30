@@ -332,6 +332,18 @@ export const SKILL_READ_REQUIRES = {
 } as const satisfies RequirementCases;
 
 /**
+ * What reading a skill's saved versions needs, by tier. A connector's vendored
+ * skill and a plugin's managed one keep no versions to read.
+ */
+export const SKILL_HISTORY_REQUIRES = {
+  org: "caller",
+  workspace: "seat",
+  user: "caller",
+  provided: "nobody",
+  managed: "nobody",
+} as const satisfies RequirementCases;
+
+/**
  * What writing a skill needs, by tier. A connector's vendored skill and a
  * plugin's managed one are not the caller's to change.
  */
@@ -446,7 +458,7 @@ export function createSkillsSource(
     }),
     typedTool({
       name: "history",
-      requires: SKILL_READ_REQUIRES,
+      requires: SKILL_HISTORY_REQUIRES,
       annotations: READ_ONLY,
       description: SKILLS_HISTORY_DESCRIPTION,
       inputSchema: SkillsHistoryInput,

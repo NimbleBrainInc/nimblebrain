@@ -328,10 +328,10 @@ type ConnectorAction = (typeof CONNECTOR_ACTIONS)[number];
  * owner's, so an action on one needs only that the caller owns it.
  *
  * Cases name what the handler tells apart: whose connector (`workspace`,
- * `personal`), where an install comes from (`catalog`, `byUrl`), and whether
- * an account is already connected (`first`, `replace`). Installing a personal
- * plugin with a workspace to grant it in also asks what `grant_connector`
- * asks, in that workspace.
+ * `personal`), where an install comes from (`catalog`, `byUrl`), whether a
+ * personal install names a workspace to grant what it connects in
+ * (`personalWithGrant`, decided in that workspace as `grant_connector` is),
+ * and whether an account is already connected (`first`, `replace`).
  */
 export const MANAGE_CONNECTORS_REQUIRES = {
   list_catalog: "seat",
@@ -341,7 +341,12 @@ export const MANAGE_CONNECTORS_REQUIRES = {
   get_installed: "seat",
   list_tools: "seat",
   list_tools_with_permissions: { workspace: "seat", personal: "caller" },
-  install: { catalog: "workspace:install", byUrl: "workspace:manage", personal: "caller" },
+  install: {
+    catalog: "workspace:install",
+    byUrl: "workspace:manage",
+    personal: "caller",
+    personalWithGrant: "workspace:own-connectors",
+  },
   update_plugin: { workspace: "workspace:manage", personal: "caller" },
   connect_api_key: { first: "workspace:connect", replace: "workspace:manage" },
   disconnect: { workspace: "workspace:manage", personal: "caller" },
@@ -1851,7 +1856,7 @@ async function handleInstallPlugin(
   if ("isError" in owner) return owner;
   const target =
     owner.kind === "person" && grantWsId
-      ? await personalGrantTarget(ctx, identity.id, grantWsId)
+      ? await personalGrantTarget(ctx, identity.id, grantWsId, REQUIRES.install.personalWithGrant)
       : null;
   if (target && "isError" in target) return target;
   const result = await installPlugin(pluginInstallContext(ctx, identity), owner, address);
@@ -4734,7 +4739,7 @@ async function handleGrantConnector(
       `"${serverName}" is not one of your personal connectors — connect it in your profile first.`,
     );
   }
-  const target = await personalGrantTarget(ctx, callerId, targetWsId);
+  const target = await personalGrantTarget(ctx, callerId, targetWsId, REQUIRES.grant_connector);
   if ("isError" in target) return target;
 
   await setPersonalGrant(ctx, callerId, serverName, targetWsId, true);
@@ -4779,11 +4784,12 @@ async function personalGrantTarget(
   ctx: ManageConnectorsContext,
   callerId: string,
   wsId: string,
+  permission: WorkspacePermission,
 ): Promise<{ id: string; name: string } | ToolResult> {
   const memberships = await ctx.runtime.getWorkspaceStore().getWorkspacesForUser(callerId);
   const target = memberships.find((w) => w.id === wsId);
   if (!target) return errResult(`You are not a member of workspace "${wsId}".`);
-  if (!can({ id: callerId }, target, REQUIRES.grant_connector).allowed) {
+  if (!can({ id: callerId }, target, permission).allowed) {
     return errResult(
       `Your role in workspace "${wsId}" does not let you use your own connectors there.`,
     );
