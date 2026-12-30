@@ -1067,7 +1067,7 @@ export async function updatePlugin(
   address: string,
   owner: "workspace" | "person",
   workspaceId: string,
-): Promise<{ ok: boolean; address: string; updated: boolean }> {
+): Promise<{ ok: boolean; address: string; updated: boolean; reconnectedConnectors?: string[] }> {
   const result = await callTool(
     "nb",
     "manage_connectors",

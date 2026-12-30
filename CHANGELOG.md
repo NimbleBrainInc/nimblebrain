@@ -4,6 +4,7 @@
 
 ### Changed
 
+- **Plugins** groups pending catalog updates and items needing attention above installed plugins with inline **Update** / **Update all** and sidebar update indicators, and plugin pages separate settings, apps, skills, and filterable tool permissions into tabs ([connectors](https://docs.nimblebrain.ai/using/connectors/#where-connectors-live)).
 - Connect and Reconnect ask an OpenID Connect server to show its sign-in, so the person picks the account instead of the browser's session at the vendor; a catalog entry's own `prompt` turns that off for its connector ([docs](https://docs.nimblebrain.ai/using/connectors/#choosing-the-account)).
 
 ### Fixed

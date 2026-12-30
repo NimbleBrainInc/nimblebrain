@@ -1,6 +1,6 @@
 import type { Plugin, PluginSkill } from "../_generated/platform-schemas/plugins";
 import type { AuthoredSkill } from "./authored-skills";
-import { pluginAccount } from "./plugins";
+import { isActionableUpdate, pluginAccount } from "./plugins";
 
 /**
  * The models behind the Plugins and Skills pages: what each lists in a
@@ -40,16 +40,6 @@ export function pluginAttention(
   if (statuses.includes("not_connected")) return "connect";
   if (statuses.includes("needs_auth")) return "reconnect";
   return null;
-}
-
-/** Why a plugin needs the viewer, as the Needs-you line says it. */
-export function attentionReason(plugin: Plugin): string | undefined {
-  const statuses = plugin.servers.map((s) => s.status);
-  if (statuses.includes("failed")) return "failed to start";
-  if (statuses.includes("needs_setup")) return "needs setup";
-  if (statuses.includes("not_connected")) return "isn't signed in";
-  if (statuses.includes("needs_auth")) return "needs you to sign in again";
-  return undefined;
 }
 
 /** What is wrong, as a row says it when its action is offered elsewhere. */
@@ -95,9 +85,14 @@ function matches(haystack: string, terms: string[]): boolean {
   return terms.every((t) => text.includes(t));
 }
 
-/** Words a plugin is found by: its name, its servers, and the account it signs in as. */
+/** Words a plugin is found by: its name, description, servers, and the account it signs in as. */
 function pluginText(plugin: Plugin): string {
-  return [plugin.displayName, ...plugin.servers.map((s) => s.serverName), pluginAccount(plugin)]
+  return [
+    plugin.displayName,
+    plugin.description,
+    ...plugin.servers.map((s) => s.serverName),
+    pluginAccount(plugin),
+  ]
     .filter(Boolean)
     .join(" ");
 }
@@ -105,43 +100,54 @@ function pluginText(plugin: Plugin): string {
 export interface PluginsModel {
   /** How many plugins each segment holds, before the search. */
   counts: Record<Segment, number>;
+  /** How many actionable catalog updates each segment holds, before the search. */
+  segmentUpdates: Record<Segment, number>;
   /**
-   * The segment's plugins that need the viewer, before the search: the
-   * Needs-you line counts them whatever is typed.
+   * Matching plugins in the segment with a catalog update the viewer may apply
+   * (excluding any already surfaced under `attention`, where the update is
+   * offered inline beside the attention action), sorted by name.
    */
-  needsYou: Plugin[];
-  /**
-   * The rows to list: the segment's plugins that match the search (and, with
-   * `needsOnly`, need the viewer). Those that need the viewer come first, then
-   * those on here, then by name.
-   */
-  rows: Plugin[];
+  updates: Plugin[];
+  /** Matching plugins in the segment that need attention, sorted by name. */
+  attention: Plugin[];
+  /** Remaining matching plugins in the segment, granted first then by name. */
+  installed: Plugin[];
 }
 
 export function buildPluginsModel(
   plugins: readonly Plugin[],
-  opts: { segment: Segment; query: string; needsOnly?: boolean; canManage: boolean },
+  opts: { segment: Segment; query: string; canManage: boolean },
 ): PluginsModel {
   const terms = searchTerms(opts.query);
-  const attention = new Map(plugins.map((p) => [p.id, pluginAttention(p, opts)]));
-  const needs = (p: Plugin) => attention.get(p.id) !== null;
+  const attentionMap = new Map(plugins.map((p) => [p.id, pluginAttention(p, opts)]));
+  const needs = (p: Plugin) => attentionMap.get(p.id) !== null;
+  const updatable = (p: Plugin) => !needs(p) && isActionableUpdate(p, opts.canManage);
+
   const counts: Record<Segment, number> = { workspace: 0, personal: 0 };
-  for (const p of plugins) counts[pluginSegment(p)] += 1;
+  const segmentUpdates: Record<Segment, number> = { workspace: 0, personal: 0 };
+  for (const p of plugins) {
+    const seg = pluginSegment(p);
+    counts[seg] += 1;
+    if (isActionableUpdate(p, opts.canManage)) segmentUpdates[seg] += 1;
+  }
 
   const inSegment = plugins.filter((p) => pluginSegment(p) === opts.segment);
-  const rows = inSegment
-    .filter((p) => !opts.needsOnly || needs(p))
-    .filter((p) => matches(pluginText(p), terms))
+  const matching = inSegment.filter((p) => matches(pluginText(p), terms));
+
+  const attention = matching.filter(needs).sort((a, b) => byName(a.displayName, b.displayName));
+  const updates = matching.filter(updatable).sort((a, b) => byName(a.displayName, b.displayName));
+  const installed = matching
+    .filter((p) => !needs(p) && !updatable(p))
     .sort(
-      (a, b) =>
-        Number(!needs(a)) - Number(!needs(b)) ||
-        Number(!a.granted) - Number(!b.granted) ||
-        byName(a.displayName, b.displayName),
+      (a, b) => Number(!a.granted) - Number(!b.granted) || byName(a.displayName, b.displayName),
     );
+
   return {
     counts,
-    needsYou: inSegment.filter(needs).sort((a, b) => byName(a.displayName, b.displayName)),
-    rows,
+    segmentUpdates,
+    updates,
+    attention,
+    installed,
   };
 }
 

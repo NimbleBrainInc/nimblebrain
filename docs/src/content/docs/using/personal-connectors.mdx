@@ -44,13 +44,13 @@ The rule has **no exception for a workspace only you belong to** — you grant t
 
 The quickest place to grant is the workspace itself. Its **Plugins** page lists your connectors under **Personal**: those granted there, then the rest, which read **Off here**. Click one to open its page, where **Use here** asks you to confirm, naming the account and the workspace, then grants it. When the connector is not signed in, the confirm says you'll sign in next: Use here grants it and then sends you to the vendor's sign-in, and you come back to this workspace. Any member can do this for their own connectors. The plugin's page turns it on or off in any of your other workspaces too.
 
-A row says the connector's state in words, never a button:
+Rows group by what needs you:
 
-- **Not signed in** when it is on here but not signed in. While it is the only plugin that needs you, the line above the list carries **Connect**, which runs the sign-in and brings you back to **Plugins**; otherwise Connect is on its page.
-- **Off here** when it is not on in this workspace.
-- The account it uses, and **on here**, when it is on and signed in.
+- **Updates waiting** lists personal plugins whose catalog has an update, with inline **Update** and batch **Update all** controls.
+- **Needs attention** lists personal plugins that are on here but **Not signed in** or have **Sign-in expired**, with an inline **Connect** or **Reconnect** button that runs the sign-in and brings you back to **Plugins** (plus **Update** when an update is also waiting).
+- **Installed** lists the rest, showing the account it uses with **on here**, or **Off here** when it is not on in this workspace.
 
-A row has no menu and no button: click it to open the plugin's page, which holds **Stop using** (which revokes the grant), **Sign out** and **Remove**, each confirmed first.
+Click any row to open the plugin's page, which holds **Use here** / **Stop using here**, workspace grants, tool permissions, and a **⋮** menu with **Sign out** and **Remove**, each confirmed first.
 
 To turn it on in another workspace, use the plugin's page, or open that workspace's **Plugins**.
 
@@ -60,13 +60,11 @@ You can also answer from **chat**. The agent knows which of your connectors are 
 
 ## A personal plugin's page
 
-In a workspace, **Plugins** → your connector opens its page. The header shows the account it is signed in as and that it uses your account; when the sign-in is not ready, it offers **Connect**, which brings you back to this workspace's **Plugins**. Below it:
+In a workspace, **Plugins** → your connector opens its page. The header shows the account it is signed in as, that it uses your account, and a **⋮** menu holding **Sign out** (while signed in) and **Remove**. When the sign-in is not ready, a prompt under the header offers **Connect**, which brings you back to this workspace's **Plugins**. When the plugin's catalog has an update, an **Update available** notice sits above the tabs with **Update** (if connection settings changed, you may need to sign in again). Tabs below separate:
 
-- **In this workspace** — **Use here** (after a confirm naming the account and the workspace, signing you in when it needs to), or **In use here** with **Stop using here**, confirmed first.
-- **Workspaces** — every workspace you belong to, this one first and marked **This workspace**, each reading **On** or **Off** (see below).
-- **Tool permissions** — your own policy for its tools (see below).
-- **Sign out** — while it is signed in: ends the sign-in and keeps the connector (see [below](#signing-out-and-removing)).
-- **Remove** — removes it from your account, ending every grant.
+- **Workspaces** — **In this workspace** (**Use here**, after a confirm naming the account and the workspace and signing you in when needed, or **In use here** with **Stop using here**, confirmed first), followed by every workspace you belong to, this one first and marked **This workspace**, each reading **On** or **Off** (see below).
+- **Apps** — when the plugin places views, each view it declares.
+- **Permissions** — your own policy for its tools (see below).
 
 Under **Workspaces**, a workspace where it is off offers **Use in** that workspace: the confirm names the account and the workspace, and says only you can use it there. Confirming grants it there and nowhere else. A workspace where it is on offers **Stop using**, confirmed first. The row shows the new state at once, and a notice says when the change lands; if it fails, the row goes back to how it was and a notice says why.
 
@@ -80,7 +78,7 @@ When a tool returns an app view (a `ui://` resource), the view renders in the ch
 
 ## Tool permissions
 
-On the connector's plugin page, click **Show tools** under **Tool permissions**. A table lists the connector's tools, each set to **Allow** or **Disallow**, with **Allow all** and **Disallow all** for the whole set. A tool with no setting is allowed.
+On the connector's plugin page, open the **Permissions** tab. A table lists the connector's tools (with a filter input when there are more than 8), each set to **Allow** or **Disallow**, with **Allow all** and **Disallow all** for the whole set. A tool with no setting is allowed.
 
 The policy is yours, like the connector: it applies in every workspace you grant the connector into, and no admin role is needed to change it. It is separate from a workspace connector of the same name, whose policy the workspace's admins set on that plugin's page. From chat, ask the agent to set it; the agent addresses your personal connector with `scope: "identity"`.
 
@@ -105,14 +103,14 @@ way it stops the agent — immediately, and visibly in the item's delivery ledge
 
 A personal connector has the same three verbs as a [workspace one](/using/connectors#sign-out-and-remove): **Stop using here** ends a grant, **Sign out** ends the sign-in, and **Remove** ends the connector. Each asks you to confirm first.
 
-**Sign out**, on the connector's plugin page (and in its row's **⋯** menu on **Plugins**), ends the sign-in and keeps everything else:
+**Sign out**, in the **⋮** menu on the connector's plugin page, ends the sign-in and keeps everything else:
 
 - deletes the connection's stored credentials, and
 - stops the running connection.
 
 The connector stays in your account and on in every workspace it was on in, with your tool permissions. It reads **Not signed in** there, and the agent can't use it until you sign in again. **Connect** signs it back in, with the same account or another one, and nothing else needs redoing. Use it to switch accounts or to recover a sign-in that went wrong.
 
-**Remove**, at the bottom of the connector's plugin page, removes it from your identity in one step:
+**Remove**, in the **⋮** menu on the connector's plugin page, removes it from your identity in one step:
 
 - revokes **every** workspace grant,
 - deletes the connection's stored credentials and your tool permissions for it,

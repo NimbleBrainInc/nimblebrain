@@ -29,6 +29,7 @@ import { Menu } from "@base-ui/react/menu";
 import { Check, GraduationCap, LayoutGrid, Pin, Puzzle } from "lucide-react";
 import { useMemo } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
+import { usePluginUpdates } from "../../context/PluginUpdatesContext";
 import { useShellContext } from "../../context/ShellContext";
 import { useWorkspaceAppIcons } from "../../context/WorkspaceAppIconsContext";
 import { useWorkspaceContext, type WorkspaceInfo } from "../../context/WorkspaceContext";
@@ -67,7 +68,9 @@ function WorkspaceViews({
 }) {
   const shell = useShellContext();
   const { iconFor, connectors } = useWorkspaceAppIcons();
+  const { workspaceId: updatesWorkspaceId, updates } = usePluginUpdates();
   const slug = toSlug(workspace.id);
+  const pluginUpdates = updatesWorkspaceId === workspace.id ? updates : [];
 
   // Identity views (Conversations / Scheduled / Files): the bare-"sidebar"
   // placements that are identity-owned, priority-ordered.
@@ -117,7 +120,14 @@ function WorkspaceViews({
           collapsed={collapsed}
         />
       ))}
-      <ViewLink to={`/w/${slug}/plugins`} icon={Puzzle} label="Plugins" collapsed={collapsed} />
+      <ViewLink
+        to={`/w/${slug}/plugins`}
+        icon={Puzzle}
+        label="Plugins"
+        collapsed={collapsed}
+        updateCount={pluginUpdates.length}
+        updateNames={pluginUpdates.map((p) => p.displayName)}
+      />
       <ViewLink
         to={`/w/${slug}/skills`}
         icon={GraduationCap}
@@ -151,12 +161,53 @@ function WorkspaceViews({
 
 const rowClass = (isActive: boolean, collapsed: boolean) =>
   cn(
-    "flex items-center rounded-sm text-sm transition-colors",
+    "relative flex items-center rounded-sm text-sm transition-colors",
     collapsed ? "size-9 justify-center" : "gap-2.5 px-2 min-h-8",
     isActive
       ? "bg-sidebar-active font-medium text-sidebar-active-foreground"
       : "font-normal hover:bg-sidebar-foreground/5 hover:text-foreground",
   );
+
+function formatUpdateSummary(count: number, names: readonly string[]): string | undefined {
+  if (count <= 0) return undefined;
+  const noun = count === 1 ? "update" : "updates";
+  if (names.length === 0) return `${count} ${noun} available`;
+  const shown = names.slice(0, 3).join(", ");
+  const extra = names.length > 3 ? ` +${names.length - 3}` : "";
+  return `${count} ${noun} available: ${shown}${extra}`;
+}
+
+function UpdateIndicator({
+  collapsed,
+  count,
+  summary,
+}: {
+  collapsed: boolean;
+  count: number;
+  summary: string;
+}) {
+  if (collapsed) {
+    return (
+      <span
+        aria-hidden="true"
+        data-testid="sidebar-plugins-updates-dot"
+        className="absolute top-1.5 right-1.5 size-2 rounded-full border border-sidebar bg-primary"
+      />
+    );
+  }
+  return (
+    <>
+      <span
+        aria-hidden="true"
+        data-testid="sidebar-plugins-updates"
+        className="shrink-0 font-mono text-2xs font-medium text-primary tabular-nums"
+      >
+        {count}↑
+      </span>
+      <span className="sr-only">, {summary}</span>
+    </>
+  );
+}
 
 // A workspace view with a lucide icon.
 function ViewLink({
@@ -165,31 +216,45 @@ function ViewLink({
   label,
   end,
   collapsed,
+  updateCount = 0,
+  updateNames = [],
 }: {
   to: string;
   icon: React.ComponentType<{ className?: string }>;
   label: string;
   end?: boolean;
   collapsed: boolean;
+  updateCount?: number;
+  updateNames?: readonly string[];
 }) {
+  const updateSummary = formatUpdateSummary(updateCount, updateNames);
+  const tooltipLabel = collapsed
+    ? updateSummary
+      ? `${label} — ${updateSummary}`
+      : label
+    : (updateSummary ?? label);
   const link = (
     <NavLink
       to={to}
       end={end}
-      aria-label={collapsed ? label : undefined}
+      aria-label={collapsed ? tooltipLabel : undefined}
       data-testid="sidebar-workspace-view"
       className={({ isActive }) => rowClass(isActive, collapsed)}
     >
       <Icon className="size-4 shrink-0" />
       {!collapsed && <span className="flex-1 truncate">{label}</span>}
+      {updateSummary && (
+        <UpdateIndicator collapsed={collapsed} count={updateCount} summary={updateSummary} />
+      )}
     </NavLink>
   );
-  return collapsed ? (
-    <Tooltip label={label} side="right">
+  // Expanded controls with a visible label get a tooltip ONLY for status the
+  // label cannot show (`DESIGN.md` § Tooltips).
+  if (!collapsed && !updateSummary) return link;
+  return (
+    <Tooltip label={tooltipLabel} side="right">
       {link}
     </Tooltip>
-  ) : (
-    link
   );
 }
 

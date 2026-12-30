@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Plugin } from "../_generated/platform-schemas/plugins";
-import { catalogLine } from "../lib/plugins";
+import { catalogLine, isActionableUpdate } from "../lib/plugins";
 
 function plugin(over: Partial<Plugin> = {}): Plugin {
   return {
@@ -30,5 +30,36 @@ describe("catalogLine", () => {
 
   test("an ordinary plugin has no line", () => {
     expect(catalogLine(plugin())).toBeNull();
+  });
+});
+
+describe("isActionableUpdate", () => {
+  test("workspace plugin updates are actionable for admins only", () => {
+    const p = plugin({ address: "notion@acme", updateAvailable: true });
+    expect(isActionableUpdate(p, true)).toBe(true);
+    expect(isActionableUpdate(p, false)).toBe(false);
+  });
+
+  test("personal plugin updates are always actionable for their owner", () => {
+    const p = plugin({
+      owner: { kind: "person" },
+      address: "gmail@acme",
+      updateAvailable: true,
+    });
+    expect(isActionableUpdate(p, false)).toBe(true);
+    expect(isActionableUpdate(p, true)).toBe(true);
+  });
+
+  test("required plugins or plugins without an address are never actionable", () => {
+    expect(
+      isActionableUpdate(
+        plugin({ address: "p@acme", updateAvailable: true, required: true }),
+        true,
+      ),
+    ).toBe(false);
+    expect(isActionableUpdate(plugin({ updateAvailable: true }), true)).toBe(false);
+    expect(isActionableUpdate(plugin({ address: "p@acme", updateAvailable: false }), true)).toBe(
+      false,
+    );
   });
 });

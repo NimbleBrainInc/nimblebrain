@@ -41,9 +41,7 @@ mock.module("../api/client", () => ({
 
 const ReactDOMClient = await import("react-dom/client");
 const { act } = await import("react");
-const { ToolPermissionsTable, permissionSummary } = await import(
-  "../components/connectors/ToolPermissionsTable"
-);
+const { ToolPermissionsTable } = await import("../components/connectors/ToolPermissionsTable");
 
 interface Mounted {
   container: HTMLDivElement;
@@ -59,34 +57,20 @@ afterEach(() => {
   setCalls.length = 0;
 });
 
-/** Mounted as each page mounts it: a workspace install collapsible, and opened
- *  unless `open` is false; a personal connector's list shown as it is. */
+/** Mounted as each page mounts it: inside the plugin's Permissions tab, always expanded. */
 async function mount(
   canManage: boolean,
-  { scope = "workspace", open = true }: { scope?: "workspace" | "identity"; open?: boolean } = {},
+  { scope = "workspace" }: { scope?: "workspace" | "identity" } = {},
 ): Promise<Mounted> {
-  const collapsible = scope === "workspace";
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = ReactDOMClient.createRoot(container);
   await act(async () => {
-    root.render(
-      <ToolPermissionsTable
-        serverName="acme"
-        scope={scope}
-        canManage={canManage}
-        collapsible={collapsible}
-      />,
-    );
+    root.render(<ToolPermissionsTable serverName="acme" scope={scope} canManage={canManage} />);
   });
   await act(async () => {
     await Promise.resolve();
   });
-  if (collapsible && open) {
-    await act(async () => {
-      buttonsNamed(container, "Show tools")[0]?.click();
-    });
-  }
   return {
     container,
     unmount() {
@@ -151,57 +135,15 @@ describe("ToolPermissionsTable — a workspace admin", () => {
     expect(buttonsNamed(mounted.container, "Allow all")).toHaveLength(1);
     expect(buttonsNamed(mounted.container, "Disallow all")).toHaveLength(1);
   });
-});
 
-describe("ToolPermissionsTable — collapsed until asked", () => {
-  // A connector can expose dozens of tools; listed in full they bury the rest of the page.
-  test("starts as one summary line, with no rows and no bulk actions", async () => {
-    mounted = await mount(true, { open: false });
-    expect(mounted.container.textContent).toContain("2 tools · 1 disallowed");
-    expect(policyButtons(mounted.container)).toHaveLength(0);
-    expect(buttonsNamed(mounted.container, "Allow all")).toHaveLength(0);
-    expect(buttonsNamed(mounted.container, "Show tools")).toHaveLength(1);
-    expect(buttonsNamed(mounted.container, "Show tools")[0]?.getAttribute("aria-expanded")).toBe(
-      "false",
-    );
-  });
-
-  test("opens to the full list, and closes again", async () => {
-    mounted = await mount(true, { open: false });
-    await act(async () => {
-      buttonsNamed(mounted!.container, "Show tools")[0]?.click();
-    });
-    expect(policyButtons(mounted.container)).toHaveLength(4);
-    const toggle = buttonsNamed(mounted.container, "Hide tools")[0];
-    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
-    expect(
-      mounted.container.querySelector(
-        `#${CSS.escape(toggle?.getAttribute("aria-controls") ?? "")}`,
-      ),
-    ).toBeTruthy();
-    await act(async () => {
-      buttonsNamed(mounted!.container, "Hide tools")[0]?.click();
-    });
-    expect(policyButtons(mounted.container)).toHaveLength(0);
-  });
-});
-
-describe("permissionSummary", () => {
-  test("says how many tools and how many the agent may not call", () => {
-    expect(permissionSummary(27, 0)).toBe("27 tools · all allowed");
-    expect(permissionSummary(27, 3)).toBe("27 tools · 3 disallowed");
-    expect(permissionSummary(1, 1)).toBe("1 tool · none allowed");
+  test("says why the section is empty when no tools could be listed", async () => {
+    listedTools = [];
+    mounted = await mount(true);
+    expect(mounted.container.textContent).toContain("No tools to show right now.");
   });
 });
 
 describe("ToolPermissionsTable — a personal connector", () => {
-  // Its panel is already the disclosure: opening it shows the list, with no second toggle.
-  test("shows the list as it is, with no Show tools toggle", async () => {
-    mounted = await mount(true, { scope: "identity" });
-    expect(policyButtons(mounted.container)).toHaveLength(4);
-    expect(buttonsNamed(mounted.container, "Show tools")).toHaveLength(0);
-  });
-
   test("reads and writes the viewer's own policy", async () => {
     mounted = await mount(true, { scope: "identity" });
     expect(listCalls).toEqual([["acme", "identity"]]);
@@ -216,5 +158,62 @@ describe("ToolPermissionsTable — a personal connector", () => {
     listedTools = [];
     mounted = await mount(true, { scope: "identity" });
     expect(mounted.container.textContent).toContain("No tools to show right now");
+  });
+});
+
+describe("ToolPermissionsTable — tool filter", () => {
+  const win = globalThis.window;
+
+  async function typeFilter(container: HTMLElement, value: string) {
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Filter tools"]')!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, value);
+      input.dispatchEvent(new win.Event("input", { bubbles: true }));
+    });
+  }
+
+  test("omits the filter at 8 tools and shows it at 9 tools", async () => {
+    listedTools = Array.from({ length: 8 }, (_, i) => ({
+      name: `tool_${i + 1}`,
+      description: `Runs action ${i + 1}.`,
+    }));
+    mounted = await mount(true, { scope: "identity" });
+    expect(mounted.container.querySelector('input[aria-label="Filter tools"]')).toBeNull();
+    mounted.unmount();
+
+    listedTools = Array.from({ length: 9 }, (_, i) => ({
+      name: `tool_${i + 1}`,
+      description: `Runs action ${i + 1}.`,
+    }));
+    mounted = await mount(true, { scope: "identity" });
+    expect(mounted.container.querySelector('input[aria-label="Filter tools"]')).not.toBeNull();
+  });
+
+  test("filters by tool name and description, and shows a no-match message", async () => {
+    listedTools = [
+      { name: "create_issue", description: "Open a new ticket." },
+      { name: "list_repos", description: "Browse organization repositories." },
+      ...Array.from({ length: 7 }, (_, i) => ({
+        name: `extra_${i + 1}`,
+        description: `Auxiliary operation ${i + 1}.`,
+      })),
+    ];
+    mounted = await mount(true, { scope: "identity" });
+
+    // Match by name.
+    await typeFilter(mounted.container, "create_issue");
+    expect(mounted.container.querySelectorAll("li")).toHaveLength(1);
+    expect(mounted.container.textContent).toContain("create_issue");
+
+    // Match by description.
+    await typeFilter(mounted.container, "repositories");
+    expect(mounted.container.querySelectorAll("li")).toHaveLength(1);
+    expect(mounted.container.textContent).toContain("list_repos");
+
+    // No match.
+    await typeFilter(mounted.container, "nonexistent");
+    expect(mounted.container.querySelectorAll("li")).toHaveLength(0);
+    expect(mounted.container.textContent).toContain("No tools match \u201cnonexistent\u201d.");
   });
 });

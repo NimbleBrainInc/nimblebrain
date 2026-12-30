@@ -52,9 +52,11 @@ const { MemoryRouter, Route, Routes, useLocation } = await import("react-router-
 const { WorkspaceProvider } = await import("../context/WorkspaceContext");
 const { ShellProvider } = await import("../context/ShellContext");
 const { WorkspaceAppIconsContext } = await import("../context/WorkspaceAppIconsContext");
+const { PluginUpdatesContext } = await import("../context/PluginUpdatesContext");
 const { WorkspaceNav } = await import("../components/shell/WorkspaceNav");
 const { WorkspaceSwitcher } = await import("../components/shell/WorkspaceSwitcher");
 
+import type { Plugin } from "../_generated/platform-schemas/plugins";
 import type { InstalledConnector } from "../api/client";
 import type { WorkspaceInfo } from "../context/WorkspaceContext";
 import { appTargetFrom } from "../lib/open-app";
@@ -95,6 +97,8 @@ async function mount({
   collapsed = false,
   installed,
   installedFor = activeId,
+  pluginUpdates = [],
+  pluginUpdatesFor = activeId,
 }: {
   workspaces: WorkspaceInfo[];
   activeId?: string;
@@ -104,6 +108,8 @@ async function mount({
   installed?: InstalledConnector[];
   /** The workspace the installed list names; `activeId` unless a test stales it. */
   installedFor?: string;
+  pluginUpdates?: Plugin[];
+  pluginUpdatesFor?: string;
   collapsed?: boolean;
 }): Promise<Mounted> {
   const container = document.createElement("div");
@@ -116,35 +122,45 @@ async function mount({
         <MemoryRouter initialEntries={[initialPath]}>
           <WorkspaceProvider initialWorkspaces={workspaces} initialActiveId={activeId}>
             <NavigationProbe />
-            <WorkspaceAppIconsContext.Provider
+            <PluginUpdatesContext.Provider
               value={{
-                iconFor: () => undefined,
-                connectors:
-                  installed && installedFor ? { workspaceId: installedFor, installed } : undefined,
+                workspaceId: pluginUpdatesFor,
+                updates: pluginUpdates,
+                refresh: () => {},
               }}
             >
-              <ShellProvider
+              <WorkspaceAppIconsContext.Provider
                 value={{
-                  forSlot: makeForSlot(placements),
-                  mainRoutes: () => [],
-                  // The shell reflects the focused workspace; the app quick-list
-                  // gates on shellWorkspaceId === focused.id.
-                  shellWorkspaceId: activeId,
+                  iconFor: () => undefined,
+                  connectors:
+                    installed && installedFor
+                      ? { workspaceId: installedFor, installed }
+                      : undefined,
                 }}
               >
-                <Routes>
-                  <Route
-                    path="*"
-                    element={
-                      <>
-                        <WorkspaceSwitcher collapsed={collapsed} />
-                        <WorkspaceNav collapsed={collapsed} />
-                      </>
-                    }
-                  />
-                </Routes>
-              </ShellProvider>
-            </WorkspaceAppIconsContext.Provider>
+                <ShellProvider
+                  value={{
+                    forSlot: makeForSlot(placements),
+                    mainRoutes: () => [],
+                    // The shell reflects the focused workspace; the app quick-list
+                    // gates on shellWorkspaceId === focused.id.
+                    shellWorkspaceId: activeId,
+                  }}
+                >
+                  <Routes>
+                    <Route
+                      path="*"
+                      element={
+                        <>
+                          <WorkspaceSwitcher collapsed={collapsed} />
+                          <WorkspaceNav collapsed={collapsed} />
+                        </>
+                      }
+                    />
+                  </Routes>
+                </ShellProvider>
+              </WorkspaceAppIconsContext.Provider>
+            </PluginUpdatesContext.Provider>
           </WorkspaceProvider>
         </MemoryRouter>
       </React.StrictMode>,
@@ -948,5 +964,69 @@ describe("WorkspaceNav — collapsed", () => {
     for (const label of ["Overview", "Conversations", "Plugins", "Skills", "Apps"]) {
       expect(nav?.textContent).not.toContain(label);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (7) Plugin updates indicator
+// ---------------------------------------------------------------------------
+
+describe("WorkspaceNav — plugin update indicator", () => {
+  const updateFixture = (id: string, displayName: string): Plugin => ({
+    id,
+    displayName,
+    address: `${id}@nb`,
+    updateAvailable: true,
+    owner: { kind: "workspace" },
+    granted: true,
+    servers: [],
+    skills: [],
+    apps: [],
+  });
+
+  test("shows a quiet N↑ count on Plugins when actionable updates exist for the active workspace", async () => {
+    mounted = await mount({
+      workspaces: [MINE, HELIX],
+      activeId: "ws_003eba8844413cd9",
+      initialPath: "/w/003eba8844413cd9/",
+      pluginUpdates: [updateFixture("po", "Precision Outbound"), updateFixture("slack", "Slack")],
+    });
+
+    const badge = byTestId(mounted.container, "sidebar-plugins-updates")[0];
+    expect(badge?.textContent).toBe("2↑");
+    const pluginsLink = Array.from(mounted.container.getElementsByTagName("a")).find((a) =>
+      a.getAttribute("href")?.endsWith("/plugins"),
+    );
+    expect(pluginsLink?.textContent).toContain("Precision Outbound, Slack");
+  });
+
+  test("hides the count when updates belong to a different workspace", async () => {
+    mounted = await mount({
+      workspaces: [MINE, HELIX],
+      activeId: "ws_003eba8844413cd9",
+      initialPath: "/w/003eba8844413cd9/",
+      pluginUpdates: [updateFixture("po", "Precision Outbound")],
+      pluginUpdatesFor: "ws_00488fa17f87e9a3",
+    });
+
+    expect(byTestId(mounted.container, "sidebar-plugins-updates")).toHaveLength(0);
+  });
+
+  test("collapsed rail shows a dot and names pending updates in aria-label", async () => {
+    mounted = await mount({
+      workspaces: [MINE, HELIX],
+      activeId: "ws_003eba8844413cd9",
+      initialPath: "/w/003eba8844413cd9/",
+      collapsed: true,
+      pluginUpdates: [updateFixture("po", "Precision Outbound")],
+    });
+
+    expect(byTestId(mounted.container, "sidebar-plugins-updates-dot")).toHaveLength(1);
+    const pluginsLink = Array.from(mounted.container.getElementsByTagName("a")).find((a) =>
+      a.getAttribute("href")?.endsWith("/plugins"),
+    );
+    expect(pluginsLink?.getAttribute("aria-label")).toBe(
+      "Plugins — 1 update available: Precision Outbound",
+    );
   });
 });
