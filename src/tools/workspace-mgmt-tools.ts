@@ -13,7 +13,9 @@ import {
   canManageWorkspaceMembers,
   canReadWorkspaceMembers,
   canRenameWorkspace,
+  seatHolds,
 } from "../workspace/authz.ts";
+import { isSeatRole } from "../workspace/permissions.ts";
 import { MAX_WORKSPACE_NAME_CHARS, type WorkspaceMember } from "../workspace/types.ts";
 import type { WorkspaceStore } from "../workspace/workspace-store.ts";
 import type { InProcessTool } from "./in-process-app.ts";
@@ -752,7 +754,7 @@ async function handleAddMember(
   const userId = user.id;
 
   const role = input.role ? String(input.role) : "member";
-  if (role !== "admin" && role !== "member") {
+  if (!isSeatRole(role)) {
     return {
       content: textContent(`Invalid role: ${role}. Must be "admin" or "member".`),
       isError: true,
@@ -788,7 +790,7 @@ async function handleAddMember(
  * the minimum. Mirrors `activeAdminCount` in user-tools.ts at the workspace level.
  */
 async function activeAdminCount(members: WorkspaceMember[], userStore: UserStore): Promise<number> {
-  const admins = members.filter((m) => m.role === "admin");
+  const admins = members.filter((m) => seatHolds(m, "workspace:manage"));
   const users = await Promise.all(admins.map((m) => userStore.get(m.userId)));
   return users.filter((u) => !u?.deletedAt).length;
 }
@@ -839,7 +841,7 @@ async function handleRemoveMember(
     };
   }
 
-  if (target.role === "admin") {
+  if (seatHolds(target, "workspace:manage")) {
     // Only guard when the target is an active admin — removing an already
     // deactivated admin can't drop the active-admin count below the minimum.
     const targetUser = await ctx.userStore.get(userId);
@@ -894,7 +896,7 @@ async function handleUpdateMember(
     };
   }
 
-  if (role !== "admin" && role !== "member") {
+  if (!isSeatRole(role)) {
     return {
       content: textContent(`Invalid role: ${role}. Must be "admin" or "member".`),
       isError: true,
@@ -918,7 +920,7 @@ async function handleUpdateMember(
     };
   }
 
-  if (target.role === "admin" && role === "member") {
+  if (seatHolds(target, "workspace:manage") && !seatHolds({ role }, "workspace:manage")) {
     const guard = await lastActiveAdminGuard(
       ctx,
       ws.members,

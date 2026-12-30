@@ -73,8 +73,9 @@ import { canonicalJson } from "../util/jcs.ts";
 import { validateAdditionalAuthorizationParams } from "../util/oauth-params.ts";
 import { splitInnerToolName } from "../util/tool-name.ts";
 import { isHttpUrl } from "../util/url.ts";
-import { canWriteWorkspaceScoped } from "../workspace/authz.ts";
+import { can } from "../workspace/authz.ts";
 import { WorkspaceContext } from "../workspace/context.ts";
+import type { WorkspacePermission } from "../workspace/permissions.ts";
 import { serializePerWorkspace } from "../workspace/serialize.ts";
 import type { Workspace } from "../workspace/types.ts";
 import { type CredentialRef, isCredentialRef } from "./credential-ref.ts";
@@ -1618,7 +1619,9 @@ async function installDirectUrl(
   const ws = await ctx.runtime.getWorkspaceStore().get(wsId);
   if (!ws) return errResult(`Workspace "${wsId}" not found.`);
 
-  const admission = workspaceInstallAdmission(ws, identity, entry);
+  // A server at a URL the caller names is not one a catalog offers, so adding
+  // it asks for the permission that changes the workspace's connectors.
+  const admission = workspaceInstallAdmission(ws, identity, entry, "workspace:manage");
   if (admission) return admission;
 
   return handleInstallDirectUrl(ctx, wsId, ws, install);
@@ -1737,7 +1740,9 @@ function pluginConnectorOps(ctx: ManageConnectorsContext, identity: UserIdentity
       }
       const ws = await workspace(owner.wsId);
       if (!ws) return errResult(`Workspace "${owner.wsId}" not found.`);
-      if (!isWorkspaceAdmin(ws, identity)) {
+      // One gate covers installing, updating and removing a plugin, so it asks
+      // for the permission that updating and removing need.
+      if (!holds(ws, identity, "workspace:manage")) {
         return {
           content: textContent("Workspace admin role required to install or remove plugins."),
           structuredContent: { error: "permission_denied" },
@@ -1755,7 +1760,7 @@ function pluginConnectorOps(ctx: ManageConnectorsContext, identity: UserIdentity
       if (owner.kind === "person") return handleInstallIdentity(ctx, identity, listing, opts);
       const ws = await workspace(owner.wsId);
       if (!ws) return errResult(`Workspace "${owner.wsId}" not found.`);
-      const admission = workspaceInstallAdmission(ws, identity, listing);
+      const admission = workspaceInstallAdmission(ws, identity, listing, "workspace:install");
       if (admission) return admission;
       return handleInstallRemoteOAuth(ctx, owner.wsId, ws, listing, opts);
     },
@@ -1854,18 +1859,22 @@ async function handlePluginAction(
 }
 
 /**
- * Gate a workspace-target install: admin role and the workspace connector
- * allow-list. Returns an error result to short-circuit on, or `null` to proceed.
+ * Gate a workspace-target install: the caller holds `permission` there, and
+ * the workspace connector allow-list admits the entry. Returns an error result
+ * to short-circuit on, or `null` to proceed.
  *
- * Admin role gates every install — workspace connectors widen the workspace's
- * tool / credential surface for every member.
+ * Installing what a catalog offers asks `workspace:install`; adding a server
+ * by URL asks `workspace:manage`. Either widens the workspace's tool and
+ * credential surface for every member, and of the roles a seat stores the
+ * workspace admin's holds both.
  */
 function workspaceInstallAdmission(
   ws: Workspace,
   identity: UserIdentity,
   entry: CatalogListing,
+  permission: WorkspacePermission,
 ): ToolResult | null {
-  if (!isWorkspaceAdmin(ws, identity)) {
+  if (!holds(ws, identity, permission)) {
     return {
       content: textContent("Workspace admin role required to install connectors."),
       structuredContent: { error: "permission_denied" },
@@ -2159,7 +2168,7 @@ async function handleConnectApiKey(
   // with no `hasConnection` cannot distinguish the two and gets the member-level
   // treatment its own connect semantics imply.
   const alreadyConnected = provider.hasConnection?.({ owner, brokered, workDir }) ?? false;
-  if (alreadyConnected && !isWorkspaceAdmin(ws, identity)) {
+  if (alreadyConnected && !holds(ws, identity, "workspace:manage")) {
     return {
       content: textContent(
         "Workspace admin role required to replace an already-connected connector's credential.",
@@ -3574,7 +3583,7 @@ async function handleDisconnect(
   // the same gate cleanly covers both shapes.
   const ws = await ctx.runtime.getWorkspaceStore().get(wsId);
   if (!ws) return errResult(`Workspace "${wsId}" not found.`);
-  if (!isWorkspaceAdmin(ws, identity)) {
+  if (!holds(ws, identity, "workspace:manage")) {
     return {
       content: textContent("Workspace admin role required to sign out a shared connector."),
       structuredContent: { error: "permission_denied" },
@@ -3805,7 +3814,7 @@ async function handleUninstall(
   // shouldn't be able to remove a shared connector other members rely on.
   const ws = await ctx.runtime.getWorkspaceStore().get(wsId);
   if (!ws) return errResult(`Workspace "${wsId}" not found.`);
-  if (!isWorkspaceAdmin(ws, identity)) {
+  if (!holds(ws, identity, "workspace:manage")) {
     return {
       content: textContent("Workspace admin role required to remove a shared connector."),
       structuredContent: { error: "permission_denied" },
@@ -4212,7 +4221,7 @@ async function workspacePolicyAdmission(
   if (!identity) return errResult("Authentication required.");
   const ws = await ctx.runtime.getWorkspaceStore().get(wsId);
   if (!ws) return errResult(`Workspace "${wsId}" not found.`);
-  if (!isWorkspaceAdmin(ws, identity)) {
+  if (!holds(ws, identity, "workspace:manage")) {
     return {
       content: textContent(`Workspace admin role required to ${what}.`),
       structuredContent: { error: "permission_denied" },
@@ -4971,7 +4980,7 @@ async function handleSetOAuthClient(
 
   const ws = await ctx.runtime.getWorkspaceStore().get(wsId);
   if (!ws) return errResult(`Workspace "${wsId}" not found.`);
-  if (!isWorkspaceAdmin(ws, identity)) {
+  if (!holds(ws, identity, "workspace:manage")) {
     return {
       content: textContent("Workspace admin role required to configure OAuth clients."),
       structuredContent: { error: "permission_denied" },
@@ -5144,7 +5153,7 @@ async function handleRemoveOAuthClient(
 
   const ws = await ctx.runtime.getWorkspaceStore().get(wsId);
   if (!ws) return errResult(`Workspace "${wsId}" not found.`);
-  if (!isWorkspaceAdmin(ws, identity)) {
+  if (!holds(ws, identity, "workspace:manage")) {
     return {
       content: textContent("Workspace admin role required to remove OAuth client config."),
       structuredContent: { error: "permission_denied" },
@@ -5237,7 +5246,7 @@ async function requireSecretAdmin(
   if (!identity) return errResult("Authentication required.");
   const ws = await ctx.runtime.getWorkspaceStore().get(wsId);
   if (!ws) return errResult(`Workspace "${wsId}" not found.`);
-  if (!isWorkspaceAdmin(ws, identity)) {
+  if (!holds(ws, identity, "workspace:manage")) {
     return {
       content: textContent(`Workspace admin role required to ${verb} workspace secrets.`),
       structuredContent: { error: "permission_denied" },
@@ -5322,16 +5331,15 @@ async function handleListSecretKeys(
 }
 
 /**
- * Workspace-scoped write gate for connector mutations.
+ * Whether `identity` holds `permission` in `ws`: the gate for a connector
+ * mutation, asked for the permission that mutation needs (ADR-0092).
  *
- * Delegates to the single source of truth, `canWriteWorkspaceScoped`:
- * the identity must be a workspace member with the `admin` role. There
- * is no org-admin bypass — an org admin who is not a workspace
- * admin member cannot install connectors. The helper fails closed on a
- * malformed workspace record (non-array `members`).
+ * Delegates to `can`, so there is no org-admin bypass: an org admin who is
+ * not seated with a role that holds the permission is refused. It fails
+ * closed on a malformed workspace record (non-array `members`).
  */
-function isWorkspaceAdmin(ws: Workspace, identity: UserIdentity): boolean {
-  return canWriteWorkspaceScoped(identity, ws).allowed;
+function holds(ws: Workspace, identity: UserIdentity, permission: WorkspacePermission): boolean {
+  return can(identity, ws, permission).allowed;
 }
 
 function errResult(msg: string): ToolResult {

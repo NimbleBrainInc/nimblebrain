@@ -98,6 +98,11 @@ export interface ConnectorUninstalledEvent {
   wsId: string;
 }
 
+/** A workspace's UI placements changed outside an install or uninstall. */
+export interface PlacementsChangedEvent {
+  wsId: string;
+}
+
 /** A person's personal connector was turned on or off in a workspace. Sent to that person only. */
 export interface ConnectorGrantChangedEvent {
   userId: string;
@@ -197,6 +202,7 @@ export interface WorkspaceStreamEvents {
   heartbeat: HeartbeatEvent;
   "connector.installed": ConnectorInstalledEvent;
   "connector.uninstalled": ConnectorUninstalledEvent;
+  "placements.changed": PlacementsChangedEvent;
   "connector.grant_changed": ConnectorGrantChangedEvent;
   "connection.state_changed": ConnectionStateChangedEvent;
   "server.notification": ServerNotificationEvent;

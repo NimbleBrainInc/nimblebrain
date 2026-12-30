@@ -155,6 +155,23 @@ describe("nb__manage_workspaces member actions", () => {
       expect(parsed.added.role).toBe("admin");
     });
 
+    test("a role no seat may store is refused, and no one is seated", async () => {
+      const ws = await createWsAsAdmin("Team AddUnknownRole");
+
+      for (const role of ["client", "read-only", "owner", "Admin", "toString"]) {
+        const result = await tool.handler({
+          action: "add_member",
+          workspaceId: ws.id,
+          userId: memberUser.id,
+          role,
+        });
+        expect(result.isError).toBe(true);
+        expect(resultText(result)).toContain(`Invalid role: ${role}`);
+      }
+      const after = await wsStore.get(ws.id);
+      expect(after?.members.some((m) => m.userId === memberUser.id)).toBe(false);
+    });
+
     test("adding non-existent user returns 'User not found'", async () => {
       const ws = await createWsAsAdmin("Team Delta");
 
@@ -267,6 +284,24 @@ describe("nb__manage_workspaces member actions", () => {
 
       expect(result.isError).toBe(true);
       expect(resultText(result)).toContain("Cannot remove the last workspace admin");
+    });
+
+    test("cannot remove the only admin of a workspace that also has members", async () => {
+      // A member on the roster is not someone who can manage it, so the admin is still the last.
+      const ws = await createWsAsAdmin("Team OneAdminManyMembers");
+      await wsStore.addMember(ws.id, memberUser.id, "member");
+      await wsStore.addMember(ws.id, anotherUser.id, "member");
+
+      const result = await tool.handler({
+        action: "remove_member",
+        workspaceId: ws.id,
+        userId: currentIdentity?.id,
+      });
+
+      expect(result.isError).toBe(true);
+      expect(resultText(result)).toContain("Cannot remove the last workspace admin");
+      const after = await wsStore.get(ws.id);
+      expect(after?.members.find((m) => m.userId === currentIdentity?.id)?.role).toBe("admin");
     });
 
     test("can remove admin when another admin exists", async () => {
@@ -388,6 +423,41 @@ describe("nb__manage_workspaces member actions", () => {
 
       expect(result.isError).toBe(true);
       expect(resultText(result)).toContain("Cannot demote the last workspace admin");
+    });
+
+    test("cannot demote the only admin of a workspace that also has members", async () => {
+      const ws = await createWsAsAdmin("Team DemoteOneAdminManyMembers");
+      await wsStore.addMember(ws.id, memberUser.id, "member");
+
+      const result = await tool.handler({
+        action: "update_member",
+        workspaceId: ws.id,
+        userId: currentIdentity?.id,
+        role: "member",
+      });
+
+      expect(result.isError).toBe(true);
+      expect(resultText(result)).toContain("Cannot demote the last workspace admin");
+      const after = await wsStore.get(ws.id);
+      expect(after?.members.find((m) => m.userId === currentIdentity?.id)?.role).toBe("admin");
+    });
+
+    test("a role no seat may store is refused, and the seat keeps its role", async () => {
+      const ws = await createWsAsAdmin("Team UpdateUnknownRole");
+      await wsStore.addMember(ws.id, memberUser.id, "member");
+
+      for (const role of ["client", "read-only", "owner", "Admin", "toString"]) {
+        const result = await tool.handler({
+          action: "update_member",
+          workspaceId: ws.id,
+          userId: memberUser.id,
+          role,
+        });
+        expect(result.isError).toBe(true);
+        expect(resultText(result)).toContain(`Invalid role: ${role}`);
+      }
+      const after = await wsStore.get(ws.id);
+      expect(after?.members.find((m) => m.userId === memberUser.id)?.role).toBe("member");
     });
 
     test("cannot demote the last active admin when the other admin is deactivated", async () => {

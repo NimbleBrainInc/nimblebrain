@@ -9,6 +9,7 @@
 ### Fixed
 
 - Signing out of a connector, or removing it, and connecting again no longer signs back in as the account just left, on a vendor that honors the fresh login ([#2580](https://github.com/NimbleBrainInc/nimblebrain/issues/2580)).
+- Installed workspace connectors whose record comes from an unpinned AI Catalog listing reconcile their host UI placements on `refreshMinutes` and refresh open web shells live without a restart or reinstall ([#2587](https://github.com/NimbleBrainInc/nimblebrain/issues/2587)).
 
 ## [0.104.0] - 2026-12-29
 
@@ -35,6 +36,7 @@
 
 - Signing in returns to the page the link opened, instead of the start page, and so does a session that ran out ([#1141](https://github.com/NimbleBrainInc/nimblebrain/issues/1141)).
 - A scheduled task run's output, preview and deliveries carry its final message only, so a run that writes between tool calls and ends with valid JSON passes its output schema ([#2560](https://github.com/NimbleBrainInc/nimblebrain/issues/2560)).
+- A scheduled task run whose final message introduces its JSON with a sentence passes its output schema, instead of reading "Poor result".
 - A scheduled task run stopped at its duration limit keeps the last message it wrote and reads as incomplete, instead of failing with no result.
 - A task run stopped at its duration limit says how long it was allowed, and when the task asked for longer than the installation's ceiling, says both.
 
