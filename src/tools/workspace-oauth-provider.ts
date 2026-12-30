@@ -262,20 +262,25 @@ function canonicalEndpoint(u: URL): string {
   return `${origin}${path}`;
 }
 
+/** The name registered when the brand and the owner both hold no letter or digit. */
+const UNNAMED_CLIENT = "MCP client";
+
 /**
  * The `client_name` a dynamic registration sends: the brand, then the owner the
- * client acts for, as a vendor's consent screen shows them. Letters, digits,
- * spaces and hyphens only. A vendor's registration may refuse any other
- * character (`invalid_client_metadata`), and a client that cannot register is
- * a connector nobody can connect. Anything else becomes a space.
+ * client acts for, as a vendor's consent screen shows them. Letters, decimal
+ * digits, spaces and hyphens only. A vendor's registration may refuse any
+ * other character (`invalid_client_metadata`), and a client that cannot
+ * register is a connector nobody can connect. Anything else becomes a space,
+ * a number that is not a digit (`½`, `Ⅲ`) included, and a name that leaves
+ * nothing registers as `UNNAMED_CLIENT`, since an empty one is refused too.
  */
 export function registeredClientName(brand: string, owner: string): string {
   const plain = (part: string) =>
     part
-      .replace(/[^\p{L}\p{N} -]+/gu, " ")
+      .replace(/[^\p{L}\p{Nd} -]+/gu, " ")
       .replace(/\s+/g, " ")
       .trim();
-  return [plain(brand), plain(owner)].filter(Boolean).join(" - ");
+  return [plain(brand), plain(owner)].filter(Boolean).join(" - ") || UNNAMED_CLIENT;
 }
 
 /**

@@ -182,7 +182,7 @@ async function buildUserOAuthProvider(
   onInteractiveAuthRequired: (authorizationUrl: string) => void,
 ): Promise<WorkspaceOAuthProvider> {
   const { workDir } = identityOwner;
-  // Human-readable owner for the vendor consent screen ("<brand> (<name>)")
+  // Human-readable owner for the vendor consent screen ("<brand> - <name>")
   // in place of the opaque `user:<id>`; mirrors the workspace arm's
   // `resolveWorkspaceDisplayName`. Best-effort — falls back to the id.
   const ownerDisplayName = await resolveUserDisplayName(workDir, identityOwner.userId);

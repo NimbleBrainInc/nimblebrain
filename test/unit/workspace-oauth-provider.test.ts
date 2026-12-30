@@ -426,8 +426,11 @@ describe("WorkspaceOAuthProvider — Track A: pre-registered client + scopes + e
       named(undefined),
       named("Team", "Acme, Inc."),
       named("Café Zürich"),
+      named("Studio ½"),
+      named("Team Ⅲ"),
+      named("🚀", "✨"),
     ]) {
-      expect(name).toMatch(/^[\p{L}\p{N} -]+$/u);
+      expect(name).toMatch(/^[\p{L}\p{Nd} -]+$/u);
     }
     expect(named("R&D (EMEA) / Sales_Ops: Q4!")).toBe("NimbleBrain - R D EMEA Sales Ops Q4");
     expect(named(undefined)).toBe("NimbleBrain - user user 01ABCDEF");
@@ -436,6 +439,11 @@ describe("WorkspaceOAuthProvider — Track A: pre-registered client + scopes + e
     expect(named("Café Zürich")).toBe("NimbleBrain - Café Zürich");
     // A name that is all punctuation leaves the brand alone, with no dangling separator.
     expect(named("***")).toBe("NimbleBrain");
+    // A number that is not a decimal digit is not one a registration is sure to take.
+    expect(named("Studio ½")).toBe("NimbleBrain - Studio");
+    expect(named("Team Ⅲ")).toBe("NimbleBrain - Team");
+    // Nothing left of either part: an empty name is refused too.
+    expect(named("🚀", "✨")).toBe("MCP client");
   });
 
   it("clientMetadata carries NimbleBrain client_uri + logo_uri for consent-screen branding", () => {

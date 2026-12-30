@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -640,11 +640,19 @@ describe("check-catalog-dcr checkEntry with the identity scopes sign-in adds", (
 
 describe("check-catalog-dcr openProbe", () => {
   test("closing puts back the credential store that was installed before", async () => {
-    const mine = installTestCredentialStore(mkdtempSync(join(tmpdir(), "nb-probe-store-")));
-    const opened = openProbe([entryWith()], REDIRECT);
-    expect(getCredentialStore()).not.toBe(mine);
-    opened.close();
-    expect(getCredentialStore()).toBe(mine);
+    const dir = mkdtempSync(join(tmpdir(), "nb-probe-store-"));
+    try {
+      const mine = installTestCredentialStore(dir);
+      const opened = openProbe([entryWith()], REDIRECT);
+      try {
+        expect(getCredentialStore()).not.toBe(mine);
+      } finally {
+        opened.close();
+      }
+      expect(getCredentialStore()).toBe(mine);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
