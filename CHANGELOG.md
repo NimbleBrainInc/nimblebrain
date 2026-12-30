@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.105.1] - 2026-12-30
+
 ### Changed
 
 - Signing out of a plugin says to sign out on the vendor's own website too when switching accounts, since not every vendor honors a fresh login ([docs](https://docs.nimblebrain.ai/using/connectors/#choosing-the-account)).
