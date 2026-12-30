@@ -1,14 +1,15 @@
 // ---------------------------------------------------------------------------
-// Skills — the Skills page, a skill's page, and writing a new one.
+// Skills — the Skills tab of Plugins, a skill's page, and writing a new one.
 //
-// Skills lists the skills people wrote, split Workspace (the workspace's and
+// The tab lists the skills people wrote, split Workspace (the workspace's and
 // the org's, an org skill tagged) | Personal (the viewer's own, each with On
 // here), and beneath them, muted, the skills that came with the segment's
 // plugins, each opening its plugin. A skill's page edits under the server's
 // write rules: a workspace skill needs workspace write, the viewer's own is
 // theirs, an org skill is read-only here. A new skill asks whom it is for, and
-// only a writer may pick everyone. Skill pages under Plugins' old addresses
-// land on the same page under Skills.
+// only a writer may pick everyone. The tab is `plugins/skills`, with a skill's
+// page and the new skill page beneath it; an address under `skills/` lands on
+// the same place under `plugins/skills`.
 // ---------------------------------------------------------------------------
 
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
@@ -551,6 +552,11 @@ describe("Old skill addresses", () => {
   test("the old new skill page opens under Plugins", async () => {
     mounted = await mount(`/w/${SLUG}/skills/new`);
     expect(location).toBe(`/w/${SLUG}/plugins/skills/new`);
+  });
+
+  test("a name's encoded characters stay encoded, so they stay in the name", async () => {
+    mounted = await mount(`/w/${SLUG}/skills/workspace/what%3F%20why`);
+    expect(location).toBe(`/w/${SLUG}/plugins/skills/workspace/what%3F%20why`);
   });
 });
 

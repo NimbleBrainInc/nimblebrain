@@ -87,7 +87,7 @@ mock.module("../api/client", () => ({
 
 const ReactDOMClient = await import("react-dom/client");
 const { act } = await import("react");
-const { MemoryRouter, Route, Routes, useLocation } = await import("react-router-dom");
+const { MemoryRouter, Route, Routes, useLocation, useNavigate } = await import("react-router-dom");
 const { WorkspaceProvider } = await import("../context/WorkspaceContext");
 const { toSlug } = await import("../lib/workspace-slug");
 const { PluginsLayout, usePluginsList } = await import("../pages/PluginsLayout");
@@ -102,6 +102,7 @@ const { PluginsBrowsePage } = await import("../pages/PluginsBrowsePage");
 const { NoticeProvider, NoticeViewport } = await import("../components/notices");
 
 const SLUG = toSlug(WS_ID);
+const OTHER_SLUG = toSlug("ws_00a1b2c3d4e5f607");
 
 function plugin(over: Partial<Plugin> & Pick<Plugin, "id" | "displayName" | "owner">): Plugin {
   const serverName = over.id.split(":")[1] ?? over.id;
@@ -146,6 +147,8 @@ interface Mounted {
 
 let mounted: Mounted | null = null;
 let location = "";
+/** Moves the mounted router to another address, as a link in the shell would. */
+let go: (to: string) => void = () => {};
 afterEach(() => {
   mounted?.unmount();
   mounted = null;
@@ -181,6 +184,7 @@ async function settle(): Promise<void> {
 function Probe() {
   const here = useLocation();
   location = `${here.pathname}${here.search}`;
+  go = useNavigate();
   return null;
 }
 
@@ -308,6 +312,18 @@ describe("PluginsPage — the page", () => {
     expect(tabs.map((t) => t.getAttribute("aria-current"))).toEqual(["page", null]);
   });
 
+  test("an address with a trailing slash marks its own tab", async () => {
+    const current = () =>
+      [...mounted!.container.querySelectorAll('[data-testid="kind-tabs"] a')].map((t) =>
+        t.getAttribute("aria-current"),
+      );
+    mounted = await mount({ path: `/w/${SLUG}/plugins/` });
+    expect(current()).toEqual(["page", null]);
+    mounted.unmount();
+    mounted = await mount({ path: `/w/${SLUG}/plugins/skills/` });
+    expect(current()).toEqual([null, "page"]);
+  });
+
   test("the Workspace | Personal choice carries to the Skills tab", async () => {
     plugins = [GITHUB, GMAIL];
     mounted = await mount();
@@ -318,6 +334,20 @@ describe("PluginsPage — the page", () => {
     expect(mounted.container.querySelector('[data-testid="skills-tab-segment"]')?.textContent).toBe(
       "personal",
     );
+  });
+
+  test("another workspace opens with no choice made", async () => {
+    plugins = [GITHUB, GMAIL];
+    mounted = await mount();
+    const handed = () =>
+      mounted!.container.querySelector('[data-testid="skills-tab-segment"]')?.textContent;
+    await click(mounted.container.querySelector('[data-segment="personal"]'));
+    await click(mounted.container.querySelector('[data-kind="skills"]'));
+    expect(handed()).toBe("personal");
+    await act(async () => go(`/w/${OTHER_SLUG}/plugins/skills`));
+    await settle();
+    expect(location).toBe(`/w/${OTHER_SLUG}/plugins/skills`);
+    expect(handed()).toBe("none");
   });
 
   test("has no kind filter, owner filter, or Add menu", async () => {

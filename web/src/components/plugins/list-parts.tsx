@@ -1,5 +1,5 @@
 import { ChevronRight, Search } from "lucide-react";
-import { NavLink } from "react-router-dom";
+import { Link } from "react-router-dom";
 import type { Segment } from "../../lib/plugin-lists";
 import { pluginsPath, skillsPath } from "../../lib/plugins";
 import { cn } from "../../lib/utils";
@@ -40,9 +40,11 @@ export const HEADER_ACTION_LABEL = "@max-[40rem]/main:sr-only";
 
 /**
  * Connectors | Skills, the two kinds Plugins holds. Each is its own address,
- * so these are links, and the one on screen carries `aria-current`.
+ * so these are links, and the one on screen carries `aria-current`. The layout
+ * says which that is from the route it matched: a link comparing its own
+ * address to the location would miss an address written with a trailing slash.
  */
-export function KindTabs({ slug }: { slug: string }) {
+export function KindTabs({ slug, current }: { slug: string; current: "connectors" | "skills" }) {
   const tabs = [
     { kind: "connectors", label: "Connectors", to: pluginsPath(slug) },
     { kind: "skills", label: "Skills", to: skillsPath(slug) },
@@ -54,22 +56,20 @@ export function KindTabs({ slug }: { slug: string }) {
       data-testid="kind-tabs"
     >
       {tabs.map((tab) => (
-        <NavLink
+        <Link
           key={tab.kind}
           to={tab.to}
-          end
           data-kind={tab.kind}
-          className={({ isActive }) =>
-            cn(
-              "-mb-px inline-flex shrink-0 items-center border-b-2 pb-2.5 text-sm font-medium transition-colors @max-[40rem]/main:min-h-11",
-              isActive
-                ? "border-primary text-foreground"
-                : "border-transparent text-muted-foreground hover:text-foreground",
-            )
-          }
+          aria-current={tab.kind === current ? "page" : undefined}
+          className={cn(
+            "-mb-px inline-flex shrink-0 items-center border-b-2 pb-2.5 text-sm font-medium transition-colors @max-[40rem]/main:min-h-11",
+            tab.kind === current
+              ? "border-primary text-foreground"
+              : "border-transparent text-muted-foreground hover:text-foreground",
+          )}
         >
           {tab.label}
-        </NavLink>
+        </Link>
       ))}
     </nav>
   );

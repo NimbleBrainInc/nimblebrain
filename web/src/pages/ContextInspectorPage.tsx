@@ -10,6 +10,7 @@ import type {
 } from "../_generated/platform-schemas/compose";
 import { callTool } from "../api/client";
 import { orderedSources, SOURCE_LABEL, sourceDetail } from "../lib/context-sources";
+import { skillsPath } from "../lib/plugins";
 import { formatTokenCount, nameFromSkillId } from "../lib/skill-display";
 import { parseToolResponse } from "../lib/tool-response";
 
@@ -154,7 +155,7 @@ export function ContextInspectorPage() {
             <span className="font-mono">{convId}</span>
           </span>
           {slug && (
-            <Link to={`/w/${slug}/plugins`} className="shrink-0 hover:text-foreground">
+            <Link to={skillsPath(slug)} className="shrink-0 hover:text-foreground">
               Manage skills ↗
             </Link>
           )}

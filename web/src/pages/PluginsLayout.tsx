@@ -89,7 +89,7 @@ function PluginsLayoutBody({ slug }: { slug: string }) {
             )
           }
         />
-        <KindTabs slug={slug} />
+        <KindTabs slug={slug} current={onSkills ? "skills" : "connectors"} />
         <Outlet context={context} />
       </div>
     </div>

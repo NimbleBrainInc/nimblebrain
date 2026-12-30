@@ -3,11 +3,11 @@ import type { AuthoredSkill } from "./authored-skills";
 import { isActionableUpdate, pluginAccount } from "./plugins";
 
 /**
- * The models behind the Plugins and Skills pages: what each lists in a
- * segment, filtered by a search. Pure, so the arrangement is tested without
- * rendering it.
+ * The models behind the two tabs of Plugins, Connectors and Skills: what each
+ * lists in a segment, filtered by a search. Pure, so the arrangement is tested
+ * without rendering it.
  *
- * Both pages split by whose an item is (ADR-0069 and the skill tiers).
+ * Both tabs split by whose an item is (ADR-0069 and the skill tiers).
  * **Workspace** is what acts for everyone here: the workspace's plugins, its
  * skills and the org's. **Personal** is the viewer's own: their plugins,
  * whether or not they are on here, and their skills.
@@ -151,7 +151,7 @@ export function buildPluginsModel(
   };
 }
 
-/** A skill that came with a plugin, as the Skills page lists it. */
+/** A skill that came with a plugin, as the Skills tab lists it. */
 export interface PluginSkillRow {
   skill: PluginSkill;
   plugin: Plugin;
