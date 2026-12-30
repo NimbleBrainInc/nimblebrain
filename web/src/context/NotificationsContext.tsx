@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import type { NotificationsMarkReadMatching } from "../api/notifications";
 
 export interface NotificationsValue {
   /** Items nobody has marked read in the focused workspace's whole inbox. */
@@ -18,6 +19,12 @@ export interface NotificationsValue {
    * reconciles the count either way.
    */
   markRead: (ids: string[]) => Promise<void>;
+  /**
+   * Mark every unread item these filters match read, however many pages that
+   * is. Nothing is painted ahead of the answer, and a failure rejects: this
+   * can cover thousands of items, so the caller reports it.
+   */
+  markMatchingRead: (matching: NotificationsMarkReadMatching) => Promise<void>;
 }
 
 /**
@@ -38,6 +45,7 @@ export const NotificationsContext = createContext<NotificationsValue>({
   revision: 0,
   refresh: () => {},
   markRead: async () => {},
+  markMatchingRead: async () => {},
 });
 
 export function useNotifications(): NotificationsValue {

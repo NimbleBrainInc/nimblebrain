@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { AVATAR_SWATCHES } from "../../lib/workspace-avatar.ts";
 import { contrastRatio, deltaEOk, JND_OK } from "../contrast.ts";
 import {
   ALPHA_TEXT,
@@ -228,5 +229,133 @@ describe("foreground alpha — text-<token>/N", () => {
       }
     }
     expect([...undeclared].sort().join("\n")).toBe("");
+  });
+});
+
+/**
+ * Mechanical guard against raw Tailwind palette hues bypassing `palette.ts`
+ * (`web/DESIGN.md`). Every status, surface, and role colour in `components/`
+ * and `pages/` must come from semantic tokens (`text-warning`, `bg-success`,
+ * `bg-destructive`, `bg-muted`, etc.) so contrast stays checked across both
+ * modes.
+ */
+describe("semantic token discipline — no raw Tailwind hues or low-contrast avatars", () => {
+  const webRoot = join(import.meta.dir, "..", "..", "..");
+  const tailwindThemeCss = readFileSync(
+    join(webRoot, "node_modules", "tailwindcss", "theme.css"),
+    "utf8",
+  );
+  // Derive raw hue families from the installed Tailwind theme so upgrades that
+  // add new default colour scales (e.g. lime, mauve, olive, mist, taupe) are
+  // covered automatically instead of drifting behind a hand-maintained list.
+  const TAILWIND_HUES = [
+    ...new Set([...tailwindThemeCss.matchAll(/--color-([a-z]+)-\d+:/g)].map((m) => m[1])),
+  ].sort();
+
+  const COLOR_UTILITY_PREFIXES = [
+    "bg",
+    "text",
+    "text-shadow",
+    "border",
+    "border-t",
+    "border-r",
+    "border-b",
+    "border-l",
+    "border-x",
+    "border-y",
+    "border-s",
+    "border-e",
+    "border-bs",
+    "border-be",
+    "ring",
+    "ring-offset",
+    "fill",
+    "stroke",
+    "outline",
+    "decoration",
+    "accent",
+    "caret",
+    "divide",
+    "from",
+    "via",
+    "to",
+    "shadow",
+    "inset-ring",
+    "inset-shadow",
+    "placeholder",
+  ];
+
+  const RAW_TAILWIND_HUE = new RegExp(
+    `\\b(?:${COLOR_UTILITY_PREFIXES.join("|")})-(?:${TAILWIND_HUES.join("|")})(?:-\\d{2,3})?(?:/\\d{1,3}|/\\[[^\\]]+\\])?\\b`,
+    "g",
+  );
+
+  test("raw-hue scanner catches Tailwind colour utilities and ignores semantic tokens", () => {
+    expect(TAILWIND_HUES.length).toBeGreaterThanOrEqual(22);
+    for (const bad of [
+      "bg-lime-100",
+      "text-mauve-600",
+      "text-shadow-red-500",
+      "border-olive-300/50",
+      "border-t-red-500",
+      "border-x-blue-400",
+      "border-s-green-500",
+      "ring-red-500",
+      "ring-offset-lime-600",
+      "fill-blue-500",
+      "stroke-taupe-400",
+      "from-mist-200",
+      "shadow-amber-500/20",
+      "divide-zinc-200",
+    ]) {
+      expect(
+        [...bad.matchAll(RAW_TAILWIND_HUE)].map((m) => m[0]),
+        bad,
+      ).toEqual([bad]);
+    }
+    for (const good of [
+      "bg-card",
+      "text-muted-foreground",
+      "border-warning/30",
+      "border-l-destructive",
+      "ring-ring",
+      "ring-offset-background",
+      "fill-primary",
+      "stroke-destructive",
+      "text-success",
+      "bg-scope-org",
+      "placeholder:text-muted-foreground",
+    ]) {
+      expect([...good.matchAll(RAW_TAILWIND_HUE)], good).toEqual([]);
+    }
+  });
+
+  test("components/ and pages/ use semantic tokens rather than raw Tailwind colour hues", () => {
+    const srcRoot = join(import.meta.dir, "..", "..");
+    const walk = (dir: string): string[] =>
+      readdirSync(dir).flatMap((e) => {
+        const p = join(dir, e);
+        if (statSync(p).isDirectory()) return e === "__tests__" ? [] : walk(p);
+        return /\.tsx?$/.test(e) && !/\.test\.tsx?$/.test(e) ? [p] : [];
+      });
+
+    const violations: string[] = [];
+    for (const subdir of ["components", "pages"]) {
+      for (const file of walk(join(srcRoot, subdir))) {
+        const source = readFileSync(file, "utf8");
+        for (const [cls] of source.matchAll(RAW_TAILWIND_HUE)) {
+          violations.push(`${cls} — ${file.slice(srcRoot.length + 1)}`);
+        }
+      }
+    }
+    expect(violations.sort().join("\n")).toBe("");
+  });
+
+  test("every shared avatar swatch clears 4.5:1 against white text", () => {
+    for (const hex of AVATAR_SWATCHES) {
+      expect(contrastRatio("#ffffff", hex), `white on avatar swatch ${hex}`).toBeGreaterThanOrEqual(
+        4.5,
+      );
+    }
   });
 });

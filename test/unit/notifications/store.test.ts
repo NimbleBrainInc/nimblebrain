@@ -7,7 +7,8 @@
  * one workspace cannot see or mark another's items.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -228,6 +229,82 @@ describe("markRead", () => {
     store.markRead([{ source: "acme", eventId: "evt_01" }], "usr_first");
     expect(store.markRead([{ source: "acme", eventId: "evt_01" }], "usr_second")).toEqual([]);
     expect(store.get("acme", "evt_01")?.readBy).toBe("usr_first");
+  });
+});
+
+describe("markMatchingRead", () => {
+  test("marks every match past a page, and announces once", () => {
+    const sink = new CapturingSink();
+    const store = storeFor(WS_A, sink);
+    for (let i = 0; i < 130; i++) store.append("acme", envelope({ eventId: `a${i}` }));
+    store.append("beta", envelope({ eventId: "b1" }));
+
+    expect(store.markMatchingRead({ through: 1000, source: "acme" }, "usr_1").length).toBe(130);
+    expect(store.unreadCount()).toBe(1);
+    expect(store.get("acme", "a0")?.readBy).toBe("usr_1");
+    expect(sink.events.filter((e) => e.type === "notification.read").length).toBe(1);
+  });
+
+  test("leaves what arrived after the cutoff unread", () => {
+    const store = storeFor(WS_A);
+    for (const id of ["e1", "e2", "e3"]) store.append("acme", envelope({ eventId: id }));
+    store.markMatchingRead({ through: 2 });
+    expect(store.list({ unreadOnly: true }).map((i) => i.envelope.eventId)).toEqual(["e3"]);
+  });
+
+  test("marks exactly what a list with the same filters counts", () => {
+    const store = storeFor(WS_A);
+    store.append("acme", envelope({ eventId: "e1" }));
+    store.append("acme", envelope({ eventId: "e2", ...URGENT }));
+    store.append("acme", envelope({ eventId: "e3", ...URGENT }));
+    store.markRead([{ source: "acme", eventId: "e3" }]);
+    // The page window narrows the page, never the count.
+    const listed = store.listWithUnread({ level: "attention", before: 2, limit: 1 });
+    expect(listed).toMatchObject({ items: [], unread: 2, unreadMatching: 1, hasMore: false });
+    const changed = store.markMatchingRead({ through: 3, level: "attention" });
+    expect(changed.map((i) => i.envelope.eventId)).toEqual(["e2"]);
+  });
+
+  /** Two unread items on two days, oldest day first. */
+  function seedTwoDays(store: NotificationStore): string {
+    const { item: e1 } = store.append("acme", envelope({ eventId: "e1" }));
+    const dir = join(workDir, "workspaces", WS_A, "notifications");
+    const later = { ...e1, seq: 2, envelope: envelope({ eventId: "e2" }) };
+    const path = join(dir, "9999-01-02.jsonl");
+    writeFileSync(path, `${JSON.stringify(later)}\n`);
+    return path;
+  }
+
+  test("a day file that cannot be read marks nothing", () => {
+    const sink = new CapturingSink();
+    const store = storeFor(WS_A, sink);
+    const path = seedTwoDays(store);
+    rmSync(path);
+    mkdirSync(path);
+    expect(() => store.markMatchingRead({ through: 2 })).toThrow();
+    rmSync(path, { recursive: true });
+    expect(store.get("acme", "e1")?.readAt).toBeUndefined();
+    expect(sink.events.some((e) => e.type === "notification.read")).toBe(false);
+  });
+
+  test("a rewrite that fails partway announces the days already written", () => {
+    const sink = new CapturingSink();
+    const store = storeFor(WS_A, sink);
+    const path = seedTwoDays(store);
+    const rename = fs.renameSync;
+    const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (to === path) throw new Error("disk full");
+      rename(from, to);
+    });
+    try {
+      expect(() => store.markMatchingRead({ through: 2 })).toThrow("disk full");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(store.list({ unreadOnly: true }).map((i) => i.envelope.eventId)).toEqual(["e2"]);
+    expect(sink.events.filter((e) => e.type === "notification.read").map((e) => e.data)).toEqual([
+      { workspaceId: WS_A, ids: ["acme:e1"], unread: 1 },
+    ]);
   });
 });
 

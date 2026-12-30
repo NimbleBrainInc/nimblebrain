@@ -618,7 +618,7 @@ function TargetEditor({
     target.kind === "agent" ? target.task : "",
   );
   return (
-    <div className="rounded-sm bg-muted/40 p-3 space-y-2" data-testid="route-target">
+    <div className="rounded-sm bg-muted/50 p-3 space-y-2" data-testid="route-target">
       <div className="flex flex-wrap items-end gap-3">
         <div className="w-32 space-y-1">
           <Label className="text-xs text-muted-foreground">Deliver to</Label>

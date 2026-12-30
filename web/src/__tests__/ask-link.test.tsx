@@ -230,7 +230,7 @@ describe("an ?ask= link", () => {
     expect(toolCallCarries(text)).toBe(false);
   });
 
-  test("covers the page, whose own composer holds the same unsent text", async () => {
+  test("covers the overview page in fullscreen so only one composer is active", async () => {
     await open("?ask=hello");
     expect(localStorage.getItem("nb:chatPanelState")).toBe("fullscreen");
   });

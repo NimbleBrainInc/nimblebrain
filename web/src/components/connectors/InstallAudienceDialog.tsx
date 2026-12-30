@@ -97,7 +97,7 @@ export function AudienceOption({
   name?: string;
 }) {
   return (
-    <label className="flex items-start gap-2 rounded-sm border border-border/60 p-3 has-[:checked]:border-foreground/40">
+    <label className="flex items-start gap-2 rounded-sm border border-border/60 p-3 has-[:checked]:border-foreground/20">
       <input
         type="radio"
         name={name}

@@ -30,7 +30,7 @@ export function connectorStatusSummary(
       return null;
     case "needs_setup": {
       const verb = missingOAuthClient ? "Set up" : "Configure";
-      return { label: verb, tone: "text-amber-600", dot: true, dotColor: "bg-amber-500" };
+      return { label: verb, tone: "text-warning", dot: true, dotColor: "bg-warning" };
     }
     case "not_connected":
       return {
@@ -40,16 +40,16 @@ export function connectorStatusSummary(
         dotColor: "bg-muted-foreground/50",
       };
     case "needs_auth":
-      return { label: "Reconnect", tone: "text-amber-600", dot: true, dotColor: "bg-amber-500" };
+      return { label: "Reconnect", tone: "text-warning", dot: true, dotColor: "bg-warning" };
     case "connecting":
     case "starting":
       return {
         label: "Connecting…",
         tone: "text-muted-foreground",
         dot: true,
-        dotColor: "bg-blue-500 animate-pulse",
+        dotColor: "bg-primary animate-pulse",
       };
     case "failed":
-      return { label: "Failed", tone: "text-destructive", dot: true, dotColor: "bg-rose-500" };
+      return { label: "Failed", tone: "text-destructive", dot: true, dotColor: "bg-destructive" };
   }
 }

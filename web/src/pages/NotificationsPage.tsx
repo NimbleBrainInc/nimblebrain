@@ -7,10 +7,12 @@ import {
   listNotifications,
   type NotificationLevel,
   type NotificationsListInput,
+  type NotificationsMarkReadMatching,
   type NotificationView,
 } from "../api/notifications";
 import { ConnectorIcon } from "../components/connectors/ConnectorIcon";
 import { Button } from "../components/ui/button";
+import { ConfirmDialog } from "../components/ui/confirm-dialog";
 import { Input } from "../components/ui/input";
 import { Select } from "../components/ui/select";
 import { useNotifications } from "../context/NotificationsContext";
@@ -105,6 +107,11 @@ function hasFilters(f: InboxFilters): boolean {
   return f.unreadOnly || !!f.level || !!f.app || !!f.within || !!f.q;
 }
 
+/** Whether a filter other than Unread is on, so the matches are not the whole unread inbox. */
+function narrowsUnread(f: InboxFilters): boolean {
+  return hasFilters({ ...f, unreadOnly: false });
+}
+
 /** The filters a key names. A key is only ever `JSON.stringify` of an `InboxFilters`. */
 function filtersOf(key: string): InboxFilters {
   return JSON.parse(key) as InboxFilters;
@@ -119,6 +126,41 @@ function listArgsFrom(filters: InboxFilters): NotificationsListInput {
   if (filters.within) args.since = new Date(Date.now() - WITHIN[filters.within].ms).toISOString();
   if (filters.q) args.query = filters.q;
   return args;
+}
+
+/**
+ * What marking everything in this view read covers, as its last first-page
+ * read counted it: the filters that read sent, held at the newest item it
+ * returned. The count and the request come from one read, so what the button
+ * and the dialog promise is what the server marks, and an item that arrives
+ * while someone reads the dialog is not cleared unseen.
+ */
+interface UnreadMatches {
+  count: number;
+  /**
+   * How many of `count` fell past the first page. Taken from the same read,
+   * because the rows of older pages are not re-read: one a colleague has since
+   * read still looks unread here, so counting rows would overstate what is seen.
+   */
+  beyondFirstPage: number;
+  request: NotificationsMarkReadMatching;
+}
+
+function unreadMatchesFrom(
+  args: NotificationsListInput,
+  page: NotificationView[],
+  count: number,
+): UnreadMatches | null {
+  if (count === 0 || page.length === 0) return null;
+  const request: NotificationsMarkReadMatching = {
+    through: Math.max(...page.map((item) => item.seq)),
+  };
+  if (args.level) request.level = args.level;
+  if (args.source) request.source = args.source;
+  if (args.since) request.since = args.since;
+  if (args.query) request.query = args.query;
+  const beyondFirstPage = count - page.filter((item) => !item.readAt).length;
+  return { count, beyondFirstPage, request };
 }
 
 /**
@@ -142,12 +184,18 @@ function listArgsFrom(filters: InboxFilters): NotificationsListInput {
  */
 function useInboxList(workspaceId: string | undefined, filters: InboxFilters, revision: number) {
   const [pages, setPages] = useState<InboxPages>(EMPTY_PAGES);
+  const [matches, setMatches] = useState<UnreadMatches | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const seq = useRef(0);
   const view = useRef(0);
   const kept = useRef(new Set<string>());
+  // Set when the next first page to land must replace what is loaded, not fold into it.
+  const startOver = useRef(false);
+  // The time cutoff the last first page was read with. Older pages reuse it: a
+  // later one would hide matches the mark still covers, and end paging early.
+  const since = useRef<string | undefined>(undefined);
   const scope = useRef<{ workspaceId?: string; key?: string }>({});
   const pagesRef = useRef(pages);
   pagesRef.current = pages;
@@ -158,23 +206,30 @@ function useInboxList(workspaceId: string | undefined, filters: InboxFilters, re
   // biome-ignore lint/correctness/useExhaustiveDependencies: `revision` moves when the inbox changes, which is when the first page is re-read
   useEffect(() => {
     if (!workspaceId) return;
-    let fresh = false;
     if (scope.current.workspaceId !== workspaceId || scope.current.key !== key) {
       kept.current.clear();
       view.current++;
-      fresh = true;
+      startOver.current = true;
+      since.current = undefined;
+      // The old view's matches must not be marked from under the new filters.
+      setMatches(null);
       // Another workspace's rows must not sit under this one's name while
       // its read is in flight. A filter change keeps the rows until it lands.
       if (scope.current.workspaceId !== workspaceId) setPages(EMPTY_PAGES);
       scope.current = { workspaceId, key };
     }
     const mine = ++seq.current;
-    listNotifications(listArgsFrom(filtersOf(key)), workspaceId)
+    const args = listArgsFrom(filtersOf(key));
+    listNotifications(args, workspaceId)
       .then((out) => {
         if (mine !== seq.current) return;
+        setMatches(unreadMatchesFrom(args, out.notifications, out.unreadMatching));
+        since.current = args.since;
+        const restart = startOver.current;
+        startOver.current = false;
         setPages((current) =>
           mergeFirstPage(
-            fresh ? EMPTY_PAGES : current,
+            restart ? EMPTY_PAGES : current,
             out.notifications,
             out.hasMore,
             kept.current,
@@ -202,10 +257,11 @@ function useInboxList(workspaceId: string | undefined, filters: InboxFilters, re
       if (!workspaceId || anchor === undefined || !pagesRef.current.hasMore) return undefined;
       const mine = view.current;
       setLoadingOlder(true);
-      const out = await listNotifications(
-        { ...listArgsFrom(filtersOf(key)), limit, before: anchor },
-        workspaceId,
-      ).catch((err: unknown) => (err instanceof Error ? err : new Error(String(err))));
+      const args = { ...listArgsFrom(filtersOf(key)), limit, before: anchor };
+      if (since.current) args.since = since.current;
+      const out = await listNotifications(args, workspaceId).catch((err: unknown) =>
+        err instanceof Error ? err : new Error(String(err)),
+      );
       setLoadingOlder(false);
       if (mine !== view.current) return undefined;
       if (out instanceof Error) {
@@ -220,10 +276,11 @@ function useInboxList(workspaceId: string | undefined, filters: InboxFilters, re
     [workspaceId, key],
   );
 
-  /** Paint these rows read, and hold them through re-reads of this view. */
+  /** Paint these unread rows read, and hold them through re-reads of this view. */
   const markLocally = useCallback((ids: string[]) => {
     const readAt = new Date().toISOString();
     for (const id of ids) kept.current.add(id);
+    setMatches((m) => (m && m.count > ids.length ? { ...m, count: m.count - ids.length } : null));
     setPages((current) => ({
       ...current,
       items: current.items.map((item) =>
@@ -232,8 +289,38 @@ function useInboxList(workspaceId: string | undefined, filters: InboxFilters, re
     }));
   }, []);
 
+  /**
+   * Paint what a mark by filter covered, and hold none of it: clearing the
+   * view is what was asked for, so under Unread the re-read empties the list.
+   * Every loaded row matches the view's filters, so the cutoff decides.
+   */
+  const clearLocally = useCallback((through: number) => {
+    const readAt = new Date().toISOString();
+    kept.current.clear();
+    setMatches(null);
+    setPages((current) => ({
+      ...current,
+      items: current.items.map((item) =>
+        item.seq <= through && !item.readAt ? { ...item, readAt } : item,
+      ),
+    }));
+  }, []);
+
+  /**
+   * Let the older pages go when the next first page lands, and drop any older
+   * read in flight. For a mark by filter that failed: it may have marked some
+   * of their rows, and older pages are not re-read.
+   */
+  const restartPages = useCallback(() => {
+    view.current++;
+    startOver.current = true;
+  }, []);
+
   return {
     items: pages.items,
+    matches,
+    clearLocally,
+    restartPages,
     hasMore: pages.hasMore,
     loadOlder,
     loadingOlder,
@@ -314,6 +401,84 @@ function useReachLinkedItem({
   }, [focusId, reachable, workspaceId, loadOlder]);
 }
 
+/**
+ * "Mark all read" for the view on screen: straight away when every match is
+ * known to be loaded, and behind a confirm when it may reach items nobody here
+ * has seen, because read state is the whole workspace's and nothing puts it
+ * back.
+ */
+function useMarkAll({
+  viewKey,
+  matches,
+  hasMore,
+  clearLocally,
+  restartPages,
+}: {
+  /** The workspace and filters. A mark that lands after either moved on paints nothing. */
+  viewKey: string;
+  matches: UnreadMatches | null;
+  /** Whether the view has pages below what is loaded. */
+  hasMore: boolean;
+  clearLocally: (through: number) => void;
+  /** Called when a mark fails, which can leave some of the matches marked. */
+  restartPages: () => void;
+}) {
+  const { markMatchingRead } = useNotifications();
+  const [confirming, setConfirming] = useState<UnreadMatches | null>(null);
+  const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const view = useRef(viewKey);
+  view.current = viewKey;
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a changed view is what drops the previous view's question and error
+  useEffect(() => {
+    setOpen(false);
+    setError(null);
+  }, [viewKey]);
+
+  const mark = async ({ request }: UnreadMatches) => {
+    const startedIn = view.current;
+    try {
+      await markMatchingRead(request);
+    } catch (err) {
+      if (view.current === startedIn) restartPages();
+      throw err;
+    }
+    if (view.current === startedIn) clearLocally(request.through);
+  };
+
+  const mayReachUnseen = hasMore && (matches?.beyondFirstPage ?? 0) > 0;
+  const start = async () => {
+    if (!matches || pending) return;
+    setError(null);
+    if (mayReachUnseen) {
+      setConfirming(matches);
+      setOpen(true);
+      return;
+    }
+    const startedIn = view.current;
+    setPending(true);
+    try {
+      await mark(matches);
+    } catch (err) {
+      if (view.current === startedIn) {
+        setError(err instanceof Error ? err.message : "Could not mark these read");
+      }
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const confirm = async () => {
+    if (!confirming) return;
+    await mark(confirming);
+    setOpen(false);
+  };
+
+  return { start, pending, error, open, setOpen, confirming, confirm };
+}
+
 export function NotificationsPage() {
   const { slug } = useParams<{ slug: string }>();
   const shell = useShellContext();
@@ -329,11 +494,18 @@ export function NotificationsPage() {
   const [open, setOpen] = useState<Set<string>>(() => new Set(focusId ? [focusId] : []));
   const filters = readFilters(searchParams);
   const filtered = hasFilters(filters);
-  const { items, hasMore, loadOlder, loadingOlder, markLocally, loading, error } = useInboxList(
-    activeWorkspace?.id,
-    filters,
-    revision,
-  );
+  const {
+    items,
+    matches,
+    hasMore,
+    loadOlder,
+    loadingOlder,
+    markLocally,
+    clearLocally,
+    restartPages,
+    loading,
+    error,
+  } = useInboxList(activeWorkspace?.id, filters, revision);
   const attention = useNeedsAttention(activeWorkspace?.id, revision);
 
   const placements = useMemo(
@@ -411,7 +583,13 @@ export function NotificationsPage() {
   }, [focusPresent, focusId, items, markIds]);
 
   const sources = useMemo(() => [...new Set(items.map((item) => item.source))], [items]);
-  const shownUnread = items.filter((item) => !item.readAt).map((item) => item.id);
+  const markAll = useMarkAll({
+    viewKey: JSON.stringify([activeWorkspace?.id, filters]),
+    matches,
+    hasMore,
+    clearLocally,
+    restartPages,
+  });
 
   return (
     <div className="h-full overflow-y-auto">
@@ -422,13 +600,28 @@ export function NotificationsPage() {
           unread={unread}
           attention={filtered ? null : attention}
           onShowAttention={showNeedsAttention}
-          shownUnread={shownUnread}
-          // "All" only when the rows on screen are all of it.
-          markLabel={filtered || unread > shownUnread.length ? "Mark shown read" : "Mark all read"}
-          onMark={() => markIds(shownUnread)}
+          matching={matches?.count ?? 0}
+          narrowed={narrowsUnread(filters)}
+          marking={markAll.pending}
+          onMarkAll={() => void markAll.start()}
+        />
+
+        <ConfirmDialog
+          open={markAll.open}
+          onOpenChange={markAll.setOpen}
+          title={`Mark ${count(markAll.confirming?.count ?? 0)} ${
+            markAll.confirming?.count === 1 ? "notification" : "notifications"
+          } read?`}
+          description={`This covers every unread item${
+            narrowsUnread(filters) ? " matching your filters" : ""
+          }, including any not loaded here. They'll be read for everyone in this workspace.`}
+          confirmLabel={`Mark ${count(markAll.confirming?.count ?? 0)} read`}
+          pendingLabel="Marking…"
+          onConfirm={markAll.confirm}
         />
 
         {error ? <InlineError message={error} /> : null}
+        {markAll.error ? <InlineError message={markAll.error} /> : null}
 
         {items.length === 0 && !error ? (
           <InboxEmpty
@@ -519,29 +712,42 @@ function InboxEmpty({
   );
 }
 
+const count = (n: number) => n.toLocaleString();
+
 /**
  * The line above the list: the unread count, how many of those need
  * attention (a link to the filter that lists them), and the mark button.
+ * Under filters it leads with how many unread items match, which is the
+ * number the button acts on.
  */
 function InboxSummary({
   unread,
   attention,
   onShowAttention,
-  shownUnread,
-  markLabel,
-  onMark,
+  matching,
+  narrowed,
+  marking,
+  onMarkAll,
 }: {
   unread: number;
   attention: { count: number; more: boolean } | null;
   onShowAttention: () => void;
-  shownUnread: string[];
-  markLabel: string;
-  onMark: () => void;
+  /** Unread items the filters match, on every page. */
+  matching: number;
+  /** Whether a filter other than Unread is on. */
+  narrowed: boolean;
+  marking: boolean;
+  onMarkAll: () => void;
 }) {
+  const total = unread > 0 ? `${count(unread)} unread` : "All read";
   return (
     <div className="flex min-h-8 items-center justify-between gap-4 text-sm">
       <span className="flex items-center gap-2 text-muted-foreground">
-        <span data-testid="inbox-unread-count">{unread > 0 ? `${unread} unread` : "All read"}</span>
+        <span data-testid="inbox-unread-count">
+          {narrowed && matching > 0
+            ? `${count(matching)} unread matching · ${count(unread)} in total`
+            : total}
+        </span>
         {attention && attention.count > 0 ? (
           <>
             <span aria-hidden="true">·</span>
@@ -557,9 +763,15 @@ function InboxSummary({
           </>
         ) : null}
       </span>
-      {shownUnread.length > 0 && (
-        <Button variant="outline" size="sm" onClick={onMark}>
-          {markLabel}
+      {matching > 0 && (
+        <Button
+          variant="outline"
+          size="sm"
+          className="shrink-0"
+          disabled={marking}
+          onClick={onMarkAll}
+        >
+          {matching === 1 ? "Mark 1 read" : `Mark all ${count(matching)} read`}
         </Button>
       )}
     </div>

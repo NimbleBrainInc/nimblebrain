@@ -223,6 +223,13 @@
   color: var(--foreground);
 }
 
+/* Compact docked sidebar (~380px): step Newsreader down to 16px so prose,
+   headings, and lists keep a comfortable measure beside an app instead of
+   feeling oversized in a narrow column. Fullscreen stays at 18px. */
+[data-compact="true"] .presence-assistant-message {
+  font-size: var(--font-text-base-size);
+}
+
 /* Streamdown inherits the serif font for body text but uses mono for code */
 .presence-assistant-message [data-streamdown="code-block"] {
   font-family: var(--font-mono);
@@ -481,8 +488,79 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.turn-pill[data-tone="running"] > .disclosure__head {
+  opacity: 1;
+}
 .turn-pill[data-tone="running"] .turn-pill__label,
 .turn-pill[data-expanded="true"] .turn-pill__label { color: var(--foreground); }
+
+/* ───────────────────────────────────────────────────────────────────────
+ * Live cursor — covers the pre-first-block warm-up (or a post-prose gap)
+ * during a streaming turn. Uses the exact same pulsing 5px dot (`.live-dot`)
+ * and foreground shimmer label as an active `.turn-pill` so the turn reads as
+ * one calm indicator from start to finish (`web/DESIGN.md`). Declared before
+ * the motion-gated shimmer override so `color: transparent` wins when motion
+ * is allowed and `color: var(--foreground)` serves reduced motion.
+ * ─────────────────────────────────────────────────────────────────────── */
+.live-cursor {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  color: var(--foreground);
+  font-size: var(--font-text-xs-size);
+}
+.live-cursor__label {
+  color: var(--foreground);
+  font-weight: 500;
+}
+/* Quieter than the label: the wait is context for it, not a second message. */
+.live-cursor__elapsed {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .turn-pill[data-tone="running"] .turn-pill__label,
+  .live-cursor__label {
+    background: linear-gradient(
+      90deg,
+      var(--muted-foreground) 0%,
+      var(--foreground) 45%,
+      var(--muted-foreground) 90%
+    );
+    background-size: 220% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: live-shimmer 2.1s linear infinite;
+  }
+}
+
+@keyframes live-shimmer {
+  0% { background-position: 180% 0; }
+  100% { background-position: -80% 0; }
+}
+
+/* Pulsing live dot — same 5px geometry as `.disclosure__dot`, lit in the
+   brand accent while a phase is in flight so settling never swaps glyph shape. */
+.live-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--primary);
+  flex-shrink: 0;
+  display: inline-block;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .live-dot {
+    animation: live-dot-pulse 1.5s ease-in-out infinite;
+  }
+}
+@keyframes live-dot-pulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.92); }
+  50% { opacity: 1; transform: scale(1.2); }
+}
 
 .turn-pill__ms {
   color: var(--muted-foreground);
@@ -492,14 +570,10 @@
   flex-shrink: 0;
 }
 
-/* The settled head's glyph is the shared `.disclosure__dot`. These two are the
-   tone-driven replacements for it, so they carry only their color/motion. */
+/* The settled head's glyph is the shared `.disclosure__dot` and running uses
+   `.live-dot`. Error replaces the dot with an icon carrying the destructive hue. */
 .turn-pill__icon { flex-shrink: 0; }
 .turn-pill__icon--error { color: var(--destructive); }
-.turn-pill__icon--running {
-  color: var(--primary);
-  animation: spin 1s linear infinite;
-}
 
 .turn-pill__row + .turn-pill__row {
   border-top: 1px solid var(--border);
@@ -612,7 +686,7 @@
   flex: 1;
   min-width: 0;
   color: var(--muted-foreground);
-  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: var(--font-text-2xs-size);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -700,7 +774,7 @@
   border-radius: 6px;
   background: var(--muted);
   overflow: hidden;
-  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: var(--font-text-2xs-size);
 }
 .turn-pill__kv-row {
@@ -737,7 +811,7 @@
   background: var(--muted);
   border: 1px solid var(--border);
   border-radius: 6px;
-  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: var(--font-text-2xs-size);
   line-height: 1.55;
   color: var(--muted-foreground);
@@ -829,7 +903,7 @@
   text-decoration: underline;
 }
 .ledger-line__mono {
-  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: var(--font-text-2xs-size);
 }
 
@@ -851,41 +925,6 @@
 }
 .ledger-scope--connector {
   color: var(--scope-connector);
-}
-
-/* ───────────────────────────────────────────────────────────────────────
- * Live cursor — covers the gaps between blocks during a streaming turn
- *
- * Appears at the bottom of an assistant message body only while the engine
- * is in a "between blocks" state (thinking pre-first-block, or analyzing
- * a result). When a block is actively
- * absorbing the state (text/reasoning streaming, tool running), the block's
- * own active treatment covers it and the cursor stays hidden.
- *
- * Visual: small spinner + muted label. No box; deliberately quiet — the
- * blocks themselves are the loud part.
- * ─────────────────────────────────────────────────────────────────────── */
-.live-cursor {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 2px 0;
-  color: var(--muted-foreground);
-  font-size: var(--font-text-xs-size);
-}
-.live-cursor__spinner {
-  color: var(--primary);
-  animation: spin 1s linear infinite;
-  flex-shrink: 0;
-}
-.live-cursor__label {
-  color: var(--primary);
-  font-weight: 500;
-}
-/* Quieter than the label: the wait is context for it, not a second message. */
-.live-cursor__elapsed {
-  color: var(--muted-foreground);
-  font-variant-numeric: tabular-nums;
 }
 
 /* Sidebar popover entrance (workspace switcher, account menu) */

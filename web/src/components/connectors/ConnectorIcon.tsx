@@ -75,31 +75,12 @@ export function ConnectorIcon({
     );
   }
   const letter = (name.trim().charAt(0) || "?").toUpperCase();
-  const tint = pickTint(name);
   return (
     <div
-      className={`shrink-0 flex items-center justify-center font-semibold ${tint} ${className}`}
+      className={`shrink-0 flex items-center justify-center font-semibold bg-muted text-foreground border border-border ${className}`}
       aria-hidden
     >
       {letter}
     </div>
   );
-}
-
-const TINTS = [
-  "bg-blue-500/15 text-blue-600 dark:text-blue-400",
-  "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
-  "bg-amber-500/15 text-amber-600 dark:text-amber-400",
-  "bg-rose-500/15 text-rose-600 dark:text-rose-400",
-  "bg-violet-500/15 text-violet-600 dark:text-violet-400",
-  "bg-cyan-500/15 text-cyan-600 dark:text-cyan-400",
-  "bg-fuchsia-500/15 text-fuchsia-600 dark:text-fuchsia-400",
-  "bg-orange-500/15 text-orange-600 dark:text-orange-400",
-];
-
-/** Stable hash → tint index. Deterministic so reloads don't shuffle. */
-function pickTint(seed: string): string {
-  let h = 0;
-  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) | 0;
-  return TINTS[Math.abs(h) % TINTS.length]!;
 }

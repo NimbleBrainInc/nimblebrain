@@ -870,15 +870,34 @@ describe("composer drafts", () => {
     expect(store.getDraft("kA").text).toBe("for A");
   });
 
-  it("clears the draft when a send is accepted, and keeps it across the id remap", async () => {
-    const store = createChatStore();
-    const draft = freshDraftKey();
-    store.setDraft(draft, { text: "hi" });
-    await store.sendTurn(draft, { text: "hi" });
-    expect(store.getDraft(draft).text).toBe("");
-    // Typed mid-turn once the composer is keyed by the real id: same slice.
-    store.setDraft("conv_1", { text: "follow-up" });
-    expect(store.getDraft(draft).text).toBe("follow-up");
+  it("clears the draft when a send is accepted, and carries pre-remap text and files across the id remap", async () => {
+    deferStart = true;
+    try {
+      const store = createChatStore();
+      const draft = freshDraftKey();
+      const followUpFile = new File(["bytes"], "follow-up.md", { type: "text/markdown" });
+      store.setDraft(draft, { text: "hi" });
+
+      const pending = store.sendTurn(draft, { text: "hi" });
+      expect(store.getDraft(draft).text).toBe("");
+
+      // Typed and attached under the temporary draft key before /chat/start
+      // returns the server-assigned conversation id.
+      store.setDraft(draft, { text: "pre-id follow-up", files: [followUpFile] });
+      resolvePendingStart();
+      await pending;
+
+      expect(store.getDraft("conv_1").text).toBe("pre-id follow-up");
+      expect(store.getDraft("conv_1").files.map((f) => f.name)).toEqual(["follow-up.md"]);
+      expect(store.getDraft(draft).text).toBe("pre-id follow-up");
+      expect(store.getDraft(draft).files.map((f) => f.name)).toEqual(["follow-up.md"]);
+
+      // Further edits once the composer is keyed by the real id stay aliased.
+      store.setDraft("conv_1", { text: "follow-up" });
+      expect(store.getDraft(draft).text).toBe("follow-up");
+    } finally {
+      deferStart = false;
+    }
   });
 
   it("leaves the draft intact when a send is refused mid-turn", async () => {
@@ -915,20 +934,75 @@ describe("composer drafts", () => {
     expect(store.getSnapshot("kA")).toBe(before);
   });
 
-  it("does not evict a conversation holding a draft", () => {
-    const store = createChatStore();
-    store.setDraft("conv_keep", { text: "unsent" });
-    for (let i = 0; i < 40; i++) store.ensureSlice(`kFill${i}`);
-    expect(store.getDraft("conv_keep").text).toBe("unsent");
-  });
-
-  it("does not pin an idle unsent chat, which no conversation id can reopen", () => {
+  it("keeps drafts across LRU slice eviction without pinning conversation slices", () => {
     const store = createChatStore();
     const unsent = freshDraftKey();
-    store.setDraft(unsent, { text: "typed, never sent" });
+    const file = new File(["bytes"], "notes.md", { type: "text/markdown" });
+    store.setDraft("conv_keep", { text: "unsent" });
+    store.setDraft(unsent, { text: "kept draft", files: [file] });
+    // Writing drafts never allocates conversation slices.
+    expect(store.sliceCount()).toBe(0);
+
     for (let i = 0; i < 40; i++) store.ensureSlice(`kFill${i}`);
     expect(store.sliceCount()).toBeLessThanOrEqual(30);
-    expect(store.getDraft(unsent).text).toBe("");
+    expect(store.getDraft("conv_keep").text).toBe("unsent");
+    expect(store.getDraft(unsent).text).toBe("kept draft");
+    expect(store.getDraft(unsent).files.map((f) => f.name)).toEqual(["notes.md"]);
+  });
+
+  it("never self-evicts an incoming slice when all 30 existing slices are active", async () => {
+    const store = createChatStore();
+    for (let i = 0; i < 30; i++) {
+      const k = `conv_active_${i}`;
+      store.ensureSlice(k);
+      store.markActive(k);
+    }
+    expect(store.sliceCount()).toBe(30);
+
+    const incoming = freshDraftKey();
+    await store.sendTurn(incoming, { text: "fresh turn" });
+    expect(store.getSnapshot(incoming).conversationId).toBe("conv_1");
+    expect(store.sliceCount()).toBe(31);
+
+    // Releasing active pins lets subsequent evictions return to MAX_SLICES.
+    for (let i = 0; i < 30; i++) store.markInactive(`conv_active_${i}`);
+    expect(store.sliceCount()).toBe(30);
+  });
+
+  it("does not evict an incoming uncached conversation during markInactive when all 30 existing slices are streaming", async () => {
+    const store = createChatStore();
+    for (let i = 0; i < 30; i++) {
+      await store.sendTurn(freshDraftKey(), { text: `turn ${i}` });
+    }
+    expect(store.sliceCount()).toBe(30);
+    store.markActive("conv_30");
+
+    // Switching to an uncached conversation creates its slice before React
+    // runs the previous effect's markInactive cleanup and the new markActive.
+    const load = store.loadConversation("conv_recent");
+    store.markInactive("conv_30");
+    store.markActive("conv_recent");
+    await load;
+
+    expect(store.sliceCount()).toBe(31);
+    expect(store.getSnapshot("conv_recent").conversationId).toBe("conv_recent");
+    expect(store.getSnapshot("conv_recent").messages).toEqual(LOADED);
+  });
+
+  it("resets slices and drafts on syncUser when ownership changes", () => {
+    const store = createChatStore();
+    store.syncUser("u1");
+    store.ensureSlice("conv_u1");
+    store.setDraft("overview:ws_1", { text: "u1 draft" });
+    expect(store.sliceCount()).toBe(1);
+    expect(store.getDraft("overview:ws_1").text).toBe("u1 draft");
+
+    store.syncUser("u1");
+    expect(store.getDraft("overview:ws_1").text).toBe("u1 draft");
+
+    store.syncUser("u2");
+    expect(store.sliceCount()).toBe(0);
+    expect(store.getDraft("overview:ws_1").text).toBe("");
   });
 
   it("drops every draft on reset", () => {

@@ -1,5 +1,10 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { listNotifications, markNotificationsRead } from "../api/notifications";
+import {
+  listNotifications,
+  markMatchingNotificationsRead,
+  markNotificationsRead,
+  type NotificationsMarkReadMatching,
+} from "../api/notifications";
 import { useEvents } from "../hooks/useEvents";
 import { NotificationsContext, type NotificationsValue } from "./NotificationsContext";
 
@@ -108,9 +113,23 @@ export function NotificationsProvider({
     [workspaceId, read],
   );
 
+  const markMatchingRead = useCallback(
+    async (matching: NotificationsMarkReadMatching) => {
+      if (!workspaceId) return;
+      try {
+        await markMatchingNotificationsRead(matching, workspaceId);
+      } finally {
+        // On a failure too, which can leave some of the matches marked. Not for
+        // a workspace since left: `read` would claim the count for it.
+        if (requestedFor.current === workspaceId) void read(workspaceId);
+      }
+    },
+    [workspaceId, read],
+  );
+
   const value = useMemo<NotificationsValue>(
-    () => ({ unread, revision, refresh, markRead }),
-    [unread, revision, refresh, markRead],
+    () => ({ unread, revision, refresh, markRead, markMatchingRead }),
+    [unread, revision, refresh, markRead, markMatchingRead],
   );
 
   return <NotificationsContext.Provider value={value}>{children}</NotificationsContext.Provider>;

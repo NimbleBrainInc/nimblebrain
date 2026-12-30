@@ -15,7 +15,7 @@ import { ariaKeyShortcuts, SHORTCUTS } from "../../lib/shortcuts";
 import { Tooltip } from "../ui/tooltip";
 
 export function ChatToggle() {
-  const { panelState, openPanel, closePanel, unreadCount, toggleButtonRef } = useChatPanelContext();
+  const { panelState, togglePanel, unreadCount, toggleButtonRef } = useChatPanelContext();
   const open = panelState !== "closed";
 
   return (
@@ -23,7 +23,7 @@ export function ChatToggle() {
       <button
         ref={toggleButtonRef}
         type="button"
-        onClick={() => (open ? closePanel() : openPanel())}
+        onClick={togglePanel}
         aria-label={unreadCount > 0 ? `Chat, ${unreadCount} unread` : "Chat"}
         aria-pressed={open}
         aria-keyshortcuts={ariaKeyShortcuts(SHORTCUTS.chat)}

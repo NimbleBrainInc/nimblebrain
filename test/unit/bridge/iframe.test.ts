@@ -42,8 +42,8 @@ describe("injectThemeStyles", () => {
 
   test("dark mode contains dark token values", () => {
     const result = injectThemeStyles(FULL_HTML, "dark");
-    expect(result).toContain("--color-background-primary: #141414;");
-    expect(result).toContain("--color-text-primary: #ededed;");
+    expect(result).toContain("--color-background-primary: #121215;");
+    expect(result).toContain("--color-text-primary: #f4f4f6;");
   });
 
   test("leaves out the non-spec tokens that vary with the mode", () => {

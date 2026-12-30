@@ -221,3 +221,64 @@ describe("BlockTimeline resource links", () => {
     ).toBe(2);
   });
 });
+
+describe("BlockTimeline live-region semantics", () => {
+  async function renderLive(
+    blocks: ContentBlock[],
+    streamingState: import("../hooks/chat-store").StreamingState,
+    displayDetail: import("../lib/tool-display").DisplayDetail = "balanced",
+  ) {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+    await act(async () => {
+      root.render(
+        React.createElement(BlockTimeline, {
+          blocks,
+          isCurrentMessage: true,
+          streamingState,
+          displayDetail,
+        }),
+      );
+    });
+    const statusNodes = Array.from(container.getElementsByTagName("*")).filter(
+      (el) => el.getAttribute("role") === "status" && el.getAttribute("aria-live") === "polite",
+    );
+    const liveCursors = byClass(container, "live-cursor").length;
+    const labels = statusNodes.map((el) => (el.textContent ?? "").trim());
+    const hasElapsedInsideStatus = statusNodes.some((el) =>
+      Array.from(el.getElementsByTagName("*")).some((child) =>
+        child.classList.contains("live-cursor__elapsed"),
+      ),
+    );
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    return { statusCount: statusNodes.length, liveCursors, labels, hasElapsedInsideStatus };
+  }
+
+  test("standalone Analyzing announces via one polite live region without elapsed seconds", async () => {
+    const res = await renderLive([], "analyzing");
+    expect(res.liveCursors).toBe(1);
+    expect(res.statusCount).toBe(1);
+    expect(res.labels).toEqual(["Analyzing…"]);
+    expect(res.hasElapsedInsideStatus).toBe(false);
+  });
+
+  test("absorbed post-tool Analyzing keeps one polite live region while suppressing a second cursor row", async () => {
+    const res = await renderLive([search("t1", "acme", 12)], "analyzing");
+    expect(res.liveCursors).toBe(0);
+    expect(res.statusCount).toBe(1);
+    expect(res.labels[0]).toMatch(/^Analyzing/);
+    expect(res.hasElapsedInsideStatus).toBe(false);
+  });
+
+  test("absorbed post-tool Thinking keeps one polite live region while suppressing a second cursor row", async () => {
+    const res = await renderLive([search("t1", "acme", 12)], "thinking");
+    expect(res.liveCursors).toBe(0);
+    expect(res.statusCount).toBe(1);
+    expect(res.labels).toEqual(["Thinking…"]);
+    expect(res.hasElapsedInsideStatus).toBe(false);
+  });
+});

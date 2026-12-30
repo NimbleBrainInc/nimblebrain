@@ -580,7 +580,7 @@ describe("ConnectorHeader — banner and primary action", () => {
       />,
     );
     expect(mounted.container.textContent).toContain("Not signed in");
-    expect(mounted.container.querySelector(".bg-amber-500")).toBeNull();
+    expect(mounted.container.querySelector(".bg-warning")).toBeNull();
     expect(findButton(mounted.container, "Connect")).not.toBeNull();
     expect(findButton(mounted.container, "Reconnect")).toBeNull();
   });
@@ -595,7 +595,7 @@ describe("ConnectorHeader — banner and primary action", () => {
       />,
     );
     expect(mounted.container.textContent).toContain("Reconnection needed");
-    expect(mounted.container.querySelector(".bg-amber-500")).not.toBeNull();
+    expect(mounted.container.querySelector(".bg-warning")).not.toBeNull();
     expect(findButton(mounted.container, "Reconnect")).not.toBeNull();
   });
 

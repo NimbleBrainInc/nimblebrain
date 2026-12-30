@@ -47,13 +47,20 @@ const ChatConfigContext = createContext<ChatConfigContextValue | null>(null);
 // ChatContext — streaming/conversation state that changes per-tick
 // ---------------------------------------------------------------------------
 
-export interface ChatContextValue extends Omit<UseChatReturn, "sendMessage"> {
+export interface ChatContextValue
+  extends Omit<UseChatReturn, "sendMessage" | "startNewConversation"> {
   sendMessage: (
     text: string,
     appContext?: AppContext,
     files?: File[],
     model?: string,
     pluginRequestAnswer?: PluginRequestAnswer,
+  ) => Promise<void>;
+  startNewConversation: (
+    text: string,
+    appContext?: AppContext,
+    files?: File[],
+    model?: string,
   ) => Promise<void>;
 }
 
@@ -145,20 +152,19 @@ export function ChatProvider({
   const routeWsId = routeSlug ? toWsId(routeSlug) : null;
   const focusWorkspaceId =
     routeWsId && workspaces.some((w) => w.id === routeWsId) ? routeWsId : null;
-  const chat = useChat(initialConversationId, currentUserId);
 
-  // Drop every cached conversation slice when the signed-in user changes
-  // (logout → login as someone else in the same tab). The store is a module
-  // singleton that outlives this provider's remounts, so stale slices would
-  // otherwise leak across users. This is the BROAD reset (nuke all slices);
-  // a workspace switch uses the narrow per-conversation clear below.
-  const prevUserRef = useRef(currentUserId);
+  // Drop every cached conversation slice and draft when the signed-in user
+  // changes — either across a full provider unmount/remount in the same
+  // document (checked synchronously before `useChat` initializes) or in place
+  // via a prop update.
+  useState(() => {
+    chatStore.syncUser(currentUserId);
+  });
   useEffect(() => {
-    if (prevUserRef.current !== currentUserId) {
-      chatStore.reset();
-      prevUserRef.current = currentUserId;
-    }
+    chatStore.syncUser(currentUserId);
   }, [currentUserId]);
+
+  const chat = useChat(initialConversationId, currentUserId);
 
   // Keep the panel's conversation and the URL's workspace the same. A chat runs
   // in the workspace its URL names, and the server finds a conversation only
@@ -295,6 +301,13 @@ export function ChatProvider({
     [chat.sendMessage],
   );
 
+  const wrappedStartNewConversation = useCallback(
+    (text: string, appContext?: AppContext, files?: File[], model?: string) => {
+      return chat.startNewConversation(text, appContext, model, files);
+    },
+    [chat.startNewConversation],
+  );
+
   // -- Config context value (changes rarely) --
   const configValue = useMemo<ChatConfigContextValue>(
     () => ({
@@ -326,8 +339,9 @@ export function ChatProvider({
     () => ({
       ...chat,
       sendMessage: wrappedSendMessage,
+      startNewConversation: wrappedStartNewConversation,
     }),
-    [chat, wrappedSendMessage],
+    [chat, wrappedSendMessage, wrappedStartNewConversation],
   );
 
   return (

@@ -8,7 +8,7 @@ import { useWorkspaceContext } from "../context/WorkspaceContext";
 import { useIsMobile } from "../lib/hooks/use-is-mobile";
 import { resolveIcon } from "../lib/icons";
 import { cn } from "../lib/utils";
-import { toSlug } from "../lib/workspace-slug";
+import { isWorkspaceOverviewPath, toSlug } from "../lib/workspace-slug";
 import type { PlacementEntry } from "../types";
 import { ArtifactPanel } from "./ArtifactPanel";
 import { ChatChrome } from "./ChatChrome";
@@ -79,12 +79,14 @@ export const ShellLayout = memo(function ShellLayout({
   // `/profile/*`) are management-only — no chat. `ChatProvider` /
   // `ChatPanelProvider` stay mounted app-wide (cheap, and `/w/:slug` needs
   // them); only the rendering is gated.
-  const isWorkspaceRoute = useLocation().pathname.startsWith("/w/");
+  const { pathname } = useLocation();
+  const isWorkspaceRoute = pathname.startsWith("/w/");
+  const isOverviewRoute = isWorkspaceOverviewPath(pathname);
   // And only when the instance offers chat: with no plugin implementing the
   // conversations contract there is no chat anywhere.
   const { chat: chatEnabled } = useChatConfigContext();
   const chatShown = isWorkspaceRoute && chatEnabled;
-  const chatIsSidebar = chatPanel.panelState === "sidebar";
+  const chatIsSidebar = chatPanel.panelState === "sidebar" && !isOverviewRoute;
   const mainMarginRight =
     chatShown && chatIsSidebar && !isMobile ? chatPanel.panelWidth + CHAT_RESIZE_HANDLE_WIDTH : 0;
 

@@ -29,18 +29,18 @@ const ANCHORS = {
   light: {
     "--color-background-primary": "#ffffff",
     "--color-text-primary": "#09090b",
-    "--color-text-accent": "#315EDB",
-    "--color-ring-primary": "#315EDB",
+    "--color-text-accent": "#1433F9",
+    "--color-ring-primary": "#1433F9",
     "--color-border-primary": "#e4e4e7",
     "--font-sans": "'Hanken Grotesk', system-ui, sans-serif",
     "--nb-font-heading": "'Hanken Grotesk', system-ui, sans-serif",
   },
   dark: {
-    "--color-background-primary": "#141414",
-    "--color-text-primary": "#ededed",
-    "--color-text-accent": "#799ff5",
-    "--color-ring-primary": "#799ff5",
-    "--color-border-primary": "#2b2b2b",
+    "--color-background-primary": "#121215",
+    "--color-text-primary": "#f4f4f6",
+    "--color-text-accent": "#709bff",
+    "--color-ring-primary": "#709bff",
+    "--color-border-primary": "#303038",
     "--font-sans": "'Hanken Grotesk', system-ui, sans-serif",
     "--nb-font-heading": "'Hanken Grotesk', system-ui, sans-serif",
   },
@@ -160,7 +160,7 @@ describe("paletteToRootCss — shell :root/.dark match current values", () => {
   test("light :root carries the current brand values", () => {
     for (const decl of [
       "--background: #ffffff;",
-      "--primary: #315EDB;",
+      "--primary: #1433F9;",
       "--processing: #6d3ecf;",
       "--scope-org: #1d4ed8;",
       "--sidebar-width: 240px;",
@@ -170,8 +170,8 @@ describe("paletteToRootCss — shell :root/.dark match current values", () => {
   });
 
   test("dark block redefines colors but not radius/layout (those cascade)", () => {
-    expect(darkBlock).toContain("--background: #141414;");
-    expect(darkBlock).toContain("--primary: #799ff5;");
+    expect(darkBlock).toContain("--background: #121215;");
+    expect(darkBlock).toContain("--primary: #709bff;");
     expect(darkBlock).toContain("--processing: #ab90ff;");
     expect(darkBlock).not.toContain("--radius:");
     expect(darkBlock).not.toContain("--sidebar-width:");

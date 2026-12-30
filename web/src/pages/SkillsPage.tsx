@@ -205,7 +205,7 @@ function SkillsList({ wsId, slug }: { wsId: string; slug: string }) {
         >
           <h2
             id="skills-from-plugins-title"
-            className="mb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase"
+            className="mb-1 text-2xs font-medium tracking-wide text-muted-foreground uppercase"
           >
             From your plugins
           </h2>

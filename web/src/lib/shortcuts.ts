@@ -23,11 +23,21 @@ export const SHORTCUTS = {
   chat: { key: "j" },
   /** Expand or collapse the chat panel to full screen. */
   chatFullscreen: { key: "j", shift: true },
+  /** Start a new chat conversation (web-safe chord; browsers reserve ⌘N for New Window). */
+  newChat: { key: "o", shift: true },
   /** Open or close the sidebar. */
   sidebar: { key: "b" },
   /** Switch between light and dark mode. */
   theme: { key: "l", shift: true },
 } as const satisfies Record<string, Shortcut>;
+
+/**
+ * Desktop / installed-PWA fallback chord for starting a new chat. Standard
+ * browser tabs intercept ⌘N / Ctrl+N at the browser window layer before page
+ * listeners run, so `SHORTCUTS.newChat` (`⇧⌘O`) is the primary displayed chord
+ * while this secondary matcher lets standalone PWA windows answer ⌘N too.
+ */
+export const NEW_CHAT_PWA_SHORTCUT: Shortcut = { key: "n" };
 
 /** True when the event is this chord: the platform modifier, Shift as declared, and the key. */
 export function matchesShortcut(
