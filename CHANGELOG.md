@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.105.0] - 2026-12-30
+
 ### Changed
 
 - **Plugins** groups pending catalog updates and items needing attention above installed plugins with inline **Update** / **Update all** and sidebar update indicators, and plugin pages separate settings, apps, skills, and filterable tool permissions into tabs ([connectors](https://docs.nimblebrain.ai/using/connectors/#where-connectors-live)).
