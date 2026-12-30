@@ -389,6 +389,20 @@ describe("DisconnectDialog", () => {
     expect(disconnectConnector).not.toHaveBeenCalled();
   });
 
+  test("a connector that connects with an API key gets no account-switching hint", async () => {
+    mounted = await mount(
+      <DisconnectDialog
+        installed={composioApiKeyConnector({ state: "running" })}
+        open={true}
+        onOpenChange={() => {}}
+        onDisconnected={() => {}}
+      />,
+    );
+    const text = dialog()?.textContent ?? "";
+    expect(text).toContain("use Remove");
+    expect(text).not.toContain("Switching accounts?");
+  });
+
   test("confirming Sign out signs out and refreshes", async () => {
     const onChanged = mock(() => {});
     mounted = await mount(

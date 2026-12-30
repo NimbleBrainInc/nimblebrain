@@ -338,6 +338,9 @@ export function DisconnectDialog({
   onDisconnected: () => void;
 }) {
   const name = installed.displayName;
+  const cat = installed.catalog;
+  // With an API key, Connect opens no vendor sign-in that could bring the same account back.
+  const connectsWithApiKey = cat?.auth === "composio" && cat.composio?.authScheme === "API_KEY";
   return (
     <ConfirmDialog
       open={open}
@@ -355,7 +358,7 @@ export function DisconnectDialog({
       <p className="text-muted-foreground">
         {name} stays installed, with its tool permissions and settings. To remove it, use Remove.
       </p>
-      <SwitchAccountHint name={name} />
+      {!connectsWithApiKey && <SwitchAccountHint name={name} />}
     </ConfirmDialog>
   );
 }
