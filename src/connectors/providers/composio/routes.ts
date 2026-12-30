@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { type Context, Hono } from "hono";
 import { requireAuth } from "../../../api/middleware/auth.ts";
 import { requireWorkspace, WORKSPACE_ROUTE_PREFIX } from "../../../api/middleware/workspace.ts";
+import { workspacePermissionRefusal } from "../../../api/middleware/workspace-permission.ts";
 import {
   connectorReturnUrl,
   type ReturnTarget,
@@ -20,6 +21,10 @@ import {
   mintBrowserBinding,
 } from "../../../oauth/flow-binding.ts";
 import { log } from "../../../observability/log.ts";
+import {
+  CONNECT_ACCOUNT_REQUIRES,
+  connectAccountCase,
+} from "../../../permissions/route-requirements.ts";
 import type { CatalogOwner } from "../../catalog/binding.ts";
 import type { ConnectorCatalogEntry } from "../../catalog/types.ts";
 import { composioAuthConfigId, validateComposioConfig } from "./config.ts";
@@ -28,7 +33,11 @@ import {
   peekConnectFlow,
   registerConnectFlow,
 } from "./connect-flow-registry.ts";
-import { type ComposioConnection, saveComposioConnection } from "./connection.ts";
+import {
+  type ComposioConnection,
+  hasPersistedComposioConnection,
+  saveComposioConnection,
+} from "./connection.ts";
 import {
   COMPOSIO_CALLBACK_PATH,
   composioCallbackUrl,
@@ -143,9 +152,30 @@ export function composioAuthRoutes(ctx: AppContext) {
 
       // Connecting writes the workspace's connection for this connector, so it
       // must be installed here first — mirrors the OAuth `/initiate`.
-      if (!ctx.runtime.getLifecycle().getInstance(slugifyServerName(connectorId), wsId)) {
+      const instance = ctx.runtime.getLifecycle().getInstance(slugifyServerName(connectorId), wsId);
+      if (!instance) {
         return apiError(404, "connector_not_found", `Connector "${connectorId}" not installed.`);
       }
+
+      // A connector that has an account is the one every member's work runs
+      // under; this route would give it another, so it asks what replacing one
+      // asks. `connectAccountCase` decides which it is, as it does for the
+      // API-key connect.
+      const accountCase = connectAccountCase(
+        instance.connections?.get(WORKSPACE_PRINCIPAL_ID)?.state,
+        hasPersistedComposioConnection(
+          ctx.runtime.getWorkDir(),
+          { type: "workspace", wsId },
+          connectorId,
+        ),
+      );
+      const refused = await workspacePermissionRefusal(
+        ctx,
+        c.var.identity,
+        wsId,
+        CONNECT_ACCOUNT_REQUIRES[accountCase],
+      );
+      if (refused) return refused;
 
       const entry = await loadInitiateCatalogEntry(ctx, connectorId, { kind: "workspace", wsId });
       if (entry instanceof Response) return entry;

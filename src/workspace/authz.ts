@@ -54,6 +54,23 @@ export function seatHolds(seat: Pick<WorkspaceMember, "role">, permission: Permi
 }
 
 /**
+ * The seat `identity` holds in `ws`, or why there is none. The lookup `can`
+ * and `holdsKnownRole` share, so both refuse the same callers the same way.
+ *
+ * Fails closed on a malformed workspace record: a non-array `members` is read
+ * as no members, so the caller is not a member, rather than a throw.
+ */
+function seatOf(
+  identity: Pick<UserIdentity, "id"> | null | undefined,
+  ws: Workspace | null | undefined,
+): WorkspaceMember | { refusal: Exclude<AccessRefusal, "missing_permission"> } {
+  if (!identity) return { refusal: "unauthenticated" };
+  if (!ws) return { refusal: "no_workspace" };
+  if (!Array.isArray(ws.members)) return { refusal: "not_member" };
+  return ws.members.find((m) => m.userId === identity.id) ?? { refusal: "not_member" };
+}
+
+/**
  * Decide whether `identity` holds `permission` in `ws`: they are seated
  * there, and the role on their seat holds it.
  *
@@ -65,17 +82,27 @@ export function can(
   ws: Workspace | null | undefined,
   permission: Permission,
 ): AccessDecision {
-  if (!identity) return { allowed: false, refusal: "unauthenticated" };
-  if (!ws) return { allowed: false, refusal: "no_workspace" };
-
-  // Fail closed on a malformed workspace record: a non-array `members`
-  // is treated as "no members" → not a member → deny, rather than
-  // throwing. Preserves the defensive posture authorization helpers need.
-  if (!Array.isArray(ws.members)) return { allowed: false, refusal: "not_member" };
-
-  const seat = ws.members.find((m) => m.userId === identity.id);
-  if (!seat) return { allowed: false, refusal: "not_member" };
+  const seat = seatOf(identity, ws);
+  if ("refusal" in seat) return { allowed: false, refusal: seat.refusal };
   if (!seatHolds(seat, permission)) return { allowed: false, refusal: "missing_permission" };
+  return { allowed: true };
+}
+
+/**
+ * Whether `identity` is seated in `ws` with a role the kernel knows: the
+ * first two conditions of `can`, with no permission named.
+ *
+ * What starting or continuing a chat asks. No permission would draw a line
+ * there, since every role the kernel knows would hold it, but a chat spends,
+ * so a seat whose role holds nothing starts none.
+ */
+export function holdsKnownRole(
+  identity: Pick<UserIdentity, "id"> | null | undefined,
+  ws: Workspace | null | undefined,
+): AccessDecision {
+  const seat = seatOf(identity, ws);
+  if ("refusal" in seat) return { allowed: false, refusal: seat.refusal };
+  if (baseRoleOfSeat(seat.role) === null) return { allowed: false, refusal: "missing_permission" };
   return { allowed: true };
 }
 

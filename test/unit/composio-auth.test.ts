@@ -75,6 +75,7 @@ import {
 import {
   composioConnectionPath,
   readComposioConnection,
+  saveComposioConnection,
 } from "../../src/connectors/providers/composio/connection.ts";
 import { composioAuthRoutes } from "../../src/connectors/providers/composio/routes.ts";
 import {
@@ -85,6 +86,11 @@ import {
   _resetConnectorsConfigForTest,
   setConnectorsConfig,
 } from "../../src/connectors/providers/config.ts";
+import {
+  type Connection,
+  type ConnectionState,
+  WORKSPACE_PRINCIPAL_ID,
+} from "../../src/connectors/runtime/connection.ts";
 import type { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
 import { slugifyServerName } from "../../src/connectors/runtime/paths.ts";
 import type { ConnectorInstance } from "../../src/connectors/runtime/types.ts";
@@ -96,6 +102,7 @@ import { mintBrowserBinding } from "../../src/oauth/flow-binding.ts";
 import type { EventSink } from "../../src/run/types.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
 import type { ToolSource } from "../../src/tools/types.ts";
+import type { WorkspaceRole } from "../../src/workspace/types.ts";
 import type { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
 import { stub } from "../helpers/stub.ts";
 import { makeWorkspace, seedWorkspaceRoot } from "../helpers/test-workspace.ts";
@@ -194,6 +201,10 @@ function stubCtx(
     userId?: string;
     /** Whether the connector is installed in every workspace the lifecycle is asked about. Default true. */
     installed?: boolean;
+    /** The role on the calling (dev) user's seat. Default `admin`. */
+    callerRole?: WorkspaceRole;
+    /** The state of the workspace's connection to the connector. Default: none. */
+    connectionState?: ConnectionState;
   } = {},
 ): AppContext & { __lifecycleCalls: StubLifecycleCalls } {
   const calls: StubLifecycleCalls = {
@@ -202,7 +213,15 @@ function stubCtx(
   };
   const lifecycle = stub<ConnectorLifecycleManager>({
     getInstance(): ConnectorInstance | null {
-      return options.installed === false ? null : stub<ConnectorInstance>({});
+      if (options.installed === false) return null;
+      const connections = new Map<string, Connection>();
+      if (options.connectionState) {
+        connections.set(
+          WORKSPACE_PRINCIPAL_ID,
+          stub<Connection>({ state: options.connectionState }),
+        );
+      }
+      return stub<ConnectorInstance>({ connections });
     },
     recordConnectionStateChange(
       serverName: string,
@@ -277,7 +296,7 @@ function stubCtx(
             ? makeWorkspace({
                 id,
                 members: [
-                  { userId: DEV_USER_ID, role: "admin" },
+                  { userId: DEV_USER_ID, role: options.callerRole ?? "admin" },
                   { userId: "usr_test", role: "member" },
                 ],
               })
@@ -742,6 +761,150 @@ describe("POST /v1/workspaces/:wsId/composio-auth/initiate", () => {
     app.route("/", composioAuthRoutes(ctx));
     return { app, ctx };
   }
+
+  // What signing an account in asks (ADR-0092): `workspace:connect` for a
+  // connector with no account, and `workspace:manage` for one that has one,
+  // since every member's work runs under the account it has.
+  describe("what the caller's role must hold", () => {
+    let work: { dir: string; cleanup: () => void };
+    beforeEach(() => {
+      work = freshDir();
+    });
+    afterEach(() => work.cleanup());
+
+    /** `storedAccount`: the provider holds an account for the workspace. */
+    async function initiate(
+      options: Parameters<typeof stubCtx>[2] & { storedAccount?: boolean },
+    ): Promise<Response> {
+      process.env.COMPOSIO_API_KEY = "k_test";
+      setConnectorsConfig({ providers: { composio: { authConfigs: { gmail: "ac_gmail" } } } });
+      if (options.storedAccount) {
+        await saveComposioConnection(
+          work.dir,
+          { type: "workspace", wsId: WS_ID },
+          "com.google/gmail",
+          {
+            connectedAccountId: "ca_stored",
+            toolkit: "gmail",
+            userId: "u",
+            connectedAt: "2026-01-01T00:00:00Z",
+            status: "ACTIVE",
+          },
+        );
+      }
+      const ctx = stubCtx(work.dir, composioEntry("com.google/gmail"), options);
+      ctx.authOptions = DEV_AUTH;
+      const app = new Hono<AppEnv>();
+      app.route("/", composioAuthRoutes(ctx));
+      return await app.request(INITIATE_URL, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ connectorId: "com.google/gmail" }),
+      });
+    }
+
+    function refusalFor(permission: string, allows: string) {
+      return {
+        error: "permission_denied",
+        message: `This needs permission to ${allows} (\`${permission}\`).`,
+        details: { requires: [permission] },
+      };
+    }
+
+    test("a member connects a connector that has no account", async () => {
+      const res = await initiate({ callerRole: "member" });
+      expect(res.status).toBe(200);
+      expect((await readJson<ComposioInitiateResponse>(res)).authorizationUrl).toBe(
+        "https://connect.composio.dev/link/lk_test",
+      );
+    });
+
+    test("a member reconnects one whose sign-in was lost, though its account is still stored", async () => {
+      const res = await initiate({
+        callerRole: "member",
+        connectionState: "reauth_required",
+        storedAccount: true,
+      });
+      expect(res.status).toBe(200);
+    });
+
+    // A connection that is not serving says nothing about the account: the
+    // stored account answers, so a failed transport is not a first connect.
+    const NOT_SERVING: ConnectionState[] = ["dead", "crashed", "starting", "stopped"];
+    for (const connectionState of NOT_SERVING) {
+      test(`a member is refused a ${connectionState} connector that has a stored account`, async () => {
+        const res = await initiate({ callerRole: "member", connectionState, storedAccount: true });
+        expect(res.status).toBe(403);
+        expect(await readJson<ApiErrorBody>(res)).toEqual(
+          refusalFor("workspace:manage", "manage this workspace"),
+        );
+        expect(res.headers.get("set-cookie")).toBeNull();
+      });
+
+      test(`a member connects a ${connectionState} connector that has no stored account`, async () => {
+        const res = await initiate({ callerRole: "member", connectionState });
+        expect(res.status).toBe(200);
+      });
+    }
+
+    test("a member is refused a connector with a stored account and no connection recorded", async () => {
+      const res = await initiate({ callerRole: "member", storedAccount: true });
+      expect(res.status).toBe(403);
+    });
+
+    test("a member connects a signed-out connector, whatever is stored", async () => {
+      const res = await initiate({
+        callerRole: "member",
+        connectionState: "not_authenticated",
+        storedAccount: true,
+      });
+      expect(res.status).toBe(200);
+    });
+
+    test("an admin may connect a connector whose transport failed", async () => {
+      const res = await initiate({
+        callerRole: "admin",
+        connectionState: "dead",
+        storedAccount: true,
+      });
+      expect(res.status).toBe(200);
+    });
+
+    test("a member is refused a connector that is connected, and nothing is asked of the provider", async () => {
+      let asked = 0;
+      sdkCalls.listImpl = async () => {
+        asked++;
+        return { items: [{ id: "ca_active", status: "ACTIVE" }] };
+      };
+      sdkCalls.linkImpl = async () => {
+        asked++;
+        return { redirectUrl: "https://connect.composio.dev/link/lk_x", id: "ca_x" };
+      };
+
+      const res = await initiate({ callerRole: "member", connectionState: "running" });
+
+      expect(res.status).toBe(403);
+      expect(await readJson<ApiErrorBody>(res)).toEqual(
+        refusalFor("workspace:manage", "manage this workspace"),
+      );
+      expect(asked).toBe(0);
+      expect(res.headers.get("set-cookie")).toBeNull();
+    });
+
+    test("an admin may connect one that is connected", async () => {
+      const res = await initiate({ callerRole: "admin", connectionState: "running" });
+      expect(res.status).toBe(200);
+    });
+
+    test("a seat with a role the kernel does not know is refused a first connect", async () => {
+      // biome-ignore lint/plugin/never-cast: a stored role outside the type, as a hand-edited or newer file could hold
+      const res = await initiate({ callerRole: "auditor" as never });
+      expect(res.status).toBe(403);
+      expect(await readJson<ApiErrorBody>(res)).toEqual(
+        refusalFor("workspace:connect", "sign an account in to a connector in this workspace"),
+      );
+    });
+  });
 
   test("(a) happy path: fresh flow returns redirect URL + binds nonce cookie", async () => {
     process.env.COMPOSIO_API_KEY = "k_test";

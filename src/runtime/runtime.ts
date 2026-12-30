@@ -381,7 +381,7 @@ import { createProcessLedger, type UsageLedger } from "../usage/ledger.ts";
 import { clearUsageLedger, recordLlmCall, setUsageLedger } from "../usage/record.ts";
 import { createToolUsageTally } from "../usage/tool-report.ts";
 import type { RunToolUsage, TokenUsage } from "../usage/types.ts";
-import { can } from "../workspace/authz.ts";
+import { can, holdsKnownRole } from "../workspace/authz.ts";
 import { assertWorkspaceRootExists, WorkspaceContext } from "../workspace/context.ts";
 import { schedulePurgeReconcile } from "../workspace/purge-reconcile.ts";
 import type { Workspace } from "../workspace/types.ts";
@@ -404,6 +404,7 @@ import {
   BudgetNeedsGrantsError,
   type BudgetTerm,
   ChatDisabledError,
+  ChatRoleRequiredError,
   ConversationAccessDeniedError,
   ConversationNotFoundError,
   ConversationWorkspaceAccessDeniedError,
@@ -2151,6 +2152,8 @@ export class Runtime {
     // omits it is refused (`requireRequestWorkspace`). The id is handed to
     // `chat()` below so both halves of the turn run in one workspace.
     const wsId = requireRequestWorkspace(request.workspaceId);
+    // Asked before anything is created or reserved, so a refusal moves nothing.
+    await this.assertMayChat(requestIdentity, wsId);
     // Built on demand, not up front: `resolveRequestModelString` refuses a
     // model outside the allowlist, and on a resume its result is discarded in
     // favour of the pin. Evaluating eagerly would refuse a request over a value
@@ -5122,6 +5125,30 @@ export class Runtime {
     if (!ws?.members.some((m) => m.userId === principalId)) return false;
     const user = await this._userStore.get(principalId);
     return !user?.deletedAt;
+  }
+
+  /**
+   * What starting or continuing a chat asks of the person (ADR-0092): a seat
+   * in the workspace, with a role the kernel knows. No permission is named,
+   * since every such role would hold it; a chat spends, so a seat whose role
+   * holds nothing starts none.
+   *
+   * Asked at the door a person's chat arrives at (`startTurn`), and by a
+   * caller of that door that would store something for the chat before it
+   * calls: the HTTP route takes a turn's attachments in while it reads the
+   * request, so it asks first. An unattended run is not a chat and is admitted
+   * by its own rule at the run-start door.
+   *
+   * The seat is the workspace wall's to answer, in its own terms: the route
+   * answers a person with none as not found, and a resume by an owner since
+   * removed is refused by the membership gate. So this refuses only the half
+   * no wall asks, a seat whose role the kernel does not know.
+   */
+  async assertMayChat(identity: Pick<UserIdentity, "id">, wsId: string): Promise<void> {
+    const decision = holdsKnownRole(identity, await this._workspaceStore.get(wsId));
+    if (!decision.allowed && decision.refusal === "missing_permission") {
+      throw new ChatRoleRequiredError(identity.id, wsId);
+    }
   }
 
   /**

@@ -82,9 +82,14 @@ import {
   setConnectorsConfig,
 } from "../../src/connectors/providers/config.ts";
 import { buildManagedConnectorRegistry } from "../../src/connectors/providers/registry.ts";
+import {
+  type Connection,
+  type ConnectionState,
+  WORKSPACE_PRINCIPAL_ID,
+} from "../../src/connectors/runtime/connection.ts";
 import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
 import { slugifyServerName } from "../../src/connectors/runtime/paths.ts";
-import type { ConnectorRef } from "../../src/connectors/runtime/types.ts";
+import type { ConnectorInstance, ConnectorRef } from "../../src/connectors/runtime/types.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
 import {
@@ -380,11 +385,21 @@ function stubCtx(opts: {
   identity?: UserIdentity;
   role?: WorkspaceRole;
   connectors?: ConnectorRef[];
+  /** The state of the workspace's connection to the connector. Default: none recorded. */
+  connectionState?: ConnectionState;
 }): ManageConnectorsContext & { __calls: StubCalls } {
   const identity = opts.identity ?? ADMIN;
   const role = opts.role ?? "admin";
   const calls: StubCalls = { recordConnectionStateChange: { lastCall: null, callCount: 0 } };
   const lifecycle = stub<ConnectorLifecycleManager>({
+    getInstance(): ConnectorInstance | undefined {
+      if (!opts.connectionState) return undefined;
+      return stub<ConnectorInstance>({
+        connections: new Map([
+          [WORKSPACE_PRINCIPAL_ID, stub<Connection>({ state: opts.connectionState })],
+        ]),
+      });
+    },
     async ensureSourceRegistered(): Promise<void> {
       if (opts.ensureSourceRegisteredError) throw opts.ensureSourceRegisteredError;
     },
@@ -766,5 +781,80 @@ describe("manage_connectors.connect_api_key — lifecycle tail", () => {
     const conn = await readComposioConnection(workDir, { type: "workspace", wsId: WS }, POSTHOG_ID);
     expect(conn?.connectedAccountId).toBe("ca_old");
     expect(ctx.__calls.recordConnectionStateChange.callCount).toBe(0);
+  });
+
+  // First or replace is decided by `connectAccountCase`, the function the
+  // brokered sign-in route asks, so the two doors answer every state alike.
+  describe("what a member's connect asks, by the connection's state", () => {
+    async function memberConnects(opts: {
+      connectionState?: ConnectionState;
+      storedAccount?: boolean;
+    }): Promise<{ error?: string }> {
+      process.env.COMPOSIO_API_KEY = "k_test";
+      setConnectorsConfig({ providers: { composio: { authConfigs: { posthog: "ac_posthog" } } } });
+      _resetComposioConfigForTest();
+      if (opts.storedAccount) {
+        await saveComposioConnection(workDir, { type: "workspace", wsId: WS }, POSTHOG_ID, {
+          connectedAccountId: "ca_old",
+          toolkit: "posthog",
+          userId: "u",
+          connectedAt: "2026-01-01T00:00:00Z",
+          status: "ACTIVE",
+        });
+      }
+      apiKeyCalls.initiateImpl = () => ({
+        id: "ca_new",
+        waitForConnection: async () => ({ id: "ca_new", status: "ACTIVE" }),
+      });
+      const ctx = stubCtx({
+        workDir,
+        wsId: WS,
+        entry: POSTHOG_ENTRY,
+        identity: MEMBER,
+        role: "member",
+        ...(opts.connectionState ? { connectionState: opts.connectionState } : {}),
+      });
+      const r = await createManageConnectorsTool(ctx).handler({
+        action: "connect_api_key",
+        catalogId: POSTHOG_ID,
+        fields: { api_key: "phx_member", subdomain: "us" },
+      });
+      return r.isError
+        ? { error: (r.structuredContent as { error?: string })?.error ?? "error" }
+        : {};
+    }
+
+    test("a lost sign-in is a first connect, though its account is still stored", async () => {
+      expect(
+        await memberConnects({ connectionState: "reauth_required", storedAccount: true }),
+      ).toEqual({});
+    });
+
+    test("a signed-out connector is a first connect, whatever is stored", async () => {
+      expect(
+        await memberConnects({ connectionState: "not_authenticated", storedAccount: true }),
+      ).toEqual({});
+    });
+
+    test("a running connector is a replacement, with or without a stored account", async () => {
+      expect(await memberConnects({ connectionState: "running" })).toEqual({
+        error: "permission_denied",
+      });
+      expect(apiKeyCalls.initiateArgs.length).toBe(0);
+    });
+
+    const NOT_SERVING: ConnectionState[] = ["dead", "crashed", "starting", "stopped"];
+    for (const connectionState of NOT_SERVING) {
+      test(`a ${connectionState} connector with a stored account is a replacement`, async () => {
+        expect(await memberConnects({ connectionState, storedAccount: true })).toEqual({
+          error: "permission_denied",
+        });
+        expect(apiKeyCalls.initiateArgs.length).toBe(0);
+      });
+
+      test(`a ${connectionState} connector with no stored account is a first connect`, async () => {
+        expect(await memberConnects({ connectionState })).toEqual({});
+      });
+    }
   });
 });

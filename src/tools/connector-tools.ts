@@ -64,6 +64,7 @@ import { log } from "../observability/log.ts";
 import { filterAdmittedTools, type ToolAdmission } from "../permissions/admin-tools.ts";
 import type { RequirementCases } from "../permissions/kernel-requirement.ts";
 import type { PermissionOwner, ToolPolicy } from "../permissions/permission-store.ts";
+import { CONNECT_ACCOUNT_REQUIRES, connectAccountCase } from "../permissions/route-requirements.ts";
 import type { PluginAccount, PluginsListOutput } from "../platform/schemas/plugins.ts";
 import { ArtifactError, obtainArtifact, readArtifact } from "../plugins/installed/artifact.ts";
 import type { InstalledPluginRecord, PluginOwner } from "../plugins/installed/record.ts";
@@ -348,7 +349,7 @@ export const MANAGE_CONNECTORS_REQUIRES = {
     personalWithGrant: "workspace:own-connectors",
   },
   update_plugin: { workspace: "workspace:manage", personal: "caller" },
-  connect_api_key: { first: "workspace:connect", replace: "workspace:manage" },
+  connect_api_key: CONNECT_ACCOUNT_REQUIRES,
   disconnect: { workspace: "workspace:manage", personal: "caller" },
   uninstall: { workspace: "workspace:manage", personal: "caller" },
   get_permissions: { workspace: "seat", personal: "caller" },
@@ -2225,15 +2226,19 @@ async function handleConnectApiKey(
   // Authz: a FIRST connect asks `workspace:connect`, which a member's role
   // holds. A RE-CONNECT/rotation replaces and revokes the shared credential
   // every member's agent runs under — destructive like `disconnect` — so it
-  // asks `workspace:manage`. A provider with no `hasConnection` cannot
-  // distinguish the two and gets the first-connect treatment its own connect
-  // semantics imply.
-  const alreadyConnected = provider.hasConnection?.({ owner, brokered, workDir }) ?? false;
-  const needs = REQUIRES.connect_api_key[alreadyConnected ? "replace" : "first"];
+  // asks `workspace:manage`. `connectAccountCase` decides which it is, as it
+  // does for the brokered sign-in route. A provider with no `hasConnection`
+  // holds no account of its own to ask about, so the connection's state alone
+  // answers.
+  const accountCase = connectAccountCase(
+    lifecycle.getInstance(serverName, wsId)?.connections?.get(WORKSPACE_PRINCIPAL_ID)?.state,
+    provider.hasConnection?.({ owner, brokered, workDir }) ?? false,
+  );
+  const needs = REQUIRES.connect_api_key[accountCase];
   if (!holds(ws, identity, needs)) {
     return {
       content: textContent(
-        alreadyConnected
+        accountCase === "replace"
           ? "Workspace admin role required to replace an already-connected connector's credential."
           : "Your role in this workspace does not let you connect an account to a connector.",
       ),

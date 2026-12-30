@@ -5,6 +5,7 @@ import {
   canManageWorkspaceMembers,
   canReadWorkspaceMembers,
   canWriteWorkspaceScoped,
+  holdsKnownRole,
 } from "../../../src/workspace/authz.ts";
 import type { Workspace, WorkspaceRole } from "../../../src/workspace/types.ts";
 
@@ -144,5 +145,51 @@ describe("canReadWorkspaceMembers", () => {
     // biome-ignore lint/plugin/double-cast: a stored workspace record with no members, claimed as a Workspace, which requires them
     const malformed = { ...ws, members: undefined } as unknown as Workspace;
     expect(canReadWorkspaceMembers(identity("u1"), malformed).allowed).toBe(false);
+  });
+});
+
+describe("holdsKnownRole", () => {
+  const ws = workspace([
+    { userId: "admin", role: "admin" },
+    { userId: "member", role: "member" },
+    // biome-ignore lint/plugin/never-cast: a stored role outside the type, as a hand-edited or newer file could hold
+    { userId: "stranger-role", role: "auditor" as never },
+  ]);
+
+  test("allows a seat with any role the kernel knows", () => {
+    expect(holdsKnownRole(identity("admin"), ws)).toEqual({ allowed: true });
+    expect(holdsKnownRole(identity("member"), ws)).toEqual({ allowed: true });
+  });
+
+  test("refuses a seat whose role the kernel does not know", () => {
+    expect(holdsKnownRole(identity("stranger-role"), ws)).toEqual({
+      allowed: false,
+      refusal: "missing_permission",
+    });
+  });
+
+  test("an org admin with no seat is refused like anyone with no seat", () => {
+    expect(holdsKnownRole(identity("org", "admin"), ws)).toEqual({
+      allowed: false,
+      refusal: "not_member",
+    });
+    expect(holdsKnownRole(identity("outsider"), ws)).toEqual({
+      allowed: false,
+      refusal: "not_member",
+    });
+  });
+
+  test("refuses a missing identity, and a missing or malformed workspace", () => {
+    expect(holdsKnownRole(null, ws)).toEqual({ allowed: false, refusal: "unauthenticated" });
+    expect(holdsKnownRole(identity("admin"), null)).toEqual({
+      allowed: false,
+      refusal: "no_workspace",
+    });
+    // biome-ignore lint/plugin/double-cast: a stored workspace record with no members, claimed as a Workspace, which requires them
+    const malformed = { ...ws, members: undefined } as unknown as Workspace;
+    expect(holdsKnownRole(identity("admin"), malformed)).toEqual({
+      allowed: false,
+      refusal: "not_member",
+    });
   });
 });
