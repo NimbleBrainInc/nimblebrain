@@ -1214,7 +1214,7 @@ describe("manage_connectors.install", () => {
     // bypass. An org admin who isn't a workspace admin member of
     // the target workspace cannot install — they must be seated as a
     // workspace admin first. This is the behavior change from the old
-    // org-admin override in isWorkspaceAdmin.
+    // org-admin override in the connector write gate.
     const orgAdminNonMember: UserIdentity = {
       id: "usr_org_admin",
       email: "org-admin@example.test",

@@ -269,3 +269,138 @@ describe("one connection name is one server across listings", () => {
     expect((await listings.snapshots())[1]).toBe(b);
   });
 });
+
+describe("onChanged and refreshDue", () => {
+  test("onChanged stays silent on initial, unchanged, and failed reads, and fires when sha256 changes", async () => {
+    let t = 0;
+    let body: Uint8Array | null = listingBytes([ahrefs]);
+    const live = server(() => body);
+    const listings = createCatalogListings({
+      catalogs: [urlCatalog("nimblebrain", URL_, { refreshMs: 60_000 })],
+      cacheDir: dir,
+      fetchImpl: live.fetchImpl,
+      now: () => t,
+    });
+    const seen: string[] = [];
+    const unsubscribe = listings.onChanged((snap) => seen.push(snap.sha256 ?? ""));
+
+    // Initial read is silent.
+    await listings.snapshots();
+    expect(seen).toEqual([]);
+
+    // Unchanged bytes are silent.
+    await listings.refresh();
+    expect(seen).toEqual([]);
+
+    // Failed read keeps previous snapshot and is silent.
+    body = null;
+    await listings.refresh();
+    expect(seen).toEqual([]);
+
+    // Changed bytes fire once with the new sha256.
+    body = listingBytes([ahrefs, zoom]);
+    const secondSha = sha256Of(body);
+    await listings.refresh();
+    expect(seen).toEqual([secondSha]);
+
+    // Background refresh triggered by snapshots() also fires onChanged.
+    body = listingBytes([zoom]);
+    const thirdSha = sha256Of(body);
+    t += 60_000;
+    await listings.snapshots();
+    await Bun.sleep(0);
+    expect(seen).toEqual([secondSha, thirdSha]);
+
+    // Unsubscribe stops further notifications.
+    unsubscribe();
+    body = listingBytes([ahrefs]);
+    await listings.refresh();
+    expect(seen).toEqual([secondSha, thirdSha]);
+  });
+
+  test("onChanged fires when recovering from an initially unreadable catalog", async () => {
+    let body: Uint8Array | null = null;
+    const live = server(() => body);
+    const listings = createCatalogListings({
+      catalogs: [urlCatalog("nimblebrain", URL_, { refreshMs: 60_000 })],
+      cacheDir: dir,
+      fetchImpl: live.fetchImpl,
+    });
+    const seen: Array<string | undefined> = [];
+    listings.onChanged((snap) => seen.push(snap.origin));
+
+    await listings.snapshots();
+    expect(seen).toEqual([]);
+
+    body = listingBytes([ahrefs]);
+    await listings.refresh();
+    expect(seen).toEqual(["source"]);
+  });
+
+  test("a throwing onChanged listener does not break read() or other listeners", async () => {
+    let body = listingBytes([ahrefs]);
+    const live = server(() => body);
+    const listings = createCatalogListings({
+      catalogs: [urlCatalog("nimblebrain", URL_)],
+      cacheDir: dir,
+      fetchImpl: live.fetchImpl,
+    });
+    const seen: string[] = [];
+    listings.onChanged(() => {
+      throw new Error("boom");
+    });
+    listings.onChanged((snap) => seen.push(snap.sha256 ?? ""));
+
+    await listings.snapshots();
+    body = listingBytes([zoom]);
+    const [snap] = await listings.refresh();
+    expect(snap?.entries.map((e) => e.address)).toEqual(["zoom@nimblebrain"]);
+    expect(seen).toEqual([sha256Of(body)]);
+  });
+
+  test("refreshDue skips pinned-and-read and not-yet-due catalogs and returns earliest unpinned nextReadAt", async () => {
+    let t = 1_000;
+    const fastFile = join(dir, "fast.json");
+    const slowFile = join(dir, "slow.json");
+    const pinnedFile = join(dir, "pinned.json");
+    const pinnedBytes = listingBytes([ahrefs]);
+    writeFileSync(fastFile, listingBytes([ahrefs]));
+    writeFileSync(slowFile, listingBytes([zoom]));
+    writeFileSync(pinnedFile, pinnedBytes);
+
+    const listings = createCatalogListings({
+      catalogs: [
+        pathCatalog("fast", fastFile, { refreshMs: 60_000 }),
+        pathCatalog("slow", slowFile, { refreshMs: 10 * 60_000 }),
+        pathCatalog("pinned", pinnedFile, { sha256: sha256Of(pinnedBytes) }),
+      ],
+      cacheDir: join(dir, "cache"),
+      now: () => t,
+    });
+    const changed: string[] = [];
+    listings.onChanged((snap) => changed.push(snap.catalog.name));
+
+    // First pass reads all three; earliest unpinned nextReadAt is fast's (t + 60_000).
+    expect(await listings.refreshDue()).toBe(t + 60_000);
+    expect(changed).toEqual([]);
+
+    // Update all three files on disk before fast is due: nothing is re-read.
+    writeFileSync(fastFile, listingBytes([zoom]));
+    writeFileSync(slowFile, listingBytes([ahrefs]));
+    writeFileSync(pinnedFile, listingBytes([zoom]));
+    t += 30_000;
+    expect(await listings.refreshDue()).toBe(1_000 + 60_000);
+    expect(changed).toEqual([]);
+
+    // At 60s, only fast is re-read; slow waits until 10m and pinned is skipped forever.
+    t += 30_000;
+    expect(await listings.refreshDue()).toBe(t + 60_000);
+    expect(changed).toEqual(["fast"]);
+
+    // When slow fails at 10m, its next read backs off to RETRY_AFTER_MS.
+    rmSync(slowFile);
+    t = 1_000 + 10 * 60_000;
+    expect(await listings.refreshDue()).toBe(t + RETRY_AFTER_MS);
+    expect(changed).toEqual(["fast"]);
+  });
+});
