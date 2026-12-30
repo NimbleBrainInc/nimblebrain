@@ -262,7 +262,7 @@ function canonicalEndpoint(u: URL): string {
   return `${origin}${path}`;
 }
 
-/** The name registered when the brand and the owner both hold no letter or digit. */
+/** The name registered when nothing is left of the brand or of the owner. */
 const UNNAMED_CLIENT = "MCP client";
 
 /**
