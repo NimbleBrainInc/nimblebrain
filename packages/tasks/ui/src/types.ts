@@ -307,7 +307,6 @@ export interface TaskBatch {
   /** What its items' runs' tool calls reported using, summed. */
   toolUsage?: ToolUsageRow[];
   stopWhen?: { minPassRate: number; afterItems: number };
-  stopRuleDisarmed?: boolean;
   pause?: { reason: string; message?: string; at?: string };
   idempotencyKey?: string;
   createdAt?: string;

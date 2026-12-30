@@ -1,7 +1,7 @@
 /**
  * The tasks plugin (`packages/tasks/`) on what the black-box runner cannot drive: the
  * store's commit point and crash recovery, the failure policy (streak, backoff, the
- * host's consent and membership refusals), once schedules, budget windows, a batch's budget stops, `delete_runs`' guards,
+ * host's consent and membership refusals), once schedules, budget windows, a batch's budget stops and stop rule, `delete_runs`' guards,
  * and internal failures carrying no detail of the medium. Calls go through the server's
  * own dispatch (`callTool`), in process, with a host clock the test sets.
  */
@@ -979,6 +979,122 @@ describe("a batch's budget stops", () => {
     expect((await due(T0)).occurrences).toEqual([]);
     await end(b, outcome(T0, { costUsd: 0.1 }));
     expect((await due(T0)).occurrences.length).toBeGreaterThan(0);
+  });
+});
+
+describe("a batch's stop rule", () => {
+  /** A batch that pauses below half after two assessed runs. */
+  async function startBatch(items: number, concurrency = 1, budgetUsd?: number) {
+    await ok("create", {
+      manifest: { name: "Graded", outputSchema: { type: "object" } },
+      body: "p",
+    });
+    const { batch } = await ok("run_batch", {
+      taskId: "graded",
+      items: Array.from({ length: items }, (_, i) => ({ i })),
+      concurrency,
+      budgetUsd,
+      stopWhen: { minPassRate: 0.5, afterItems: 2 },
+    });
+    return batch.id as string;
+  }
+
+  const answer = { pass: "{}", fail: "no JSON" };
+
+  /** Begin every run the batch asks for now, ending none. */
+  async function beginAll() {
+    const begun: Answer[] = [];
+    for (const occ of (await due(clock)).occurrences)
+      begun.push({ ...(await begin(occ.ref, clock)), __token: token - 1 });
+    return begun;
+  }
+
+  /** Run the batch's next items one after another, each ending with the verdict given. */
+  async function runNext(...verdicts: Array<keyof typeof answer>) {
+    for (const verdict of verdicts) {
+      const [begun] = await beginAll();
+      await end(begun as Answer, outcome(clock, { output: answer[verdict] }));
+    }
+  }
+
+  const control = (batchId: string, action: string) => ok("batch_control", { batchId, action });
+  const stateOf = async (batchId: string) => {
+    const { batch } = await ok("batch", { batchId });
+    return [batch.state, batch.pause?.reason];
+  };
+
+  test("a resumed batch is judged on the runs that end after the resume, and pauses again", async () => {
+    const batchId = await startBatch(10);
+    await runNext("fail", "fail");
+    expect(await stateOf(batchId)).toEqual(["paused", "pass_rate"]);
+
+    await control(batchId, "resume");
+    await runNext("fail");
+    expect(await stateOf(batchId)).toEqual(["running", undefined]);
+    await runNext("fail");
+    expect(await stateOf(batchId)).toEqual(["paused", "pass_rate"]);
+    const { batch } = await ok("batch", { batchId });
+    expect(batch.pause.message).toBe(
+      "Pass rate 0.0% (pass 0, fail 2) fell below 50.0% after 2 assessed runs since it went on from its last pass-rate pause.",
+    );
+    expect(batch.counts.fail).toBe(4);
+  });
+
+  test("a resumed batch whose runs now pass is not paused for its earlier failures", async () => {
+    const batchId = await startBatch(6);
+    await runNext("fail", "fail");
+    await control(batchId, "resume");
+    await runNext("pass", "fail", "pass", "pass");
+    expect(await stateOf(batchId)).toEqual(["completed", undefined]);
+  });
+
+  test("rerun_failed after a pass-rate pause starts the rule over too", async () => {
+    const batchId = await startBatch(10);
+    // Two earlier passes would hold the rate up through the reruns if they still counted.
+    await runNext("pass", "pass", "fail", "fail", "fail");
+    expect(await stateOf(batchId)).toEqual(["paused", "pass_rate"]);
+
+    await control(batchId, "rerun_failed");
+    await runNext("fail");
+    expect(await stateOf(batchId)).toEqual(["running", undefined]);
+    await runNext("fail");
+    expect(await stateOf(batchId)).toEqual(["paused", "pass_rate"]);
+  });
+
+  test("a batch whose last runs end during the pause starts the rule over on rerun_failed", async () => {
+    const batchId = await startBatch(5, 5);
+    const endAll = async (begun: Answer[], ...verdicts: Array<keyof typeof answer>) => {
+      for (const [i, verdict] of verdicts.entries())
+        await end(begun[i] as Answer, outcome(clock, { output: answer[verdict] }));
+    };
+    const first = await beginAll();
+    await endAll(first, "fail", "fail");
+    expect(await stateOf(batchId)).toEqual(["paused", "pass_rate"]);
+    await endAll(first.slice(2), "fail", "pass", "pass");
+    expect(await stateOf(batchId)).toEqual(["completed", undefined]);
+
+    await control(batchId, "rerun_failed");
+    await endAll(await beginAll(), "fail", "fail");
+    expect(await stateOf(batchId)).toEqual(["paused", "pass_rate"]);
+  });
+
+  test("a resume from a manual pause keeps the rule's count", async () => {
+    const batchId = await startBatch(10);
+    await runNext("fail");
+    await control(batchId, "pause");
+    await control(batchId, "resume");
+    await runNext("fail");
+    expect(await stateOf(batchId)).toEqual(["paused", "pass_rate"]);
+  });
+
+  test("a resume from a budget pause keeps the rule's count", async () => {
+    const batchId = await startBatch(10, 1, 1);
+    const [first] = await beginAll();
+    await end(first as Answer, outcome(clock, { output: answer.fail, costUsd: 1 }));
+    expect(await stateOf(batchId)).toEqual(["paused", "budget"]);
+    await ok("batch_control", { batchId, action: "resume", budgetUsd: 2 });
+    await runNext("fail");
+    expect(await stateOf(batchId)).toEqual(["paused", "pass_rate"]);
   });
 });
 

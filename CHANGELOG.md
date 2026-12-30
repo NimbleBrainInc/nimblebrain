@@ -18,6 +18,7 @@
 - Signing out of a connector, or removing it, and connecting again no longer signs back in as the account just left, on a vendor that honors the fresh login ([#2580](https://github.com/NimbleBrainInc/nimblebrain/issues/2580)).
 - A connector whose vendor allows only letters, digits, spaces and hyphens in a registered client's name can be connected: the name sent is `<brand> - <workspace>` with nothing else in it ([#2591](https://github.com/NimbleBrainInc/nimblebrain/issues/2591)).
 - Installed workspace connectors whose record comes from an unpinned AI Catalog listing reconcile their host UI placements on `refreshMinutes` and refresh open web shells live without a restart or reinstall ([#2587](https://github.com/NimbleBrainInc/nimblebrain/issues/2587)).
+- A task batch resumed after a pass-rate pause keeps its stop rule: the rule counts the runs that end after the resume and can pause the batch again ([#2565](https://github.com/NimbleBrainInc/nimblebrain/issues/2565)).
 
 ## [0.104.0] - 2026-12-29
 
