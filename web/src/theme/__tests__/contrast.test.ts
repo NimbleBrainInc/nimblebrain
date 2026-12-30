@@ -240,8 +240,76 @@ describe("foreground alpha — text-<token>/N", () => {
  * modes.
  */
 describe("semantic token discipline — no raw Tailwind hues or low-contrast avatars", () => {
-  const RAW_TAILWIND_HUE =
-    /\b(?:bg|text|border)-(?:red|blue|green|yellow|amber|emerald|slate|zinc|gray|neutral|stone|indigo|violet|purple|pink|rose|cyan|sky|teal|orange|fuchsia)(?:-\d{2,3})?(?:\/\d{1,3})?\b/g;
+  const webRoot = join(import.meta.dir, "..", "..", "..");
+  const tailwindThemeCss = readFileSync(
+    join(webRoot, "node_modules", "tailwindcss", "theme.css"),
+    "utf8",
+  );
+  // Derive raw hue families from the installed Tailwind theme so upgrades that
+  // add new default colour scales (e.g. lime, mauve, olive, mist, taupe) are
+  // covered automatically instead of drifting behind a hand-maintained list.
+  const TAILWIND_HUES = [
+    ...new Set([...tailwindThemeCss.matchAll(/--color-([a-z]+)-\d+:/g)].map((m) => m[1])),
+  ].sort();
+
+  const COLOR_UTILITY_PREFIXES = [
+    "bg",
+    "text",
+    "border",
+    "ring",
+    "fill",
+    "stroke",
+    "outline",
+    "decoration",
+    "accent",
+    "caret",
+    "divide",
+    "from",
+    "via",
+    "to",
+    "shadow",
+    "inset-ring",
+    "inset-shadow",
+    "placeholder",
+  ];
+
+  const RAW_TAILWIND_HUE = new RegExp(
+    `\\b(?:${COLOR_UTILITY_PREFIXES.join("|")})-(?:${TAILWIND_HUES.join("|")})(?:-\\d{2,3})?(?:/\\d{1,3}|/\\[[^\\]]+\\])?\\b`,
+    "g",
+  );
+
+  test("raw-hue scanner catches Tailwind colour utilities and ignores semantic tokens", () => {
+    expect(TAILWIND_HUES.length).toBeGreaterThanOrEqual(22);
+    for (const bad of [
+      "bg-lime-100",
+      "text-mauve-600",
+      "border-olive-300/50",
+      "ring-red-500",
+      "fill-blue-500",
+      "stroke-taupe-400",
+      "from-mist-200",
+      "shadow-amber-500/20",
+      "divide-zinc-200",
+    ]) {
+      expect(
+        [...bad.matchAll(RAW_TAILWIND_HUE)].map((m) => m[0]),
+        bad,
+      ).toEqual([bad]);
+    }
+    for (const good of [
+      "bg-card",
+      "text-muted-foreground",
+      "border-warning/30",
+      "ring-ring",
+      "fill-primary",
+      "stroke-destructive",
+      "text-success",
+      "bg-scope-org",
+      "placeholder:text-muted-foreground",
+    ]) {
+      expect([...good.matchAll(RAW_TAILWIND_HUE)], good).toEqual([]);
+    }
+  });
 
   test("components/ and pages/ use semantic tokens rather than raw Tailwind colour hues", () => {
     const srcRoot = join(import.meta.dir, "..", "..");

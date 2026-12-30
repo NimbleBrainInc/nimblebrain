@@ -345,7 +345,6 @@ export function MessageInput({
                 onSelect={(id) => onPendingModelChange?.(id)}
                 onNewConversation={onNewConversationWithModel}
                 disabled={busy}
-                align="left"
               />
             )}
             {runsOn && <RunsOnLabel runsOn={runsOn} />}

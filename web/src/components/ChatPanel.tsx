@@ -146,7 +146,7 @@ function ChatHeader({
         </Tooltip>
       </div>
       {/* Grouped by altitude: conversation actions · skills · window controls.
-          Learn-once shortcuts live on the composer's "?" footer, not here. */}
+          Keyboard shortcuts open from "?" outside inputs or Help → Keyboard shortcuts. */}
       <TooltipProvider>
         <div className="flex items-center gap-2 shrink-0">
           <div className="flex items-center gap-0.5">

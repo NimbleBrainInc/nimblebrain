@@ -466,6 +466,33 @@
 }
 .turn-pill[data-tone="running"] .turn-pill__label,
 .turn-pill[data-expanded="true"] .turn-pill__label { color: var(--foreground); }
+
+/* ───────────────────────────────────────────────────────────────────────
+ * Live cursor — covers the pre-first-block warm-up (or a post-prose gap)
+ * during a streaming turn. Uses the exact same pulsing 5px dot (`.live-dot`)
+ * and foreground shimmer label as an active `.turn-pill` so the turn reads as
+ * one calm indicator from start to finish (`web/DESIGN.md`). Declared before
+ * the motion-gated shimmer override so `color: transparent` wins when motion
+ * is allowed and `color: var(--foreground)` serves reduced motion.
+ * ─────────────────────────────────────────────────────────────────────── */
+.live-cursor {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  color: var(--foreground);
+  font-size: var(--font-text-xs-size);
+}
+.live-cursor__label {
+  color: var(--foreground);
+  font-weight: 500;
+}
+/* Quieter than the label: the wait is context for it, not a second message. */
+.live-cursor__elapsed {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .turn-pill[data-tone="running"] .turn-pill__label,
   .live-cursor__label {
@@ -516,14 +543,10 @@
   flex-shrink: 0;
 }
 
-/* The settled head's glyph is the shared `.disclosure__dot`. These two are the
-   tone-driven replacements for it, so they carry only their color/motion. */
+/* The settled head's glyph is the shared `.disclosure__dot` and running uses
+   `.live-dot`. Error replaces the dot with an icon carrying the destructive hue. */
 .turn-pill__icon { flex-shrink: 0; }
 .turn-pill__icon--error { color: var(--destructive); }
-.turn-pill__icon--running {
-  color: var(--primary);
-  animation: spin 1s linear infinite;
-}
 
 .turn-pill__row + .turn-pill__row {
   border-top: 1px solid var(--border);
@@ -875,30 +898,6 @@
 }
 .ledger-scope--connector {
   color: var(--scope-connector);
-}
-
-/* ───────────────────────────────────────────────────────────────────────
- * Live cursor — covers the pre-first-block warm-up (or a post-prose gap)
- * during a streaming turn. Uses the exact same pulsing 5px dot (`.live-dot`)
- * and foreground shimmer label as an active `.turn-pill` so the turn reads as
- * one calm indicator from start to finish (`web/DESIGN.md`).
- * ─────────────────────────────────────────────────────────────────────── */
-.live-cursor {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 2px 0;
-  color: var(--foreground);
-  font-size: var(--font-text-xs-size);
-}
-.live-cursor__label {
-  color: var(--foreground);
-  font-weight: 500;
-}
-/* Quieter than the label: the wait is context for it, not a second message. */
-.live-cursor__elapsed {
-  color: var(--muted-foreground);
-  font-variant-numeric: tabular-nums;
 }
 
 /* Sidebar popover entrance (workspace switcher, account menu) */

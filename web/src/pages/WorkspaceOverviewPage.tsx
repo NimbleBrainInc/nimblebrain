@@ -3,10 +3,11 @@
 //
 // A launcher: one centered column holding the composer and, under it, one list
 // of next steps.
-//   1. Ask: the chat's own composer (`MessageInput`), sending into the panel's
-//      conversation. A question sent here opens the chat over the whole main
-//      area, since a conversation started from the overview is the work, not a
-//      side panel beside it.
+//   1. Ask: the overview's own launcher composer (`MessageInput`), owning an
+//      isolated workspace-scoped draft that survives route remounts and always
+//      starts a fresh conversation. Sending opens chat fullscreen over the main
+//      area, and the shell suppresses the docked sidebar here so only one
+//      composer is ever interactive (`web/DESIGN.md`).
 //   2. Next steps: rows ranked by `overviewActions`: what needs a member
 //      (alerts), then the workspace's next setup step, then the last
 //      conversation, then conversation starters from the installed plugins.
@@ -16,16 +17,13 @@
 // The column is the full-screen chat's (`max-w-4xl` with `px-8`, as in
 // ChatPanel), centered, so a send reads as the page turning into the
 // conversation rather than a jump to another box. When the main area is wide,
-// the column starts far enough down that the composer sits near the optical
-// center (about 40% down a typical window), and the rows hang below it. The
-// composer is placed, not the whole group centered: the rows arrive after the
-// composer renders, and centering the group would move the composer under the
-// pointer when they do. When the docked chat narrows the main area the column
-// fills it; widths come from container queries on the main area
+// the column anchors near the top (`@3xl:pt-[14vh]`) so the composer and next
+// steps stay visible together above the fold; the rows arrive below it without
+// shifting the composer. Widths come from container queries on the main area
 // (web/DESIGN.md), never the viewport.
 // ---------------------------------------------------------------------------
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { MessageInput } from "../components/MessageInput";
 import { ActionRows } from "../components/overview/ActionRows";
@@ -51,7 +49,8 @@ export function WorkspaceOverviewPage() {
   const navigate = useNavigate();
   const session = useSession();
   const chat = useChatContext();
-  const { openFullscreen } = useChatPanelContext();
+  const { panelState, openFullscreen } = useChatPanelContext();
+  const coveredByChat = panelState === "fullscreen";
 
   const workspace = slug ? wsCtx.workspaces.find((w) => toSlug(w.id) === slug) : undefined;
 
@@ -130,7 +129,12 @@ export function WorkspaceOverviewPage() {
     : null;
 
   return (
-    <div className="@container h-full overflow-y-auto" data-testid="workspace-overview-page">
+    <div
+      className="@container h-full overflow-y-auto"
+      data-testid="workspace-overview-page"
+      inert={coveredByChat}
+      aria-hidden={coveredByChat}
+    >
       <div className="mx-auto w-full max-w-4xl px-8 pt-8 pb-12 @3xl:pt-[14vh]">
         <h1 className="mb-3 ml-1 truncate text-sm text-muted-foreground">
           Working in <span className="font-semibold text-foreground">{workspace.name}</span>
@@ -179,10 +183,33 @@ function useOverviewChat(workspaceId: string | undefined) {
 }
 
 /**
- * The workspace overview launcher composer. It owns an isolated fresh draft key
- * (never shared with the chat panel's active conversation) and always begins a
- * brand-new conversation on send, so typing here can never mirror into or
- * silently append to an existing thread.
+ * Workspace-scoped launcher draft keys, held above component mounts so typing
+ * in Overview survives navigating away and back while staying isolated per
+ * workspace and separate from the panel's own unsent draft. Rotated after a
+ * send from Overview so the launcher starts fresh on return.
+ */
+const overviewDraftKeys = new Map<string, string>();
+
+function getOverviewDraftKey(workspaceId: string): string {
+  let key = overviewDraftKeys.get(workspaceId);
+  if (!key) {
+    key = freshDraftKey();
+    overviewDraftKeys.set(workspaceId, key);
+  }
+  return key;
+}
+
+function rotateOverviewDraftKey(workspaceId: string): string {
+  const next = freshDraftKey();
+  overviewDraftKeys.set(workspaceId, next);
+  return next;
+}
+
+/**
+ * The workspace overview launcher composer. It owns an isolated workspace-scoped
+ * draft key (never shared with the chat panel's active conversation) and always
+ * begins a brand-new conversation on send, so typing here can never mirror into
+ * or silently append to an existing thread.
  */
 function OverviewComposer({
   workspaceId,
@@ -197,21 +224,16 @@ function OverviewComposer({
   const { models, runsOn, defaultModel, pendingModel, setPendingModel } = useComposerModel({
     fresh: true,
   });
-  const [draftKey, setDraftKey] = useState(() => freshDraftKey());
-
-  // Reset the isolated draft when switching workspaces so unsent text never
-  // carries across workspace boundaries.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: workspaceId intentionally triggers a fresh draft key on workspace switch
-  useEffect(() => {
-    setDraftKey(freshDraftKey());
-  }, [workspaceId]);
+  const [, bumpDraft] = useState(0);
+  const draftKey = getOverviewDraftKey(workspaceId);
 
   const handleSend = useCallback(
     (text: string, files?: File[], model?: string) => {
       onAsk(text, files, model, draftKey);
-      setDraftKey(freshDraftKey());
+      rotateOverviewDraftKey(workspaceId);
+      bumpDraft((n) => n + 1);
     },
-    [onAsk, draftKey],
+    [onAsk, draftKey, workspaceId],
   );
 
   return (

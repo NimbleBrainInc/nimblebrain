@@ -179,7 +179,6 @@ export function ModelPicker({
   onSelect,
   onNewConversation,
   disabled,
-  align = "left",
 }: {
   models: PickerModel[];
   /** The model a message sent now would use. */
@@ -190,8 +189,6 @@ export function ModelPicker({
   /** Start a fresh conversation on the given model. */
   onNewConversation?: (id: string) => void;
   disabled?: boolean;
-  /** Which edge of the trigger the popover anchors to (`left` for C-Left composer). */
-  align?: "left" | "right";
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -327,9 +324,7 @@ export function ModelPicker({
       </button>
 
       {open && (
-        <div
-          className={`absolute ${align === "right" ? "right-0" : "left-0"} bottom-full mb-1.5 z-50 w-72 rounded-sm border border-border bg-popover text-popover-foreground shadow-md overflow-hidden`}
-        >
+        <div className="absolute left-0 bottom-full mb-1.5 z-50 w-72 rounded-sm border border-border bg-popover text-popover-foreground shadow-md overflow-hidden">
           {bound && (
             <p className="border-b border-border px-3 py-2 text-3xs text-muted-foreground">
               This conversation uses <span className="font-medium text-foreground">{label}</span>.

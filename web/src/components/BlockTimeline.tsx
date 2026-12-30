@@ -289,9 +289,11 @@ function LiveCursor({ streamingState }: { streamingState: StreamingState }) {
   const elapsed = useElapsedSeconds(label);
   if (label === null) return null;
   return (
-    <div className="live-cursor" role="status" aria-live="polite">
+    <div className="live-cursor">
       <span className="live-dot" aria-hidden />
-      <span className="live-cursor__label">{label}</span>
+      <span className="live-cursor__label" role="status" aria-live="polite">
+        {label}
+      </span>
       {elapsed >= ELAPSED_VISIBLE_AFTER_S && (
         <span className="live-cursor__elapsed">{elapsed}s</span>
       )}
@@ -400,35 +402,45 @@ function ActivityChip({
   const isSingleRow = rows.length === 1;
 
   return (
-    <Disclosure
-      variant="turn-pill"
-      tone={tone}
-      expanded={open}
-      onToggle={toggle}
-      glyph={<HeadIcon tone={tone} />}
-      body={
-        isSingleRow ? (
-          <SingleRowBody row={smoothedRows[0]} shownPluginId={plugin?.id} />
-        ) : (
-          smoothedRows.map((row, idx) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: a segment's rows come from append-only blocks, so rows are only added at the end
-            <ActivityRowView key={`row:${idx}`} row={row} chipPluginId={plugin?.id} />
-          ))
-        )
-      }
-    >
-      <span className="turn-pill__label">{head.label}</span>
-      {head.subject && <span className="turn-pill__row-subject">· {head.subject}</span>}
-      {plugin && <PluginLabel plugin={plugin} />}
-      {head.countSuffix > 1 && <span className="turn-pill__row-count">×{head.countSuffix}</span>}
-      {tone !== "running" && head.totalMs != null && (
-        <span className="turn-pill__ms">· {formatDuration(head.totalMs)}</span>
+    <>
+      <Disclosure
+        variant="turn-pill"
+        tone={tone}
+        expanded={open}
+        onToggle={toggle}
+        glyph={<HeadIcon tone={tone} />}
+        body={
+          isSingleRow ? (
+            <SingleRowBody row={smoothedRows[0]} shownPluginId={plugin?.id} />
+          ) : (
+            smoothedRows.map((row, idx) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: a segment's rows come from append-only blocks, so rows are only added at the end
+              <ActivityRowView key={`row:${idx}`} row={row} chipPluginId={plugin?.id} />
+            ))
+          )
+        }
+      >
+        <span className="turn-pill__label">{head.label}</span>
+        {head.subject && <span className="turn-pill__row-subject">· {head.subject}</span>}
+        {plugin && <PluginLabel plugin={plugin} />}
+        {head.countSuffix > 1 && <span className="turn-pill__row-count">×{head.countSuffix}</span>}
+        {tone !== "running" && head.totalMs != null && (
+          <span className="turn-pill__ms">· {formatDuration(head.totalMs)}</span>
+        )}
+        {head.tokenLabel && <span className="turn-pill__ms">· {head.tokenLabel}</span>}
+        {absorbedGap !== null && elapsed >= ELAPSED_VISIBLE_AFTER_S && (
+          <span className="live-cursor__elapsed">{elapsed}s</span>
+        )}
+      </Disclosure>
+      {/* Keep one polite live region for the absorbed phase label so screen
+          readers still hear Thinking… / Analyzing… without announcing elapsed
+          seconds every tick. */}
+      {absorbedGap !== null && (
+        <span className="sr-only" role="status" aria-live="polite">
+          {head.label}
+        </span>
       )}
-      {head.tokenLabel && <span className="turn-pill__ms">· {head.tokenLabel}</span>}
-      {absorbedGap !== null && elapsed >= ELAPSED_VISIBLE_AFTER_S && (
-        <span className="live-cursor__elapsed">{elapsed}s</span>
-      )}
-    </Disclosure>
+    </>
   );
 }
 

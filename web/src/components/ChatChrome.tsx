@@ -26,7 +26,12 @@ import { useSidebar } from "../context/SidebarContext";
 import { useWorkspaceContext } from "../context/WorkspaceContext";
 import { setSavedConversation } from "../lib/active-conversation-storage";
 import { useIsMobile } from "../lib/hooks/use-is-mobile";
-import { matchesShortcut, NEW_CHAT_PWA_SHORTCUT, SHORTCUTS } from "../lib/shortcuts";
+import {
+  isApplePlatform,
+  matchesShortcut,
+  NEW_CHAT_PWA_SHORTCUT,
+  SHORTCUTS,
+} from "../lib/shortcuts";
 import { isWorkspaceOverviewPath, toWsId } from "../lib/workspace-slug";
 import type { ChatPanelRef } from "./ChatPanel";
 import { ChatPanel } from "./ChatPanel";
@@ -77,6 +82,7 @@ export function ChatChrome() {
     openPanel,
     openFullscreen,
     closePanel,
+    togglePanel,
     toggleFullscreen,
     setUnreadCount,
     toggleButtonRef,
@@ -136,8 +142,8 @@ export function ChatChrome() {
     chat.newConversation(text);
     // Else the first app opened reopens the last-viewed conversation over this one.
     setSavedConversation(null);
-    // Over the main area, as a question asked on the overview opens: that page has
-    // its own composer, which holds the same unsent text.
+    // Over the main area so only one composer is active at a time (Overview's
+    // own launcher holds an isolated draft and becomes inert while covered).
     openFullscreen();
     // For a panel already open, where the page's composer took focus first. A
     // closed one is inert until it opens, and the focus effect below handles it.
@@ -163,8 +169,7 @@ export function ChatChrome() {
     // The person approves what they can read, so hidden text must not ride along.
     const text = params.get("ask")?.replace(UNSEEN_CHARACTERS, "");
     if (chatId) {
-      if (isOverview) openFullscreen(chatId);
-      else openPanel(chatId);
+      openPanel(chatId);
     } else if (text?.trim()) {
       openAsk(params, text);
     }
@@ -172,17 +177,6 @@ export function ChatChrome() {
   useEffect(() => {
     openFromUrl();
   }, []);
-
-  // One-Composer Law (`web/DESIGN.md`): workspace overview renders its own
-  // launcher composer, so the docked side drawer is never shown beside it.
-  // Landing on overview with the drawer docked collapses it cleanly unless a
-  // deep link (`?chat=` / `?ask=`) is transitioning it to fullscreen.
-  useEffect(() => {
-    if (!isOverview || panelState !== "sidebar") return;
-    const params = new URLSearchParams(location.search);
-    if (params.has("chat") || params.has("ask")) return;
-    closePanel();
-  }, [isOverview, panelState, location.search, closePanel]);
 
   // Unread tracking: count assistant messages added while panel is closed.
   const lastSeenAssistantCount = useRef(0);
@@ -222,11 +216,17 @@ export function ChatChrome() {
   // Back, ⌘J) moves to the top bar's Chat button, the control that reopens it.
   const isOpen = panelState !== "closed";
   const wasOpenRef = useRef(isOpen);
+  const mountedRef = useRef(false);
   useEffect(() => {
     const wasOpen = wasOpenRef.current;
     wasOpenRef.current = isOpen;
+    const restoredFullscreenOnOverview =
+      !mountedRef.current && isOverview && panelState === "fullscreen";
+    mountedRef.current = true;
     if (isOpen) {
-      if (!wasOpen && (!isMobile || askWantsFocus.current)) panelRef.current?.requestInputFocus();
+      if ((!wasOpen || restoredFullscreenOnOverview) && (!isMobile || askWantsFocus.current)) {
+        panelRef.current?.requestInputFocus();
+      }
       askWantsFocus.current = false;
       return;
     }
@@ -235,7 +235,7 @@ export function ChatChrome() {
     const stranded =
       active === null || active === document.body || panelElRef.current?.contains(active);
     if (stranded) toggleButtonRef.current?.focus({ preventScroll: true });
-  }, [isOpen, isMobile, toggleButtonRef]);
+  }, [isOpen, isMobile, isOverview, panelState, toggleButtonRef]);
 
   // Keyboard shortcuts — Esc closes, ⌘J toggles, ⌘⇧J toggles fullscreen.
   useEffect(() => {
@@ -246,27 +246,21 @@ export function ChatChrome() {
       closePanel();
     }
 
-    // ⌘⇧J — toggle fullscreen, opening the panel first when it's closed, then
-    // focus the composer (the focus effect above does it on open).
+    // ⌘⇧J — toggle fullscreen, opening fullscreen directly when closed. On
+    // overview, exiting fullscreen closes the panel (no docked sidebar).
     function toggleFullscreenShortcut() {
       if (panelState === "closed") {
-        openPanel();
-        toggleFullscreen();
+        openFullscreen();
       } else {
         toggleFullscreen();
-        setTimeout(() => panelRef.current?.requestInputFocus(), 100);
+        if (!isOverview) setTimeout(() => panelRef.current?.requestInputFocus(), 100);
       }
     }
 
-    // ⌘J — open the panel (fullscreen on overview so two composers never coexist)
-    // or close it.
+    // ⌘J — open or close the panel (`togglePanel` opens fullscreen on overview
+    // so two composers never coexist).
     function togglePanelShortcut() {
-      if (panelState === "closed") {
-        if (isOverview) openFullscreen();
-        else openPanel();
-      } else {
-        closePanel();
-      }
+      togglePanel();
     }
 
     // ⇧⌘O (and ⌘N in installed PWAs) — start a new chat and focus its composer.
@@ -294,7 +288,9 @@ export function ChatChrome() {
         return;
       }
 
-      if (matchesShortcut(e, SHORTCUTS.newChat) || matchesShortcut(e, NEW_CHAT_PWA_SHORTCUT)) {
+      const isPwaNewChat =
+        matchesShortcut(e, NEW_CHAT_PWA_SHORTCUT) && (!isApplePlatform() || e.metaKey);
+      if (matchesShortcut(e, SHORTCUTS.newChat) || isPwaNewChat) {
         e.preventDefault();
         newChatShortcut();
         return;
@@ -315,7 +311,16 @@ export function ChatChrome() {
 
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [panelState, isOverview, chat, openPanel, openFullscreen, closePanel, toggleFullscreen]);
+  }, [
+    panelState,
+    isOverview,
+    chat,
+    openPanel,
+    openFullscreen,
+    closePanel,
+    togglePanel,
+    toggleFullscreen,
+  ]);
 
   const handleClose = useCallback(() => closePanel(), [closePanel]);
   const handleBack = useCallback(() => closePanel(), [closePanel]);

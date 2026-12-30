@@ -120,7 +120,10 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
       await chatStore.sendTurn(
         activeKey,
         { text, appContext: enrichedContext, model, files, currentUserId, pluginRequestAnswer },
-        { onConversationId: (id) => setActiveKey(id) },
+        {
+          onConversationId: (id) =>
+            setActiveKey((current) => (current === activeKey ? id : current)),
+        },
       );
       captureEvent("web.chat_sent", {
         is_resume: hadConversation,
@@ -140,7 +143,6 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
     ) => {
       const key = draftKey ?? freshDraftKey();
       chatStore.ensureSlice(key);
-      unsentChatKeyRef.current = null;
       setActiveKey(key);
       let enrichedContext = appContext;
       if (appContext) {
@@ -151,7 +153,7 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
       await chatStore.sendTurn(
         key,
         { text, appContext: enrichedContext, model, files, currentUserId },
-        { onConversationId: (id) => setActiveKey(id) },
+        { onConversationId: (id) => setActiveKey((current) => (current === key ? id : current)) },
       );
       captureEvent("web.chat_sent", {
         is_resume: false,
