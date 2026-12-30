@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Plugins** groups pending catalog updates and items needing attention above installed plugins with inline **Update** / **Update all** and sidebar update indicators, and plugin pages separate settings, apps, skills, and filterable tool permissions into tabs ([connectors](https://docs.nimblebrain.ai/using/connectors/#where-connectors-live)).
+
 ### Fixed
 
 - Installed workspace connectors whose record comes from an unpinned AI Catalog listing reconcile their host UI placements on `refreshMinutes` and refresh open web shells live without a restart or reinstall ([#2587](https://github.com/NimbleBrainInc/nimblebrain/issues/2587)).

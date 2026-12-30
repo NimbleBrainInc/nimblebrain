@@ -62,6 +62,15 @@ export function isActionableUpdate(plugin: Plugin, canManage: boolean): boolean 
   return plugin.owner.kind === "person" || canManage;
 }
 
+/**
+ * Follow-up copy for an update notice when `update_plugin` reconfigured one or
+ * more connections and cleared their tokens so the user knows to sign in again.
+ */
+export function reconnectedSignInNote(reconnected?: readonly string[]): string | undefined {
+  if (!reconnected || reconnected.length === 0) return undefined;
+  return `${reconnected.join(", ")} ${reconnected.length === 1 ? "uses" : "use"} updated connection settings — sign in again to reconnect.`;
+}
+
 /** A skill's scope as it appears in its page's URL: the tiers a person authors in. */
 export type AuthoredSkillScope = "workspace" | "user" | "org";
 

@@ -34,13 +34,19 @@ import { useCanWriteActiveWorkspace } from "../hooks/useScopedRole";
 import {
   type AttentionStep,
   attentionLabel,
-  attentionReason,
   buildPluginsModel,
   defaultSegment,
   pluginAttention,
   type Segment,
 } from "../lib/plugin-lists";
-import { browsePluginsPath, pluginAccount, pluginConnected, pluginPath } from "../lib/plugins";
+import {
+  browsePluginsPath,
+  isActionableUpdate,
+  pluginAccount,
+  pluginConnected,
+  pluginPath,
+  reconnectedSignInNote,
+} from "../lib/plugins";
 import { cn } from "../lib/utils";
 import { toWsId } from "../lib/workspace-slug";
 import { EmptyState, InlineError } from "./settings/components";
@@ -76,7 +82,7 @@ export function PluginsPage() {
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="max-w-3xl mx-auto px-(--page-gutter) py-6 space-y-5">
+      <div className="max-w-4xl mx-auto px-(--page-gutter) py-6 space-y-5">
         <ListPageHeader
           title="Plugins"
           action={
@@ -100,24 +106,57 @@ export function PluginsPage() {
   );
 }
 
+interface BatchUpdateFailure {
+  name: string;
+  reason: string;
+}
+
 async function runBatchPluginUpdates(
   targets: readonly Plugin[],
   wsId: string,
   onProgress: (id: string) => void,
-): Promise<{ succeeded: number; failed: string[] }> {
+): Promise<{
+  succeeded: number;
+  failed: BatchUpdateFailure[];
+  reconnected: string[];
+}> {
   let succeeded = 0;
-  const failed: string[] = [];
+  const failed: BatchUpdateFailure[] = [];
+  const reconnected: string[] = [];
   for (const p of targets) {
     if (!p.address) continue;
     onProgress(p.id);
     try {
-      await updatePlugin(p.address, p.owner.kind, wsId);
+      const res = await updatePlugin(p.address, p.owner.kind, wsId);
       succeeded += 1;
-    } catch {
-      failed.push(p.displayName);
+      if (res.reconnectedConnectors?.length) {
+        reconnected.push(...res.reconnectedConnectors);
+      }
+    } catch (err) {
+      failed.push({
+        name: p.displayName,
+        reason: err instanceof Error ? err.message : String(err),
+      });
     }
   }
-  return { succeeded, failed };
+  return { succeeded, failed, reconnected };
+}
+
+function batchUpdateDescription(
+  succeeded: number,
+  failed: readonly BatchUpdateFailure[],
+  reconnected: readonly string[],
+): string | undefined {
+  const parts: string[] = [];
+  if (failed.length > 0) {
+    parts.push(failed.map((f) => `${f.name}: ${f.reason}`).join("; "));
+    if (succeeded > 0) {
+      parts.push(`${succeeded} other ${succeeded === 1 ? "update" : "updates"} succeeded.`);
+    }
+  }
+  const signIn = reconnectedSignInNote(reconnected);
+  if (signIn) parts.push(signIn);
+  return parts.length > 0 ? parts.join(" ") : undefined;
 }
 
 function PluginsGroups({
@@ -154,6 +193,26 @@ function PluginsGroups({
   onOpenPlugin: (plugin: Plugin) => void;
 }) {
   const hasGroups = updates.length > 0 || attention.length > 0;
+  const updatableTargets = [
+    ...updates,
+    ...attention.filter((p) => isActionableUpdate(p, canManage)),
+  ];
+  const updateAllButton = updatableTargets.length > 1 && (
+    <button
+      type="button"
+      disabled={updatingAll || updatingId !== null}
+      onClick={() => onUpdateAll(updatableTargets)}
+      data-testid="plugins-update-all"
+      className="text-xs font-medium text-primary underline-offset-4 hover:underline disabled:opacity-50"
+    >
+      {updatingAll
+        ? "Updating…"
+        : updates.length > 0 && updatableTargets.length > updates.length
+          ? `Update all (${updatableTargets.length})`
+          : "Update all"}
+    </button>
+  );
+
   return (
     <div className="space-y-6" data-testid="plugin-list" data-segment={segment}>
       {updates.length > 0 && (
@@ -162,23 +221,15 @@ function PluginsGroups({
             <h2 className="text-xs font-semibold text-primary">
               Updates waiting ({updates.length})
             </h2>
-            {updates.length > 1 && (
-              <button
-                type="button"
-                disabled={updatingAll || updatingId !== null}
-                onClick={() => onUpdateAll(updates)}
-                data-testid="plugins-update-all"
-                className="text-xs font-medium text-primary underline-offset-4 hover:underline disabled:opacity-50"
-              >
-                {updatingAll ? "Updating…" : "Update all"}
-              </button>
-            )}
+            {updateAllButton}
           </div>
           {updates.map((plugin) => (
             <UpdateRow
               key={plugin.id}
               plugin={plugin}
               to={pluginPath(slug, plugin)}
+              state={rowState(plugin)}
+              fresh={isJustConnected(justConnected, plugin)}
               busy={updatingId === plugin.id}
               disabled={updatingAll || updatingId !== null}
               onUpdate={() => onUpdateOne(plugin)}
@@ -193,6 +244,7 @@ function PluginsGroups({
             <h2 className="text-xs font-semibold text-warning">
               Needs attention ({attention.length})
             </h2>
+            {updates.length === 0 && updateAllButton}
           </div>
           {attention.map((plugin) => {
             const step = pluginAttention(plugin, { canManage });
@@ -205,6 +257,10 @@ function PluginsGroups({
                 step={step}
                 busy={busyId === plugin.id}
                 disabled={fromList && (busyId === plugin.id || !recordsLoaded)}
+                hasUpdate={isActionableUpdate(plugin, canManage)}
+                updating={updatingId === plugin.id}
+                updateDisabled={updatingAll || updatingId !== null}
+                onUpdate={() => onUpdateOne(plugin)}
                 onAction={() => (fromList ? onConnectPersonal(plugin) : onOpenPlugin(plugin))}
               />
             );
@@ -228,7 +284,7 @@ function PluginsGroups({
               key={plugin.id}
               plugin={plugin}
               to={pluginPath(slug, plugin)}
-              state={rowState(plugin, canManage)}
+              state={rowState(plugin)}
               fresh={isJustConnected(justConnected, plugin)}
             />
           ))}
@@ -256,15 +312,18 @@ function InstalledPlugins({ wsId, slug }: { wsId: string; slug: string }) {
   const [query, setQuery] = useState("");
   const [connectors, setConnectors] = useState<PersonalConnector[] | null>(null);
 
+  const reqRef = useRef(0);
+
   const refresh = useCallback(
     async (signal?: { cancelled: boolean }) => {
+      const seq = ++reqRef.current;
       try {
         const next = await listPlugins(wsId);
-        if (signal?.cancelled) return;
+        if (signal?.cancelled || seq !== reqRef.current) return;
         setListing(next);
         setLoadError(null);
       } catch (err) {
-        if (signal?.cancelled) return;
+        if (signal?.cancelled || seq !== reqRef.current) return;
         setLoadError(err instanceof Error ? err.message : String(err));
       }
     },
@@ -346,8 +405,12 @@ function InstalledPlugins({ wsId, slug }: { wsId: string; slug: string }) {
     setActionError(null);
     setUpdatingId(plugin.id);
     try {
-      await updatePlugin(plugin.address, plugin.owner.kind, wsId);
-      notify({ level: "success", title: `${plugin.displayName} is updated` });
+      const res = await updatePlugin(plugin.address, plugin.owner.kind, wsId);
+      notify({
+        level: "success",
+        title: `${plugin.displayName} is updated`,
+        description: reconnectedSignInNote(res.reconnectedConnectors),
+      });
       await refresh();
       refreshSidebarUpdates();
     } catch (err) {
@@ -366,17 +429,22 @@ function InstalledPlugins({ wsId, slug }: { wsId: string; slug: string }) {
     setActionError(null);
     setUpdatingAll(true);
     try {
-      const { succeeded, failed } = await runBatchPluginUpdates(targets, wsId, setUpdatingId);
+      const { succeeded, failed, reconnected } = await runBatchPluginUpdates(
+        targets,
+        wsId,
+        setUpdatingId,
+      );
       if (failed.length > 0) {
         notify({
           level: "error",
-          title: `Couldn't update ${failed.join(", ")}`,
-          description: succeeded > 0 ? `${succeeded} other updates succeeded.` : undefined,
+          title: `Couldn't update ${failed.map((f) => f.name).join(", ")}`,
+          description: batchUpdateDescription(succeeded, failed, reconnected),
         });
       } else if (succeeded > 0) {
         notify({
           level: "success",
           title: `Updated ${succeeded} ${succeeded === 1 ? "plugin" : "plugins"}`,
+          description: reconnectedSignInNote(reconnected),
         });
       }
       await refresh();
@@ -436,25 +504,36 @@ function InstalledPlugins({ wsId, slug }: { wsId: string; slug: string }) {
 }
 
 /**
- * One row under Updates waiting: links to the plugin's page and offers an
- * inline Update button positioned above the stretched link.
+ * One row under Updates waiting: links to the plugin's page, preserves its
+ * state (Off here, Connected just now, account), and offers an inline Update
+ * button positioned above the stretched link.
  */
 function UpdateRow({
   plugin,
   to,
+  state,
+  fresh,
   busy,
   disabled,
   onUpdate,
 }: {
   plugin: Plugin;
   to: string;
+  state: React.ReactNode;
+  fresh: boolean;
   busy: boolean;
   disabled: boolean;
   onUpdate: () => void;
 }) {
+  const rowRef = useRef<HTMLDivElement>(null);
   const descriptionId = useId();
+  useEffect(() => {
+    if (fresh) rowRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [fresh]);
+  const muted = plugin.owner.kind === "person" && !plugin.granted;
   return (
     <div
+      ref={rowRef}
       className="relative flex min-h-11 items-center gap-3 border-b border-border/60 py-2.5"
       data-testid="plugin-row"
       data-plugin-id={plugin.id}
@@ -462,7 +541,7 @@ function UpdateRow({
       <ConnectorIcon
         name={plugin.displayName}
         iconUrl={plugin.iconUrl}
-        className="h-7 w-7 shrink-0 rounded text-xs"
+        className={cn("h-7 w-7 shrink-0 rounded text-xs", muted && "opacity-60")}
       />
       <div className="flex min-w-0 flex-1 flex-col" data-testid="row-text">
         <Link
@@ -482,6 +561,14 @@ function UpdateRow({
           {plugin.description ? ` · ${plugin.description}` : ""}
         </span>
       </div>
+      {fresh ? (
+        <span className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-success">
+          <Check className="h-3.5 w-3.5" aria-hidden />
+          <span>Connected just now</span>
+        </span>
+      ) : (
+        state && <div className="flex min-w-0 max-w-[35%] shrink justify-end">{state}</div>
+      )}
       <Button
         type="button"
         variant="outline"
@@ -497,9 +584,16 @@ function UpdateRow({
   );
 }
 
+const ATTENTION_ACTION_LABEL: Record<AttentionStep, string> = {
+  connect: "Connect",
+  reconnect: "Reconnect",
+  open: "Open",
+};
+
 /**
  * One row under Needs attention: links to the plugin's page, says what is
- * wrong, and offers the inline step (`Connect` / `Reconnect` / `Open`).
+ * wrong, and offers the inline step (`Connect` / `Reconnect` / `Open`) plus an
+ * inline `Update` cue and action when an actionable update is also waiting.
  */
 function AttentionRow({
   plugin,
@@ -507,6 +601,10 @@ function AttentionRow({
   step,
   busy,
   disabled,
+  hasUpdate,
+  updating,
+  updateDisabled,
+  onUpdate,
   onAction,
 }: {
   plugin: Plugin;
@@ -514,12 +612,15 @@ function AttentionRow({
   step: AttentionStep | null;
   busy: boolean;
   disabled: boolean;
+  hasUpdate: boolean;
+  updating: boolean;
+  updateDisabled: boolean;
+  onUpdate: () => void;
   onAction: () => void;
 }) {
   const descriptionId = useId();
-  const reason = attentionReason(plugin);
   const label = attentionLabel(plugin);
-  const actionLabel = step === "connect" ? "Connect" : step === "reconnect" ? "Reconnect" : "Open";
+  const showDetail = Boolean(label || hasUpdate);
 
   return (
     <div
@@ -536,59 +637,70 @@ function AttentionRow({
         <Link
           to={to}
           data-row-link
-          aria-describedby={reason ? descriptionId : undefined}
+          aria-describedby={showDetail ? descriptionId : undefined}
           className={cn("min-w-0 truncate text-sm font-medium", ROW_LINK)}
         >
           {plugin.displayName}
         </Link>
-        {(reason || label) && (
-          <span
-            id={descriptionId}
-            className="truncate text-xs text-warning"
-            data-testid="plugin-attention"
-          >
-            {label ?? reason}
+        {showDetail && (
+          <span id={descriptionId} className="truncate text-xs">
+            {label && (
+              <span className="text-warning" data-testid="plugin-attention">
+                {label}
+              </span>
+            )}
+            {hasUpdate && (
+              <span className="text-primary" data-testid="plugin-update-cue">
+                {label ? " · " : ""}Update available
+              </span>
+            )}
           </span>
         )}
       </div>
-      {step && (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={disabled}
-          onClick={onAction}
-          data-testid={`plugin-${step}`}
-          className="relative z-10 shrink-0 @max-[40rem]/main:min-h-11"
-        >
-          {busy ? "Connecting…" : actionLabel}
-        </Button>
+      {(hasUpdate || step) && (
+        <div className="relative z-10 flex shrink-0 items-center gap-2">
+          {hasUpdate && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={updateDisabled}
+              onClick={onUpdate}
+              data-testid="plugin-row-update"
+              className="@max-[40rem]/main:min-h-11"
+            >
+              {updating ? "Updating…" : "Update"}
+            </Button>
+          )}
+          {step && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={disabled}
+              onClick={onAction}
+              data-testid={`plugin-${step}`}
+              className="@max-[40rem]/main:min-h-11"
+            >
+              {busy ? "Connecting…" : ATTENTION_ACTION_LABEL[step]}
+            </Button>
+          )}
+        </div>
       )}
     </div>
   );
 }
 
 /**
- * What an installed row says on its right, in words: a row holds no control,
- * since the row itself opens the plugin's page.
+ * What an installed or updatable row says on its right, in words.
  */
-function rowState(plugin: Plugin, canManage: boolean): React.ReactNode {
+function rowState(plugin: Plugin): React.ReactNode {
   if (plugin.owner.kind === "person" && !plugin.granted) {
     return (
       <span className="truncate text-xs text-muted-foreground" data-testid="plugin-state">
         Off here
       </span>
     );
-  }
-  if (pluginAttention(plugin, { canManage })) {
-    const label = attentionLabel(plugin);
-    if (label) {
-      return (
-        <span className="truncate text-xs text-warning" data-testid="plugin-attention">
-          {label}
-        </span>
-      );
-    }
   }
   return stateWords(plugin);
 }

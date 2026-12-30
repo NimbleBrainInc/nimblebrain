@@ -218,3 +218,60 @@ describe("ToolPermissionsTable — a personal connector", () => {
     expect(mounted.container.textContent).toContain("No tools to show right now");
   });
 });
+
+describe("ToolPermissionsTable — tool filter", () => {
+  const win = globalThis.window;
+
+  async function typeFilter(container: HTMLElement, value: string) {
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Filter tools"]')!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, value);
+      input.dispatchEvent(new win.Event("input", { bubbles: true }));
+    });
+  }
+
+  test("omits the filter at 8 tools and shows it at 9 tools", async () => {
+    listedTools = Array.from({ length: 8 }, (_, i) => ({
+      name: `tool_${i + 1}`,
+      description: `Runs action ${i + 1}.`,
+    }));
+    mounted = await mount(true, { scope: "identity" });
+    expect(mounted.container.querySelector('input[aria-label="Filter tools"]')).toBeNull();
+    mounted.unmount();
+
+    listedTools = Array.from({ length: 9 }, (_, i) => ({
+      name: `tool_${i + 1}`,
+      description: `Runs action ${i + 1}.`,
+    }));
+    mounted = await mount(true, { scope: "identity" });
+    expect(mounted.container.querySelector('input[aria-label="Filter tools"]')).not.toBeNull();
+  });
+
+  test("filters by tool name and description, and shows a no-match message", async () => {
+    listedTools = [
+      { name: "create_issue", description: "Open a new ticket." },
+      { name: "list_repos", description: "Browse organization repositories." },
+      ...Array.from({ length: 7 }, (_, i) => ({
+        name: `extra_${i + 1}`,
+        description: `Auxiliary operation ${i + 1}.`,
+      })),
+    ];
+    mounted = await mount(true, { scope: "identity" });
+
+    // Match by name.
+    await typeFilter(mounted.container, "create_issue");
+    expect(mounted.container.querySelectorAll("li")).toHaveLength(1);
+    expect(mounted.container.textContent).toContain("create_issue");
+
+    // Match by description.
+    await typeFilter(mounted.container, "repositories");
+    expect(mounted.container.querySelectorAll("li")).toHaveLength(1);
+    expect(mounted.container.textContent).toContain("list_repos");
+
+    // No match.
+    await typeFilter(mounted.container, "nonexistent");
+    expect(mounted.container.querySelectorAll("li")).toHaveLength(0);
+    expect(mounted.container.textContent).toContain("No tools match \u201cnonexistent\u201d.");
+  });
+});

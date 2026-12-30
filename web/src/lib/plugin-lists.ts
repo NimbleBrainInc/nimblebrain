@@ -42,16 +42,6 @@ export function pluginAttention(
   return null;
 }
 
-/** Why a plugin needs the viewer, as the Needs-you line says it. */
-export function attentionReason(plugin: Plugin): string | undefined {
-  const statuses = plugin.servers.map((s) => s.status);
-  if (statuses.includes("failed")) return "failed to start";
-  if (statuses.includes("needs_setup")) return "needs setup";
-  if (statuses.includes("not_connected")) return "isn't signed in";
-  if (statuses.includes("needs_auth")) return "needs you to sign in again";
-  return undefined;
-}
-
 /** What is wrong, as a row says it when its action is offered elsewhere. */
 export function attentionLabel(plugin: Plugin): string | undefined {
   const statuses = plugin.servers.map((s) => s.status);
@@ -113,27 +103,20 @@ export interface PluginsModel {
   /** How many actionable catalog updates each segment holds, before the search. */
   segmentUpdates: Record<Segment, number>;
   /**
-   * The segment's plugins that need the viewer, before the search.
-   */
-  needsYou: Plugin[];
-  /**
    * Matching plugins in the segment with a catalog update the viewer may apply
-   * (excluding any already surfaced under `attention`), sorted by name.
+   * (excluding any already surfaced under `attention`, where the update is
+   * offered inline beside the attention action), sorted by name.
    */
   updates: Plugin[];
   /** Matching plugins in the segment that need attention, sorted by name. */
   attention: Plugin[];
   /** Remaining matching plugins in the segment, granted first then by name. */
   installed: Plugin[];
-  /**
-   * All matching rows in priority order (attention, updates, installed).
-   */
-  rows: Plugin[];
 }
 
 export function buildPluginsModel(
   plugins: readonly Plugin[],
-  opts: { segment: Segment; query: string; needsOnly?: boolean; canManage: boolean },
+  opts: { segment: Segment; query: string; canManage: boolean },
 ): PluginsModel {
   const terms = searchTerms(opts.query);
   const attentionMap = new Map(plugins.map((p) => [p.id, pluginAttention(p, opts)]));
@@ -149,9 +132,7 @@ export function buildPluginsModel(
   }
 
   const inSegment = plugins.filter((p) => pluginSegment(p) === opts.segment);
-  const matching = inSegment
-    .filter((p) => !opts.needsOnly || needs(p))
-    .filter((p) => matches(pluginText(p), terms));
+  const matching = inSegment.filter((p) => matches(pluginText(p), terms));
 
   const attention = matching.filter(needs).sort((a, b) => byName(a.displayName, b.displayName));
   const updates = matching.filter(updatable).sort((a, b) => byName(a.displayName, b.displayName));
@@ -164,11 +145,9 @@ export function buildPluginsModel(
   return {
     counts,
     segmentUpdates,
-    needsYou: inSegment.filter(needs).sort((a, b) => byName(a.displayName, b.displayName)),
     updates,
     attention,
     installed,
-    rows: [...attention, ...updates, ...installed],
   };
 }
 

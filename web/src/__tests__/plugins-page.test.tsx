@@ -2,11 +2,11 @@
 // PluginsPage and PluginsBrowsePage.
 //
 // Plugins lists what is installed, split Workspace | Personal with a search.
-// Each row is a link to the plugin's page, where every action is: it names the
-// plugin and what it does, and says its state in words, never a button. A
-// person's own plugin not on here says Off here; its page turns it on. A line
-// above the list appears only while something in the segment needs the viewer,
-// and carries the action when one plugin does. Browse plugins is its own page:
+// Rows group into Updates waiting (with inline Update and batch Update all),
+// Needs attention (with inline Connect / Reconnect / Open, plus Update when an
+// actionable update is also waiting), and Installed (calm rows linking to each
+// plugin's page with state words on the right). A person's own plugin not on
+// here says Off here; its page turns it on. Browse plugins is its own page:
 // the directory, whose install actions only a member who may write the
 // workspace sees.
 // ---------------------------------------------------------------------------
@@ -92,7 +92,7 @@ const { WorkspaceProvider } = await import("../context/WorkspaceContext");
 const { toSlug } = await import("../lib/workspace-slug");
 const { PluginsPage } = await import("../pages/PluginsPage");
 const { PluginsBrowsePage } = await import("../pages/PluginsBrowsePage");
-const { NoticeProvider } = await import("../components/notices");
+const { NoticeProvider, NoticeViewport } = await import("../components/notices");
 
 const SLUG = toSlug(WS_ID);
 
@@ -148,6 +148,7 @@ beforeEach(() => {
   plugins = [];
   location = "";
   listPlugins.mockClear();
+  listPlugins.mockImplementation(async (wsId) => ({ wsId, plugins }));
   grantConnector.mockClear();
   updatePlugin.mockClear();
   updatePlugin.mockImplementation(async (address) => ({ ok: true, address, updated: true }));
@@ -199,6 +200,7 @@ async function mount(opts: { role?: "admin" | "member"; path?: string } = {}): P
               <Route path="/w/:slug/plugins/:pluginRef" element={<p>plugin page</p>} />
             </Routes>
           </MemoryRouter>
+          <NoticeViewport />
         </NoticeProvider>
       </WorkspaceProvider>,
     );
@@ -207,7 +209,7 @@ async function mount(opts: { role?: "admin" | "member"; path?: string } = {}): P
   return {
     container,
     unmount() {
-      root.unmount();
+      act(() => root.unmount());
       container.remove();
     },
   };
@@ -729,6 +731,102 @@ describe("PluginsPage — Updates waiting", () => {
     mounted = await mount({ role: "admin" });
     expect(updatesGroup(mounted.container)).toBeNull();
   });
+
+  test("Update all preserves failure reasons and singular grammar on partial failure", async () => {
+    plugins = [poUpdate, slackUpdate];
+    updatePlugin.mockImplementation(async (address) => {
+      if (address === "slack@nb") throw new Error("catalog digest mismatch");
+      return { ok: true, address, updated: true, reconnectedConnectors: ["po"] };
+    });
+    mounted = await mount({ role: "admin" });
+
+    plugins = [{ ...poUpdate, updateAvailable: false }, slackUpdate];
+    await click(mounted.container.querySelector('[data-testid="plugins-update-all"]'));
+
+    expect(document.body.textContent).toContain("Couldn't update Slack");
+    expect(document.body.textContent).toContain("Slack: catalog digest mismatch");
+    expect(document.body.textContent).toContain("1 other update succeeded.");
+    expect(document.body.textContent).toContain(
+      "po uses updated connection settings — sign in again to reconnect.",
+    );
+  });
+
+  test("single update tells the viewer when a connection needs signing in again", async () => {
+    plugins = [poUpdate];
+    updatePlugin.mockImplementation(async (address) => ({
+      ok: true,
+      address,
+      updated: true,
+      reconnectedConnectors: ["po"],
+    }));
+    mounted = await mount({ role: "admin" });
+
+    plugins = [{ ...poUpdate, updateAvailable: false }];
+    await click(
+      row(mounted.container, "workspace:plugin:po@nb")!.querySelector(
+        '[data-testid="plugin-row-update"]',
+      ),
+    );
+    expect(document.body.textContent).toContain("Precision Outbound is updated");
+    expect(document.body.textContent).toContain(
+      "po uses updated connection settings — sign in again to reconnect.",
+    );
+  });
+
+  test("a failed plugin with an actionable update surfaces its update cue, inline Update, and joins Update all", async () => {
+    const failedUpdatable = plugin({
+      id: "workspace:plugin:crm@nb",
+      displayName: "CRM",
+      address: "crm@nb",
+      updateAvailable: true,
+      owner: { kind: "workspace" },
+      servers: [{ serverName: "crm", status: "failed", account: null }],
+    });
+    plugins = [failedUpdatable, slackUpdate];
+    mounted = await mount({ role: "admin" });
+
+    const r = row(mounted.container, "workspace:plugin:crm@nb")!;
+    expect(r.querySelector('[data-testid="plugin-attention"]')?.textContent).toBe(
+      "Failed to start",
+    );
+    expect(r.querySelector('[data-testid="plugin-update-cue"]')?.textContent).toContain(
+      "Update available",
+    );
+    expect(r.querySelector('[data-testid="plugin-row-update"]')?.textContent).toBe("Update");
+    expect(button(r, "Open")).toBeDefined();
+
+    // Update all covers both Updates waiting and updatable Needs attention rows.
+    plugins = [
+      { ...failedUpdatable, updateAvailable: false },
+      { ...slackUpdate, updateAvailable: false },
+    ];
+    await click(mounted.container.querySelector('[data-testid="plugins-update-all"]'));
+    expect(updatePlugin).toHaveBeenCalledTimes(2);
+    expect(updatePlugin).toHaveBeenCalledWith("slack@nb", "workspace", WS_ID);
+    expect(updatePlugin).toHaveBeenCalledWith("crm@nb", "workspace", WS_ID);
+  });
+
+  test("UpdateRow preserves Off here and Connected just now states", async () => {
+    const granolaUpdate = plugin({
+      ...GRANOLA,
+      id: "person:plugin:granola@nb",
+      address: "granola@nb",
+      updateAvailable: true,
+    });
+    plugins = [granolaUpdate, gmailUpdate];
+    mounted = await mount({
+      role: "admin",
+      path: `/w/${SLUG}/plugins?connected=gmail&owner=person`,
+    });
+
+    const granolaRow = row(mounted.container, "person:plugin:granola@nb")!;
+    expect(granolaRow.querySelector('[data-testid="plugin-state"]')?.textContent).toBe("Off here");
+    expect(granolaRow.querySelector('[data-testid="plugin-row-update"]')).not.toBeNull();
+
+    const gmailRow = row(mounted.container, "person:plugin:gmail@nb")!;
+    expect(gmailRow.textContent).toContain("Connected just now");
+    expect(gmailRow.querySelector('[data-testid="plugin-row-update"]')).not.toBeNull();
+  });
 });
 
 describe("PluginsPage — a person's plugin", () => {
@@ -831,6 +929,57 @@ describe("PluginsPage — a grant changed elsewhere", () => {
     expect(listPlugins.mock.calls.length).toBe(listings + 1);
     expect(listPersonalConnectors.mock.calls.length).toBe(records + 1);
     expect(state()).toBe("Pat · on here");
+  });
+
+  test("an older SSE-triggered listing resolving after an update refresh does not restore Update", async () => {
+    const poUpdate = plugin({
+      id: "workspace:plugin:po@nb",
+      displayName: "Precision Outbound",
+      address: "po@nb",
+      updateAvailable: true,
+      owner: { kind: "workspace" },
+    });
+    plugins = [poUpdate];
+    mounted = await mount({ role: "admin" });
+    expect(updatesGroup(mounted.container)?.textContent).toContain("Updates waiting (1)");
+
+    let resolveStale!: (v: { wsId: string; plugins: Plugin[] }) => void;
+    let calls = 0;
+    listPlugins.mockImplementation((wsId) => {
+      calls += 1;
+      if (calls === 1) {
+        // SSE refresh starts first and hangs with stale updateAvailable=true data.
+        return new Promise((r) => {
+          resolveStale = r;
+        });
+      }
+      // Post-update refresh starts second and resolves immediately with updated data.
+      return Promise.resolve({ wsId, plugins: [{ ...poUpdate, updateAvailable: false }] });
+    });
+
+    await act(async () => {
+      events?.onEvent("placements.changed", { wsId: WS_ID });
+    });
+
+    await click(
+      row(mounted.container, "workspace:plugin:po@nb")!.querySelector(
+        '[data-testid="plugin-row-update"]',
+      ),
+    );
+    expect(updatesGroup(mounted.container)).toBeNull();
+
+    // Now the older SSE response resolves late; it must be discarded.
+    await act(async () => {
+      resolveStale({ wsId: WS_ID, plugins: [poUpdate] });
+    });
+    await settle();
+
+    expect(updatesGroup(mounted.container)).toBeNull();
+    expect(
+      row(mounted.container, "workspace:plugin:po@nb")?.querySelector(
+        '[data-testid="plugin-row-update"]',
+      ),
+    ).toBeNull();
   });
 });
 

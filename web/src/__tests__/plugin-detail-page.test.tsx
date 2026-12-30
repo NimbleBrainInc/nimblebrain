@@ -76,6 +76,11 @@ const signOutPersonalConnector = mock<typeof ApiClient.signOutPersonalConnector>
 const removePersonalConnector = mock<typeof ApiClient.removePersonalConnector>(
   async () => ({}) as Awaited<ReturnType<typeof ApiClient.removePersonalConnector>>,
 );
+const uninstallConnector = mock<typeof ApiClient.uninstallConnector>(async () => ({
+  ok: true,
+  scope: "workspace",
+  serverName: "github",
+}));
 const updatePlugin = mock<typeof ApiClient.updatePlugin>(async (address) => ({
   ok: true,
   address,
@@ -94,6 +99,7 @@ mock.module("../api/client", () => ({
   initiateComposioIdentityConnect,
   signOutPersonalConnector,
   removePersonalConnector,
+  uninstallConnector,
   updatePlugin,
   listConnectorToolsWithPermissions: async () => ({
     scope: "workspace",
@@ -108,6 +114,8 @@ const ReactDOMClient = await import("react-dom/client");
 const { act } = await import("react");
 const { MemoryRouter, Route, Routes, useLocation } = await import("react-router-dom");
 const { WorkspaceProvider } = await import("../context/WorkspaceContext");
+const { PluginUpdatesProvider } = await import("../context/PluginUpdatesProvider");
+const { usePluginUpdates } = await import("../context/PluginUpdatesContext");
 const { NoticeProvider, NoticeViewport } = await import("../components/notices");
 const { toSlug } = await import("../lib/workspace-slug");
 const { ConnectorPageRedirect, PluginDetailPage } = await import("../pages/PluginDetailPage");
@@ -175,11 +183,18 @@ beforeEach(() => {
     initiateComposioIdentityConnect,
     signOutPersonalConnector,
     removePersonalConnector,
+    uninstallConnector,
     updatePlugin,
   ]) {
     m.mockClear();
   }
+  listPlugins.mockImplementation(async (wsId) => ({ wsId, plugins }));
   updatePlugin.mockImplementation(async (address) => ({ ok: true, address, updated: true }));
+  uninstallConnector.mockImplementation(async () => ({
+    ok: true,
+    scope: "workspace",
+    serverName: "github",
+  }));
   listPersonalConnectors.mockImplementation(async () => ({ connectors: personal }));
   signOutPersonalConnector.mockImplementation(
     async () => ({}) as Awaited<ReturnType<typeof ApiClient.signOutPersonalConnector>>,
@@ -202,7 +217,18 @@ function Where() {
   return null;
 }
 
-async function mount(path: string, role: "admin" | "member" = "admin"): Promise<Mounted> {
+let sidebarUpdateCount = -1;
+function UpdatesProbe() {
+  sidebarUpdateCount = usePluginUpdates().updates.length;
+  return null;
+}
+
+async function mount(
+  path: string,
+  role: "admin" | "member" = "admin",
+  opts: { withUpdatesProvider?: boolean } = {},
+): Promise<Mounted> {
+  sidebarUpdateCount = -1;
   const workspaces = [
     { id: WS_ID, name: "Helix", memberCount: 2, connectorCount: 0, userRole: role },
     { id: OTHER_WS_ID, name: "Orbit", memberCount: 2, connectorCount: 0, userRole: role },
@@ -211,21 +237,31 @@ async function mount(path: string, role: "admin" | "member" = "admin"): Promise<
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = ReactDOMClient.createRoot(container);
+  const router = (
+    <MemoryRouter initialEntries={[path]}>
+      <Where />
+      <Routes>
+        <Route path="/w/:slug/plugins" element={<p>Plugins list</p>} />
+        <Route path="/w/:slug/plugins/:pluginRef" element={<PluginDetailPage />} />
+        <Route
+          path="/w/:slug/settings/connectors/:serverName"
+          element={<ConnectorPageRedirect />}
+        />
+      </Routes>
+    </MemoryRouter>
+  );
   await act(async () => {
     root.render(
       <NoticeProvider>
         <WorkspaceProvider initialWorkspaces={workspaces} initialActiveId={WS_ID}>
-          <MemoryRouter initialEntries={[path]}>
-            <Where />
-            <Routes>
-              <Route path="/w/:slug/plugins" element={<p>Plugins list</p>} />
-              <Route path="/w/:slug/plugins/:pluginRef" element={<PluginDetailPage />} />
-              <Route
-                path="/w/:slug/settings/connectors/:serverName"
-                element={<ConnectorPageRedirect />}
-              />
-            </Routes>
-          </MemoryRouter>
+          {opts.withUpdatesProvider ? (
+            <PluginUpdatesProvider workspaceId={WS_ID} viewerRole={role}>
+              <UpdatesProbe />
+              {router}
+            </PluginUpdatesProvider>
+          ) : (
+            router
+          )}
         </WorkspaceProvider>
         <NoticeViewport />
       </NoticeProvider>,
@@ -324,6 +360,28 @@ describe("PluginDetailPage — a workspace plugin", () => {
     // Switching to Permissions renders the tool permissions table expanded.
     await click(mounted.container.querySelector('[data-tab="permissions"]'));
     expect(mounted.container.textContent).toContain("Tool permissions");
+  });
+
+  test("tabs wire tabpanel, aria-controls, aria-labelledby, and arrow-key focus movement", async () => {
+    plugins = [GITHUB];
+    mounted = await mount(pagePath(GITHUB.id));
+
+    const appsTab = mounted.container.querySelector<HTMLButtonElement>('[data-tab="apps"]')!;
+    const skillsTab = mounted.container.querySelector<HTMLButtonElement>('[data-tab="skills"]')!;
+    const panelId = appsTab.getAttribute("aria-controls");
+    expect(panelId).toBeTruthy();
+    const panel = mounted.container.querySelector<HTMLElement>(`#${CSS.escape(panelId!)}`);
+    expect(panel?.getAttribute("role")).toBe("tabpanel");
+    expect(panel?.getAttribute("aria-labelledby")).toBe(appsTab.id);
+
+    // ArrowRight moves keyboard focus from Apps to Skills.
+    await act(async () => {
+      appsTab.focus();
+      appsTab.dispatchEvent(
+        new window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+      );
+    });
+    expect(document.activeElement).toBe(skillsTab);
   });
 
   test("a workspace admin may remove it", async () => {
@@ -702,6 +760,24 @@ describe("PluginDetailPage — a person's plugin", () => {
     expect(location).toBe(`/w/${SLUG}/plugins`);
   });
 
+  test("removing an ungranted personal plugin with a pending update clears the sidebar update count", async () => {
+    plugins = [{ ...granola(false), address: "granola@acme", updateAvailable: true }];
+    personal = [granolaConnector([])];
+    removePersonalConnector.mockImplementation(async (serverName) => {
+      plugins = [];
+      personal = [];
+      return { ok: true, scope: "identity", serverName, revokedWorkspaces: 0 };
+    });
+    mounted = await mount(pagePath("person:granola"), "member", { withUpdatesProvider: true });
+    expect(sidebarUpdateCount).toBe(1);
+
+    await clickMenuItem(mounted.container, "Granola", "Remove…");
+    await click(button(document.body.querySelector('[role="dialog"]')!, "Remove"));
+
+    expect(location).toBe(`/w/${SLUG}/plugins`);
+    expect(sidebarUpdateCount).toBe(0);
+  });
+
   test("a failed Remove stays on the page and says why", async () => {
     plugins = [granola(true)];
     personal = [granolaConnector([WS_ID])];
@@ -757,6 +833,148 @@ describe("PluginDetailPage — a grant changed elsewhere", () => {
     expect(listPersonalConnectors.mock.calls.length).toBe(records + 1);
     expect(workspaceRows(mounted.container).map((r) => r.state)).toEqual(["On", "On", "Off"]);
   });
+
+  test("when a personal plugin loses its apps while Apps is selected, it falls back to Workspaces", async () => {
+    const withApps: Plugin = {
+      ...granola(true),
+      apps: [{ label: "Notes", serverName: "granola", resourceUri: "ui://granola/notes" }],
+    };
+    plugins = [withApps];
+    personal = [granolaConnector([WS_ID])];
+    mounted = await mount(pagePath("person:granola"));
+
+    await click(mounted.container.querySelector('[data-tab="apps"]'));
+    expect(
+      mounted.container.querySelector('[data-tab="apps"]')?.getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(testId(mounted.container, "plugin-apps")).not.toBeNull();
+
+    // Grant revoked elsewhere: apps disappear from the listing.
+    plugins = [granola(false)];
+    personal = [granolaConnector([])];
+    await act(async () => {
+      events?.onEvent("connector.grant_changed", {
+        userId: "usr_pat",
+        serverName: "granola",
+        wsId: WS_ID,
+        granted: false,
+      });
+    });
+    await settle();
+
+    expect(mounted.container.querySelector('[data-tab="apps"]')).toBeNull();
+    expect(
+      mounted.container.querySelector('[data-tab="workspaces"]')?.getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(testId(mounted.container, "plugin-workspaces")).not.toBeNull();
+  });
+
+  test("workspace uninstall credential warning survives connector.uninstalled in both orderings", async () => {
+    // Ordering 1: uninstall response resolves first, then connector.uninstalled SSE arrives.
+    plugins = [GITHUB];
+    uninstallConnector.mockImplementation(async () => {
+      plugins = [];
+      return {
+        ok: true,
+        scope: "workspace",
+        serverName: "github",
+        secretDeleteError: "store unavailable",
+        failedSecretKeys: ["example.key"],
+      };
+    });
+    mounted = await mount(pagePath(GITHUB.id), "admin");
+
+    await clickMenuItem(mounted.container, "GitHub", "Remove…");
+    await click(button(dialog()!, "Remove"));
+    expect(mounted.container.textContent).toContain("example.key is still stored");
+
+    await act(async () => {
+      events?.onEvent("connector.uninstalled", {
+        serverName: "github",
+        connectorName: "github",
+        wsId: WS_ID,
+      });
+    });
+    await settle();
+    expect(mounted.container.textContent).toContain("example.key is still stored");
+    expect(mounted.container.textContent).not.toContain("not installed in this workspace");
+    mounted.unmount();
+
+    // Ordering 2: connector.uninstalled SSE arrives before uninstall response resolves.
+    plugins = [GITHUB];
+    let resolveUninstall!: (v: Awaited<ReturnType<typeof ApiClient.uninstallConnector>>) => void;
+    uninstallConnector.mockImplementation(
+      () =>
+        new Promise((r) => {
+          resolveUninstall = r;
+        }),
+    );
+    mounted = await mount(pagePath(GITHUB.id), "admin");
+    await clickMenuItem(mounted.container, "GitHub", "Remove…");
+
+    // Start uninstall without awaiting resolution.
+    await act(async () => {
+      button(dialog()!, "Remove")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    plugins = [];
+    await act(async () => {
+      events?.onEvent("connector.uninstalled", {
+        serverName: "github",
+        connectorName: "github",
+        wsId: WS_ID,
+      });
+    });
+    await settle();
+
+    await act(async () => {
+      resolveUninstall({
+        ok: true,
+        scope: "workspace",
+        serverName: "github",
+        secretDeleteError: "store unavailable",
+        failedSecretKeys: ["example.key"],
+      });
+    });
+    await settle();
+    expect(mounted.container.textContent).toContain("example.key is still stored");
+  });
+
+  test("an older SSE listing resolving after an update refresh does not restore the update banner", async () => {
+    const githubUpdate: Plugin = { ...GITHUB, address: "github@acme", updateAvailable: true };
+    plugins = [githubUpdate];
+    mounted = await mount(pagePath(GITHUB.id), "admin");
+    expect(testId(mounted.container, "plugin-update")).not.toBeNull();
+
+    let resolveStale!: (v: { wsId: string; plugins: Plugin[] }) => void;
+    let calls = 0;
+    listPlugins.mockImplementation((wsId) => {
+      calls += 1;
+      if (calls === 1) {
+        return new Promise((r) => {
+          resolveStale = r;
+        });
+      }
+      return Promise.resolve({
+        wsId,
+        plugins: [{ ...GITHUB, address: "github@acme", updateAvailable: false }],
+      });
+    });
+
+    await act(async () => {
+      events?.onEvent("placements.changed", { wsId: WS_ID });
+    });
+
+    await click(testId(mounted.container, "plugin-update"));
+    expect(testId(mounted.container, "plugin-update")).toBeNull();
+
+    await act(async () => {
+      resolveStale({ wsId: WS_ID, plugins: [githubUpdate] });
+    });
+    await settle();
+    expect(testId(mounted.container, "plugin-update")).toBeNull();
+  });
 });
 
 describe("PluginDetailPage — a catalog update", () => {
@@ -773,11 +991,23 @@ describe("PluginDetailPage — a catalog update", () => {
     const listings = listPlugins.mock.calls.length;
     const reads = getInstalledConnector.mock.calls.length;
 
+    expect(testId(mounted.container, "plugin-catalog")?.textContent).not.toContain("stay intact");
+    expect(testId(mounted.container, "plugin-catalog")?.textContent).toContain("sign in again");
+
     plugins = [{ ...GITHUB, address: "github@acme", updateAvailable: false }];
+    updatePlugin.mockImplementation(async (address) => ({
+      ok: true,
+      address,
+      updated: true,
+      reconnectedConnectors: ["github"],
+    }));
     await click(testId(mounted.container, "plugin-update"));
 
     expect(updatePlugin).toHaveBeenCalledWith("github@acme", "workspace", WS_ID);
     expect(document.body.textContent).toContain("GitHub is updated");
+    expect(document.body.textContent).toContain(
+      "github uses updated connection settings — sign in again to reconnect.",
+    );
     expect(listPlugins.mock.calls.length).toBeGreaterThan(listings);
     expect(getInstalledConnector.mock.calls.length).toBeGreaterThan(reads);
     expect(testId(mounted.container, "plugin-update")).toBeNull();
