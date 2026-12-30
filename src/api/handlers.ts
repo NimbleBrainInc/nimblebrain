@@ -142,6 +142,8 @@ export async function handleChatStart(
   identity: UserIdentity | undefined,
   workspaceId: string,
 ): Promise<Response> {
+  const refused = await refuseChatByRole(runtime, identity, workspaceId);
+  if (refused) return refused;
   const parsed = await parseChatBody(request, runtime, identity, workspaceId);
   if (parsed instanceof Response) return parsed;
   try {
@@ -227,6 +229,30 @@ async function refuseConversationOutsideWorkspace(
       return conversationNotFoundResponse(err.conversationId);
     }
     if (err instanceof ConversationCorruptedError) return conversationCorruptedResponse(err);
+    throw err;
+  }
+}
+
+/**
+ * Refuse a chat from a seat whose role the kernel does not know (`403`), or
+ * null. Asked before the request body is read, because reading a multipart
+ * body takes the turn's attachments in: a refused chat stores no file and
+ * announces none. The question is the runtime's (`Runtime.assertMayChat`),
+ * which `startTurn` asks again for every caller of that door. A request with
+ * no identity is left to `startTurn`, which refuses it.
+ */
+async function refuseChatByRole(
+  runtime: Runtime,
+  identity: UserIdentity | undefined,
+  workspaceId: string,
+): Promise<Response | null> {
+  if (!identity) return null;
+  try {
+    await runtime.assertMayChat(identity, workspaceId);
+    return null;
+  } catch (err) {
+    const mapped = mapChatTurnError(err);
+    if (mapped) return mapped;
     throw err;
   }
 }

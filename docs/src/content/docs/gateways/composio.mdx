@@ -209,7 +209,7 @@ When a user clicks Disconnect on a Composio-backed connector:
 3. The connector's MCP source is stopped and removed from the registry.
 4. The connection transitions to `not_authenticated`. The UI shows **Connect** again.
 
-Reconnect after disconnect runs a fresh OAuth flow at the vendor — there's no adopt-existing shortcut because the upstream account was deleted in step 1. For **API-key** toolkits there's no OAuth flow: reconnect re-opens the key form. Re-connecting an already-connected API-key toolkit (key rotation) replaces and revokes the prior Composio account and is gated to workspace admins, since it swaps the credential every member's agent runs under. The same holds for an OAuth toolkit: any member can connect one that has no account, or reconnect one whose sign-in was lost, and connecting again while it is connected is for workspace admins.
+Reconnect after disconnect runs a fresh OAuth flow at the vendor — there's no adopt-existing shortcut because the upstream account was deleted in step 1. For **API-key** toolkits there's no OAuth flow: reconnect re-opens the key form. Re-connecting an already-connected API-key toolkit (key rotation) replaces and revokes the prior Composio account and is gated to workspace admins, since it swaps the credential every member's agent runs under. The same holds for an OAuth toolkit. Any member can connect a toolkit that has no account, or reconnect one whose sign-in was lost. Connecting again while the toolkit still has its account is for workspace admins, whether or not the connector is reachable at that moment.
 
 ## Migrating off Composio (per toolkit)
 

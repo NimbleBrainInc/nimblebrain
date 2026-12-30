@@ -5133,15 +5133,18 @@ export class Runtime {
    * since every such role would hold it; a chat spends, so a seat whose role
    * holds nothing starts none.
    *
-   * Asked at the door a person's chat arrives at (`startTurn`). An unattended
-   * run is not a chat and is admitted by its own rule at the run-start door.
+   * Asked at the door a person's chat arrives at (`startTurn`), and by a
+   * caller of that door that would store something for the chat before it
+   * calls: the HTTP route takes a turn's attachments in while it reads the
+   * request, so it asks first. An unattended run is not a chat and is admitted
+   * by its own rule at the run-start door.
    *
    * The seat is the workspace wall's to answer, in its own terms: the route
    * answers a person with none as not found, and a resume by an owner since
    * removed is refused by the membership gate. So this refuses only the half
    * no wall asks, a seat whose role the kernel does not know.
    */
-  private async assertMayChat(identity: Pick<UserIdentity, "id">, wsId: string): Promise<void> {
+  async assertMayChat(identity: Pick<UserIdentity, "id">, wsId: string): Promise<void> {
     const decision = holdsKnownRole(identity, await this._workspaceStore.get(wsId));
     if (!decision.allowed && decision.refusal === "missing_permission") {
       throw new ChatRoleRequiredError(identity.id, wsId);

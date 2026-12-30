@@ -16,11 +16,13 @@ import { join } from "node:path";
 import type { ApiErrorBody, ChatStartResponse } from "../../src/api/schemas/responses.ts";
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
+import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { readJson } from "../helpers/http.ts";
+import { answer } from "../helpers/tasks-plugin.ts";
 import { seedWorkspace } from "../helpers/test-workspace.ts";
 
 const MEMBER_WS = "ws_00562f536b60bccc";
@@ -69,6 +71,23 @@ async function conversationCount(wsId: string): Promise<number> {
   return listed.conversations.length;
 }
 
+/** How many files the person holds in `wsId`, asked of the bound files plugin. */
+async function fileCount(wsId: string): Promise<number> {
+  const source = runtime.getIdentitySource("files");
+  if (!source) throw new Error("no files source");
+  const listed = await runWithRequestContext({ identity: DEV_IDENTITY, workspaceId: wsId }, () =>
+    source.execute("list", {}),
+  );
+  return answer<{ total: number }>(listed).total;
+}
+
+function startWithAttachment(wsId: string): Promise<Response> {
+  const form = new FormData();
+  form.append("message", "look at this");
+  form.append("files", new File(["alpha beta"], "notes.txt", { type: "text/plain" }));
+  return fetch(`${baseUrl}/v1/workspaces/${wsId}/chat/start`, { method: "POST", body: form });
+}
+
 describe("starting a chat", () => {
   it("is open to a member", async () => {
     const res = await start(MEMBER_WS, { message: "hello" });
@@ -87,18 +106,37 @@ describe("starting a chat", () => {
     });
     expect(await conversationCount(UNKNOWN_ROLE_WS)).toBe(before);
   });
+
+  it("with an attachment is refused the same way, and no file is stored", async () => {
+    // The same request stores its file for a member, so an unchanged count
+    // below is the refusal's doing.
+    const memberFiles = await fileCount(MEMBER_WS);
+    expect((await startWithAttachment(MEMBER_WS)).status).toBe(200);
+    expect(await fileCount(MEMBER_WS)).toBe(memberFiles + 1);
+
+    const files = await fileCount(UNKNOWN_ROLE_WS);
+    const conversations = await conversationCount(UNKNOWN_ROLE_WS);
+    const res = await startWithAttachment(UNKNOWN_ROLE_WS);
+    expect(res.status).toBe(403);
+    expect((await readJson<ApiErrorBody>(res)).error).toBe("permission_denied");
+    expect(await fileCount(UNKNOWN_ROLE_WS)).toBe(files);
+    expect(await conversationCount(UNKNOWN_ROLE_WS)).toBe(conversations);
+  });
 });
 
 describe("continuing a chat", () => {
   it("is refused once the seat's role is one the kernel does not know", async () => {
     const wsStore = runtime.getWorkspaceStore();
     const started = await start(MEMBER_WS, { message: "first" });
+    expect(started.status).toBe(200);
     const { conversationId } = await readJson<ChatStartResponse>(started);
+    expect(conversationId).toMatch(/^conv_/);
     // Let the first turn finish so the conversation is free to continue.
     const scope = { workspaceId: MEMBER_WS, ownerId: DEV_IDENTITY.id };
     for (let i = 0; i < 250 && runtime.isTurnActive(scope, conversationId); i++) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
+    expect(runtime.isTurnActive(scope, conversationId)).toBe(false);
 
     // biome-ignore lint/plugin/never-cast: a stored role outside the type, as a hand-edited or newer file could hold
     await wsStore.updateMemberRole(MEMBER_WS, DEV_IDENTITY.id, "auditor" as never);

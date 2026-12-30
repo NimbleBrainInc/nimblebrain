@@ -75,6 +75,7 @@ import {
 import {
   composioConnectionPath,
   readComposioConnection,
+  saveComposioConnection,
 } from "../../src/connectors/providers/composio/connection.ts";
 import { composioAuthRoutes } from "../../src/connectors/providers/composio/routes.ts";
 import {
@@ -87,6 +88,7 @@ import {
 } from "../../src/connectors/providers/config.ts";
 import {
   type Connection,
+  type ConnectionState,
   WORKSPACE_PRINCIPAL_ID,
 } from "../../src/connectors/runtime/connection.ts";
 import type { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
@@ -202,7 +204,7 @@ function stubCtx(
     /** The role on the calling (dev) user's seat. Default `admin`. */
     callerRole?: WorkspaceRole;
     /** The state of the workspace's connection to the connector. Default: none. */
-    connectionState?: "running" | "not_authenticated" | "reauth_required";
+    connectionState?: ConnectionState;
   } = {},
 ): AppContext & { __lifecycleCalls: StubLifecycleCalls } {
   const calls: StubLifecycleCalls = {
@@ -761,13 +763,36 @@ describe("POST /v1/workspaces/:wsId/composio-auth/initiate", () => {
   }
 
   // What signing an account in asks (ADR-0092): `workspace:connect` for a
-  // connector with no account, and `workspace:manage` for one that is
-  // connected, since every member is using the account it has.
+  // connector with no account, and `workspace:manage` for one that has one,
+  // since every member's work runs under the account it has.
   describe("what the caller's role must hold", () => {
-    async function initiate(options: Parameters<typeof stubCtx>[2]): Promise<Response> {
+    let work: { dir: string; cleanup: () => void };
+    beforeEach(() => {
+      work = freshDir();
+    });
+    afterEach(() => work.cleanup());
+
+    /** `storedAccount`: the provider holds an account for the workspace. */
+    async function initiate(
+      options: Parameters<typeof stubCtx>[2] & { storedAccount?: boolean },
+    ): Promise<Response> {
       process.env.COMPOSIO_API_KEY = "k_test";
       setConnectorsConfig({ providers: { composio: { authConfigs: { gmail: "ac_gmail" } } } });
-      const ctx = stubCtx("/tmp/nb-initiate-test", composioEntry("com.google/gmail"), options);
+      if (options.storedAccount) {
+        await saveComposioConnection(
+          work.dir,
+          { type: "workspace", wsId: WS_ID },
+          "com.google/gmail",
+          {
+            connectedAccountId: "ca_stored",
+            toolkit: "gmail",
+            userId: "u",
+            connectedAt: "2026-01-01T00:00:00Z",
+            status: "ACTIVE",
+          },
+        );
+      }
+      const ctx = stubCtx(work.dir, composioEntry("com.google/gmail"), options);
       ctx.authOptions = DEV_AUTH;
       const app = new Hono<AppEnv>();
       app.route("/", composioAuthRoutes(ctx));
@@ -794,8 +819,54 @@ describe("POST /v1/workspaces/:wsId/composio-auth/initiate", () => {
       );
     });
 
-    test("a member reconnects one whose sign-in was lost", async () => {
-      const res = await initiate({ callerRole: "member", connectionState: "reauth_required" });
+    test("a member reconnects one whose sign-in was lost, though its account is still stored", async () => {
+      const res = await initiate({
+        callerRole: "member",
+        connectionState: "reauth_required",
+        storedAccount: true,
+      });
+      expect(res.status).toBe(200);
+    });
+
+    // A connection that is not serving says nothing about the account: the
+    // stored account answers, so a failed transport is not a first connect.
+    const NOT_SERVING: ConnectionState[] = ["dead", "crashed", "starting", "stopped"];
+    for (const connectionState of NOT_SERVING) {
+      test(`a member is refused a ${connectionState} connector that has a stored account`, async () => {
+        const res = await initiate({ callerRole: "member", connectionState, storedAccount: true });
+        expect(res.status).toBe(403);
+        expect(await readJson<ApiErrorBody>(res)).toEqual(
+          refusalFor("workspace:manage", "manage this workspace"),
+        );
+        expect(res.headers.get("set-cookie")).toBeNull();
+      });
+
+      test(`a member connects a ${connectionState} connector that has no stored account`, async () => {
+        const res = await initiate({ callerRole: "member", connectionState });
+        expect(res.status).toBe(200);
+      });
+    }
+
+    test("a member is refused a connector with a stored account and no connection recorded", async () => {
+      const res = await initiate({ callerRole: "member", storedAccount: true });
+      expect(res.status).toBe(403);
+    });
+
+    test("a member connects a signed-out connector, whatever is stored", async () => {
+      const res = await initiate({
+        callerRole: "member",
+        connectionState: "not_authenticated",
+        storedAccount: true,
+      });
+      expect(res.status).toBe(200);
+    });
+
+    test("an admin may connect a connector whose transport failed", async () => {
+      const res = await initiate({
+        callerRole: "admin",
+        connectionState: "dead",
+        storedAccount: true,
+      });
       expect(res.status).toBe(200);
     });
 

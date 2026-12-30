@@ -21,7 +21,10 @@ import {
   mintBrowserBinding,
 } from "../../../oauth/flow-binding.ts";
 import { log } from "../../../observability/log.ts";
-import { CONNECT_ACCOUNT_REQUIRES } from "../../../permissions/route-requirements.ts";
+import {
+  CONNECT_ACCOUNT_REQUIRES,
+  connectAccountCase,
+} from "../../../permissions/route-requirements.ts";
 import type { CatalogOwner } from "../../catalog/binding.ts";
 import type { ConnectorCatalogEntry } from "../../catalog/types.ts";
 import { composioAuthConfigId, validateComposioConfig } from "./config.ts";
@@ -30,7 +33,11 @@ import {
   peekConnectFlow,
   registerConnectFlow,
 } from "./connect-flow-registry.ts";
-import { type ComposioConnection, saveComposioConnection } from "./connection.ts";
+import {
+  type ComposioConnection,
+  hasPersistedComposioConnection,
+  saveComposioConnection,
+} from "./connection.ts";
 import {
   COMPOSIO_CALLBACK_PATH,
   composioCallbackUrl,
@@ -150,14 +157,23 @@ export function composioAuthRoutes(ctx: AppContext) {
         return apiError(404, "connector_not_found", `Connector "${connectorId}" not installed.`);
       }
 
-      // A connector that is connected is in use by every member; this route
-      // would give it an account again, so it asks what replacing one asks.
-      const connected = instance.connections?.get(WORKSPACE_PRINCIPAL_ID)?.state === "running";
+      // A connector that has an account is the one every member's work runs
+      // under; this route would give it another, so it asks what replacing one
+      // asks. `connectAccountCase` decides which it is, as it does for the
+      // API-key connect.
+      const accountCase = connectAccountCase(
+        instance.connections?.get(WORKSPACE_PRINCIPAL_ID)?.state,
+        hasPersistedComposioConnection(
+          ctx.runtime.getWorkDir(),
+          { type: "workspace", wsId },
+          connectorId,
+        ),
+      );
       const refused = await workspacePermissionRefusal(
         ctx,
         c.var.identity,
         wsId,
-        CONNECT_ACCOUNT_REQUIRES[connected ? "replace" : "first"],
+        CONNECT_ACCOUNT_REQUIRES[accountCase],
       );
       if (refused) return refused;
 
