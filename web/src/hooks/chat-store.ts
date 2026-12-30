@@ -1635,7 +1635,12 @@ export function createChatStore(): ChatStore {
       const n = (activeCounts.get(key) ?? 0) - 1;
       if (n <= 0) activeCounts.delete(key);
       else activeCounts.set(key, n);
-      evict();
+      if (allSlices.size > MAX_SLICES) {
+        const released = byKey.get(key);
+        if (released && !released.isStreaming && !isActive(released)) {
+          removeSlice(released);
+        }
+      }
     },
     sendTurn,
     loadConversation,
