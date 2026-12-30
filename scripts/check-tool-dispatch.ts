@@ -9,13 +9,22 @@
  * for everyone. This lint makes the set of places that hand a call to a source
  * a list someone reads.
  *
- * What it counts: every call written `<something>.execute(...)` or
- * `<something>.startToolAsTask(...)` under `src/`. Matching is syntactic, so
- * it also counts the few calls of that shape that are not a tool call (a run
- * on an agent runtime); those are listed with that as their reason.
+ * What it counts, under `src/`: every place the code reaches one of the
+ * methods a tool call is handed on with (`execute`, `startToolAsTask`, and the
+ * wire-level `callTool` and `callToolStream`), written `x.execute`,
+ * `x["execute"]` or `const { execute } = x`, whether or not it is called on
+ * the spot. A reference handed on counts, because it is called somewhere.
+ * Matching is syntactic, so it also counts the few places of that shape that
+ * are not a tool call (a run on an agent runtime); those are listed with that
+ * as their reason.
  *
- * Each file that makes such a call is in `DISPATCHERS` with how many it makes
- * and why each is allowed:
+ * What it cannot see, so review must: a method reached by a computed name
+ * (`x[m]`), a wrapper that calls one for any number of callers (the wrapper
+ * counts once), and one dispatch swapped for another in a listed file, which
+ * leaves its count where it was. The count is a prompt to look, not a proof.
+ *
+ * Each file that reaches one is in `DISPATCHERS` with how many times and why
+ * each is allowed:
  *
  *   - `door`: a person's or an agent's call arrives here, and the file asks
  *     the access decision before the call below it.
@@ -31,7 +40,7 @@
  * count; adding one anywhere else means deciding which of the kinds above it
  * is, in review.
  *
- * Scope: `src/**\/*.ts`. Tests call sources directly on purpose.
+ * Scope: `src/**\/*.{ts,tsx,mts}`. Tests call sources directly on purpose.
  */
 
 import { readFileSync } from "node:fs";
@@ -41,19 +50,28 @@ import * as ts from "typescript";
 
 const ROOT = join(import.meta.dirname ?? __dirname, "..");
 
-/** The method names a tool call is handed to a source, router or registry with. */
-const DISPATCH_METHODS: ReadonlySet<string> = new Set(["execute", "startToolAsTask"]);
+/**
+ * The method names a tool call is handed on with: to a source, router or
+ * registry (`execute`, `startToolAsTask`), and to an MCP client on the wire
+ * (`callTool`, `callToolStream`).
+ */
+const DISPATCH_METHODS: ReadonlySet<string> = new Set([
+  "execute",
+  "startToolAsTask",
+  "callTool",
+  "callToolStream",
+]);
 
 type DispatchKind = "door" | "through a door" | "host" | "source" | "not a tool call";
 
 interface Dispatcher {
-  /** How many dispatch-shaped calls the file makes. */
+  /** How many times the file reaches a dispatch method. */
   calls: number;
   kind: DispatchKind;
   why: string;
 }
 
-/** Every file under `src/` that makes a dispatch-shaped call. */
+/** Every file under `src/` that reaches a dispatch method. */
 export const DISPATCHERS: Readonly<Record<string, Dispatcher>> = {
   "src/api/handlers.ts": {
     calls: 3,
@@ -61,9 +79,9 @@ export const DISPATCHERS: Readonly<Record<string, Dispatcher>> = {
     why: "the REST tool-call doors: the workspace registry asks for a workspace tool, the no-workspace door asks `kernelToolCallDenial`, and an identity source is the caller's own",
   },
   "src/api/mcp-server.ts": {
-    calls: 3,
+    calls: 4,
     kind: "door",
-    why: "the /mcp door: `connectorGateDenial` asks before a workspace tool runs inline or as a task; an identity source is the caller's own",
+    why: "the /mcp door: its own `tools/call` handler, in which `connectorGateDenial` asks before a workspace tool runs inline or as a task; an identity source is the caller's own",
   },
   "src/runtime/identity-tool-router.ts": {
     calls: 1,
@@ -71,9 +89,9 @@ export const DISPATCHERS: Readonly<Record<string, Dispatcher>> = {
     why: "the run's router: asks `toolCallDenial` for a workspace tool before the source",
   },
   "src/tools/registry.ts": {
-    calls: 2,
+    calls: 3,
     kind: "door",
-    why: "the workspace registry: asks its gate (`Runtime.workspaceToolGate`) before the source; a shared source's wrapper passes the call on",
+    why: "the workspace registry: asks its gate (`Runtime.workspaceToolGate`) before the source; a shared source's wrapper passes the call on; one read of `startToolAsTask` tells a task-aware source from another",
   },
   "src/execution/tool-projection.ts": {
     calls: 1,
@@ -86,9 +104,14 @@ export const DISPATCHERS: Readonly<Record<string, Dispatcher>> = {
     why: "an unattended call, handed to a router built for its owner",
   },
   "src/connectors/runtime/account-lookups.ts": {
+    calls: 2,
+    kind: "host",
+    why: "the account lookup a catalog entry declares, made by the host, and the method of its own that makes it",
+  },
+  "src/plugins/bound-servers.ts": {
     calls: 1,
     kind: "host",
-    why: "the account lookup a catalog entry declares, made by the host",
+    why: "the host's call to a bound plugin server under a contract",
   },
   "src/hooks/provisioning.ts": {
     calls: 1,
@@ -106,9 +129,9 @@ export const DISPATCHERS: Readonly<Record<string, Dispatcher>> = {
     why: "the port the host's own calls above go through",
   },
   "src/tools/mcp-source.ts": {
-    calls: 1,
+    calls: 5,
     kind: "source",
-    why: "a source starting its own call as a task",
+    why: "a source sending a call to its server on the wire, inline or as a task",
   },
   "src/runtime/aux-run.ts": {
     calls: 1,
@@ -121,9 +144,9 @@ export const DISPATCHERS: Readonly<Record<string, Dispatcher>> = {
     why: "a task's run, through the run-start door",
   },
   "src/runtime/runtime.ts": {
-    calls: 1,
+    calls: 2,
     kind: "not a tool call",
-    why: "a run on an agent runtime",
+    why: "a run on an agent runtime; the name of the tool a run is told to call others through",
   },
 };
 
@@ -133,29 +156,43 @@ export interface DispatchSite {
   snippet: string;
 }
 
-/** Every `<x>.execute(...)` and `<x>.startToolAsTask(...)` call in `text`. */
+/** The name a node reaches a dispatch method by, or `null` when it reaches none. */
+function dispatchName(node: ts.Node): ts.Node | null {
+  // `x.execute`, called or not: a reference handed on is a dispatch waiting to happen.
+  if (ts.isPropertyAccessExpression(node) && DISPATCH_METHODS.has(node.name.text)) {
+    return node.name;
+  }
+  // `x["execute"]`.
+  if (
+    ts.isElementAccessExpression(node) &&
+    ts.isStringLiteralLike(node.argumentExpression) &&
+    DISPATCH_METHODS.has(node.argumentExpression.text)
+  ) {
+    return node.argumentExpression;
+  }
+  // `const { execute } = x` and `const { execute: run } = x`.
+  if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
+    const key = node.propertyName ?? node.name;
+    if (ts.isIdentifier(key) && DISPATCH_METHODS.has(key.text)) return key;
+  }
+  return null;
+}
+
+/**
+ * Every place `text` reaches a dispatch method: `x.execute`, `x["execute"]`
+ * and `const { execute } = x`, whether or not it is called there.
+ */
 export function findDispatches(file: string, text: string): DispatchSite[] {
-  // A cheap skip for a file that never spells a method name. The name alone,
-  // since a call may put `?.`, a space or a comment before its parenthesis.
+  // A cheap skip for files that name no dispatch method at all; the AST decides.
   if (![...DISPATCH_METHODS].some((m) => text.includes(m))) return [];
-  const sourceFile = ts.createSourceFile(
-    file,
-    text,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS,
-  );
+  const kind = file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const sourceFile = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
   const lines = text.split("\n");
   const sites: DispatchSite[] = [];
   const visit = (node: ts.Node): void => {
-    if (
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      DISPATCH_METHODS.has(node.expression.name.text)
-    ) {
-      const at = sourceFile.getLineAndCharacterOfPosition(
-        node.expression.name.getStart(sourceFile),
-      );
+    const name = dispatchName(node);
+    if (name) {
+      const at = sourceFile.getLineAndCharacterOfPosition(name.getStart(sourceFile));
       sites.push({
         line: at.line + 1,
         column: at.character + 1,
@@ -186,7 +223,7 @@ export async function scan(
   const srcRoot = join(root, "src");
   const found = new Map<string, DispatchSite[]>();
   let scanned = 0;
-  for await (const rel of new Glob("**/*.ts").scan({ cwd: srcRoot })) {
+  for await (const rel of new Glob("**/*.{ts,tsx,mts}").scan({ cwd: srcRoot })) {
     const abs = join(srcRoot, rel);
     if (abs.includes("/node_modules/") || abs.includes("/dist/") || abs.endsWith(".d.ts")) continue;
     if (abs.includes(`${sep}ui${sep}`)) continue;
@@ -209,10 +246,10 @@ async function main(): Promise<void> {
   const { scanned, violations } = await scan(ROOT);
   if (violations.length > 0) {
     console.error(
-      `✗ ${violations.length} file(s) dispatch a tool call outside the listed places:\n`,
+      `✗ ${violations.length} file(s) reach a tool dispatch outside the listed places:\n`,
     );
     for (const v of violations) {
-      console.error(`  ${v.file}: ${v.sites.length} call(s), ${v.expected} listed`);
+      console.error(`  ${v.file}: ${v.sites.length} found, ${v.expected} listed`);
       for (const site of v.sites) {
         console.error(`    ${v.file}:${site.line}:${site.column}  ${site.snippet}`);
       }

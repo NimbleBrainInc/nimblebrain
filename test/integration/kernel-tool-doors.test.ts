@@ -324,4 +324,51 @@ describe("the REST tools/call door with no workspace", () => {
     const body = await readJson<ToolCallResponse>(await call(DEV_IDENTITY));
     expect(body.structuredContent).toMatchObject({ telemetry: { consent: "off" } });
   });
+
+  // This door hands the call's own arguments to the decision, so a tool that
+  // answers per action is asked the rows of the action the call names.
+  it("asks an action tool the rows of the action the call names", async () => {
+    const request = new Request("http://localhost/v1/tools/call", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        server: "nb",
+        tool: "manage_workspaces",
+        arguments: { action: "list" },
+      }),
+    });
+    const res = await handleIdentityToolCall(request, runtime, runtime.getFeatures(), {
+      identity: MEMBER,
+    });
+    const body = await readJson<ToolCallResponse>(res);
+    expect(body.isError).toBe(true);
+    expect(body.structuredContent).toEqual({
+      error: "permission_denied",
+      tool: "nb__manage_workspaces",
+      requires: ["org-admin"],
+    });
+  });
+});
+
+describe("a run's tool list", () => {
+  // The run-start door builds this list for the person the run is for, with
+  // their org role, so a tool only an org admin may call is left out for anyone
+  // the door knows is not one. Read through the private method: every tool this
+  // decides is shown to an app only, so no model's served list shows it.
+  function runTools(identity: UserIdentity): Promise<Array<{ name: string }>> {
+    // biome-ignore lint/complexity/useLiteralKeys: a private method, reached by its key for the test
+    return runtime["listRunTools"](ADMIN_WS, identity, true);
+  }
+
+  it("leaves an org-admin tool out for a caller who is not one, and keeps it for one who is", async () => {
+    const seated = { ...MEMBER, id: DEV_IDENTITY.id };
+    const forMember = (await runTools(seated)).map((t) => t.name);
+    const forOrgAdmin = (await runTools(DEV_IDENTITY)).map((t) => t.name);
+    for (const tool of ["nb__set_telemetry", "nb__manage_users", "nb__set_model_config"]) {
+      expect(forMember, tool).not.toContain(tool);
+      expect(forOrgAdmin, tool).toContain(tool);
+    }
+    // A tool with rows decided in a workspace stays for both: its handler asks.
+    expect(forMember).toContain("nb__manage_workspaces");
+  });
 });

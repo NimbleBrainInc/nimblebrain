@@ -19,6 +19,7 @@
 import type { UserIdentity } from "../identity/provider.ts";
 import { ORG_ADMIN_ROLES } from "../identity/types.ts";
 import { textContent } from "../run/content-helpers.ts";
+import { gateRefusal } from "../run/gate-refusal.ts";
 import type { ToolResult } from "../run/types.ts";
 import {
   can,
@@ -208,7 +209,7 @@ export function kernelToolDenial(
   unmet: readonly KernelRequirement[],
 ): ToolResult {
   const needs = unmet.map(requirementInWords).join("; or ");
-  return {
+  return gateRefusal({
     content: textContent(`"${serverName}__${toolName}" needs ${needs}.`),
     isError: true,
     structuredContent: {
@@ -216,5 +217,5 @@ export function kernelToolDenial(
       tool: `${serverName}__${toolName}`,
       requires: [...unmet],
     },
-  };
+  });
 }

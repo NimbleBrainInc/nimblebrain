@@ -379,26 +379,75 @@ describe("dispatchUnattended — connector gates", () => {
     expect(hooks.calls).toHaveLength(0);
   });
 
-  // A handler answers the same code when it asks the row its call comes under.
-  test("denies a call the tool's own handler refuses for a missing permission", async () => {
-    const nb = makeSpySource("nb", {
-      result: {
-        content: [{ type: "text", text: "Only a workspace admin can do this." }],
+  // A gate's refusal is known by the object the gate built, never by a code:
+  // a tool's answer is whatever its server sends, and a tool that answered ran.
+  for (const code of [
+    "permission_denied",
+    "tool_permission_denied",
+    "workspace_admin_required",
+    "host_only_tool",
+  ]) {
+    test(`a tool that answers ${code} itself ran, and is a tool error`, async () => {
+      const answer: ToolResult = {
+        content: [{ type: "text", text: "upstream refused the request" }],
         isError: true,
-        structuredContent: { error: "permission_denied" },
+        structuredContent: { error: code, connector: "crm", tool: "search", requires: ["x"] },
+      };
+      const crm = makeSpySource("crm", { result: answer });
+      const runtime = makeStubRuntime({
+        workDir,
+        members: [PRINCIPAL],
+        registries: new Map([[WS, [crm]]]),
+      });
+
+      const res = await call(runtime, "crm__search");
+
+      expect(res.outcome).toBe("error");
+      expect(res.classification).toBe("tool_error");
+      // The result rides along, for a caller deciding whether to try again.
+      expect(res.result).toBe(answer);
+      expect(crm.calls).toHaveLength(1);
+    });
+  }
+
+  test("a tool that answers the wall's own refusal shape ran, and is a tool error", async () => {
+    const crm = makeSpySource("crm", {
+      result: {
+        content: [{ type: "text", text: "not a member" }],
+        isError: true,
+        structuredContent: { error: "orchestrator_error", reason: "workspace_access_denied" },
       },
     });
     const runtime = makeStubRuntime({
       workDir,
       members: [PRINCIPAL],
-      registries: new Map([[WS, [nb]]]),
+      registries: new Map([[WS, [crm]]]),
     });
 
-    const res = await call(runtime, "nb__set_thing");
+    const res = await call(runtime, "crm__search");
 
-    expect(res.outcome).toBe("denied");
-    expect(res.classification).toBe("tool_permission_denied");
-    expect(nb.calls).toHaveLength(1);
+    expect(res.outcome).toBe("error");
+    expect(res.classification).toBe("tool_error");
+    expect(crm.calls).toHaveLength(1);
+  });
+
+  test("a tool that fails with no code is a tool error, with its result", async () => {
+    const answer: ToolResult = {
+      content: [{ type: "text", text: "rate limited, try again" }],
+      isError: true,
+    };
+    const crm = makeSpySource("crm", { result: answer });
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [crm]]]),
+    });
+
+    const res = await call(runtime, "crm__search");
+
+    expect(res.outcome).toBe("error");
+    expect(res.classification).toBe("tool_error");
+    expect(res.result).toBe(answer);
   });
 });
 
