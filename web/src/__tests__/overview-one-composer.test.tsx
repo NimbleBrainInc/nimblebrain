@@ -542,4 +542,48 @@ describe("Overview and panel draft preservation & send ordering", () => {
     expect(panelTextarea().value).toBe("");
     expect(chatStore.getDraft(u1PanelKey).text).toBe("");
   });
+
+  test("Overview accepts input, attachments, and fresh sends even when 30+ conversations hold drafts", async () => {
+    await mountApp(`/w/${SLUG_A}/`);
+
+    // Seed an unsent panel draft + 30 distinct conversations each holding a draft
+    const panelDraftKey = chatCtx.conversationKey;
+    await act(async () => {
+      chatStore.setDraft(panelDraftKey, { text: "panel draft" });
+    });
+    await act(async () => nav(`/w/${SLUG_A}/app/notes`));
+    for (let i = 1; i <= 30; i++) {
+      const id = `conv_draft_${i}`;
+      await act(async () => {
+        await chatCtx.loadConversation(id);
+        chatStore.setDraft(id, { text: `draft ${i}` });
+      });
+    }
+    expect(chatStore.sliceCount()).toBeLessThanOrEqual(30);
+
+    // Return to Overview — typing, attaching, and starting a new chat all work
+    await act(async () => nav(`/w/${SLUG_A}/`));
+    await typeInto(overviewTextarea(), "overview prompt under full draft load");
+    const fileInput = container?.querySelector<HTMLInputElement>(
+      '[data-testid="workspace-overview-ask"] input[type="file"]',
+    );
+    const notesFile = new win.File(["notes"], "notes.md", { type: "text/markdown" });
+    await act(async () => {
+      const dt = new win.DataTransfer();
+      dt.items.add(notesFile);
+      Object.defineProperty(fileInput, "files", { value: dt.files, configurable: true });
+      fileInput?.dispatchEvent(new win.Event("change", { bubbles: true }));
+    });
+    expect(overviewTextarea().value).toBe("overview prompt under full draft load");
+    expect(overviewEl().textContent).toContain("notes.md");
+
+    await submitEnter(overviewTextarea());
+    expect(panelCtx.panelState).toBe("fullscreen");
+    expect(startChatTurnMultipart).toHaveBeenCalledTimes(1);
+
+    // All existing drafts survive intact
+    expect(chatStore.getDraft(panelDraftKey).text).toBe("panel draft");
+    expect(chatStore.getDraft("conv_draft_1").text).toBe("draft 1");
+    expect(chatStore.getDraft("conv_draft_30").text).toBe("draft 30");
+  });
 });

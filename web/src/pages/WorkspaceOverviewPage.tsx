@@ -23,7 +23,7 @@
 // (web/DESIGN.md), never the viewport.
 // ---------------------------------------------------------------------------
 
-import { useCallback, useState } from "react";
+import { useCallback } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { MessageInput } from "../components/MessageInput";
 import { ActionRows } from "../components/overview/ActionRows";
@@ -33,6 +33,7 @@ import { useChatPanelContext } from "../context/ChatPanelContext";
 import { useSession } from "../context/SessionContext";
 import { useWorkspaceAppIcons } from "../context/WorkspaceAppIconsContext";
 import { useWorkspaceContext } from "../context/WorkspaceContext";
+import { chatStore, overviewDraftKey } from "../hooks/chat-store";
 import { useComposerModel } from "../hooks/useComposerModel";
 import { useConversationStarters } from "../hooks/useConversationStarters";
 import { type RecentConversation, useRecentConversations } from "../hooks/useRecentConversations";
@@ -73,9 +74,9 @@ export function WorkspaceOverviewPage() {
 
   /** Start a fresh conversation and open the chat over the main area. */
   const ask = useCallback(
-    (text: string, files?: File[], model?: string, draftKey?: string) => {
+    (text: string, files?: File[], model?: string) => {
       openFullscreen();
-      void chat.startNewConversation(text, undefined, files, model, draftKey);
+      void chat.startNewConversation(text, undefined, files, model);
     },
     [openFullscreen, chat],
   );
@@ -183,10 +184,10 @@ function useOverviewChat(workspaceId: string | undefined) {
 
 /**
  * The workspace overview launcher composer. It owns an isolated workspace-scoped
- * draft key from `ChatProvider` (never shared with the chat panel's active
- * conversation, and bounded to the authenticated provider lifetime) and always
- * begins a brand-new conversation on send, so typing here can never mirror into
- * or silently append to an existing thread.
+ * draft slot (`overview:<workspaceId>`) in the store's draft map — never shared
+ * with the chat panel's active conversation and never occupying a conversation
+ * cache slice — and always begins a brand-new conversation on send, so typing
+ * here can never mirror into or silently append to an existing thread.
  */
 function OverviewComposer({
   workspaceId,
@@ -195,22 +196,20 @@ function OverviewComposer({
 }: {
   workspaceId: string;
   workspaceName: string;
-  onAsk: (text: string, files?: File[], model?: string, draftKey?: string) => void;
+  onAsk: (text: string, files?: File[], model?: string) => void;
 }) {
-  const { fileLimits, getOverviewDraftKey, rotateOverviewDraftKey } = useChatConfigContext();
+  const { fileLimits } = useChatConfigContext();
   const { models, runsOn, defaultModel, pendingModel, setPendingModel } = useComposerModel({
     fresh: true,
   });
-  const [, bumpDraft] = useState(0);
-  const draftKey = getOverviewDraftKey(workspaceId);
+  const draftKey = overviewDraftKey(workspaceId);
 
   const handleSend = useCallback(
     (text: string, files?: File[], model?: string) => {
-      onAsk(text, files, model, draftKey);
-      rotateOverviewDraftKey(workspaceId);
-      bumpDraft((n) => n + 1);
+      chatStore.setDraft(draftKey, { text: "", files: [] });
+      onAsk(text, files, model);
     },
-    [onAsk, draftKey, workspaceId, rotateOverviewDraftKey],
+    [draftKey, onAsk],
   );
 
   return (

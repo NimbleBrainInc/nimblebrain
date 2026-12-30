@@ -11,7 +11,7 @@ import {
 import { useLocation } from "react-router-dom";
 import type { PluginRequestAnswer } from "../_generated/platform-schemas/plugins";
 import { callToolWithoutWorkspace } from "../api/client";
-import { chatStore, freshDraftKey } from "../hooks/chat-store";
+import { chatStore } from "../hooks/chat-store";
 import type { UseChatReturn } from "../hooks/useChat";
 import { useChat } from "../hooks/useChat";
 import { toWsId } from "../lib/workspace-slug";
@@ -39,18 +39,7 @@ export interface ChatConfigContextValue {
   /** The runtime every turn runs on when it brings its own model (bootstrap `runsOn`). */
   runsOn?: RunsOnInfo;
   currentUserId?: string;
-  /** Workspace-scoped Overview launcher draft key, owned by this authenticated provider lifetime. */
-  getOverviewDraftKey: (workspaceId: string) => string;
-  /** Release the sent launcher draft key for a workspace and mint a fresh empty one. */
-  rotateOverviewDraftKey: (workspaceId: string) => string;
 }
-
-/**
- * The last user id that owned the module-singleton `chatStore`. Tracks
- * identity across full provider unmount/remount cycles (e.g. sign-out →
- * sign-in as a different user in the same document without a page reload).
- */
-let lastStoreUserId: string | undefined;
 
 const ChatConfigContext = createContext<ChatConfigContextValue | null>(null);
 
@@ -72,7 +61,6 @@ export interface ChatContextValue
     appContext?: AppContext,
     files?: File[],
     model?: string,
-    draftKey?: string,
   ) => Promise<void>;
 }
 
@@ -165,84 +153,16 @@ export function ChatProvider({
   const focusWorkspaceId =
     routeWsId && workspaces.some((w) => w.id === routeWsId) ? routeWsId : null;
 
-  // Reset the module-singleton store before `useChat` initializes if a
-  // different user's provider mounts in the same document without a reload.
+  // Drop every cached conversation slice and draft when the signed-in user
+  // changes — either across a full provider unmount/remount in the same
+  // document (checked synchronously before `useChat` initializes) or in place
+  // via a prop update.
   useState(() => {
-    if (
-      currentUserId !== undefined &&
-      lastStoreUserId !== undefined &&
-      lastStoreUserId !== currentUserId
-    ) {
-      chatStore.reset();
-    }
-    if (currentUserId !== undefined) lastStoreUserId = currentUserId;
+    chatStore.syncUser(currentUserId);
   });
-
-  // Workspace-scoped Overview launcher draft keys, held inside the
-  // authenticated provider lifetime so drafts survive route remounts while
-  // never crossing sign-out or different-user provider remounts.
-  const overviewDraftKeysRef = useRef(new Map<string, string>());
-  const overviewDraftReleasesRef = useRef(new Map<string, () => void>());
-  const [draftEpoch, setDraftEpoch] = useState(0);
-
-  const clearOverviewDrafts = useCallback(() => {
-    for (const release of overviewDraftReleasesRef.current.values()) release();
-    overviewDraftReleasesRef.current.clear();
-    overviewDraftKeysRef.current.clear();
-  }, []);
-
-  const getOverviewDraftKey = useCallback(
-    (workspaceId: string): string => {
-      void draftEpoch;
-      let key = overviewDraftKeysRef.current.get(workspaceId);
-      if (!key) {
-        key = freshDraftKey();
-        overviewDraftKeysRef.current.set(workspaceId, key);
-        overviewDraftReleasesRef.current.set(workspaceId, chatStore.retainDraft(key));
-      }
-      return key;
-    },
-    [draftEpoch],
-  );
-
-  const rotateOverviewDraftKey = useCallback((workspaceId: string): string => {
-    overviewDraftReleasesRef.current.get(workspaceId)?.();
-    const next = freshDraftKey();
-    overviewDraftKeysRef.current.set(workspaceId, next);
-    overviewDraftReleasesRef.current.set(workspaceId, chatStore.retainDraft(next));
-    return next;
-  }, []);
-
-  // Re-retain on StrictMode remount; release all retained Overview draft keys
-  // when this authenticated provider unmounts.
   useEffect(() => {
-    const keys = overviewDraftKeysRef.current;
-    const releases = overviewDraftReleasesRef.current;
-    for (const [wsId, key] of keys) {
-      if (!releases.has(wsId)) {
-        releases.set(wsId, chatStore.retainDraft(key));
-      }
-    }
-    return () => {
-      for (const release of releases.values()) release();
-      releases.clear();
-    };
-  }, []);
-
-  // Drop every cached conversation slice and retained launcher draft when the
-  // signed-in user changes in place (logout → login as someone else in the
-  // same tab). Declared before `useChat` so the reset runs before `useChat`'s
-  // retention effect re-arms for the new user.
-  const prevUserRef = useRef(currentUserId);
-  useEffect(() => {
-    if (prevUserRef.current !== currentUserId) {
-      chatStore.reset();
-      clearOverviewDrafts();
-      prevUserRef.current = currentUserId;
-      setDraftEpoch((n) => n + 1);
-    }
-    if (currentUserId !== undefined) lastStoreUserId = currentUserId;
-  }, [currentUserId, clearOverviewDrafts]);
+    chatStore.syncUser(currentUserId);
+  }, [currentUserId]);
 
   const chat = useChat(initialConversationId, currentUserId);
 
@@ -382,8 +302,8 @@ export function ChatProvider({
   );
 
   const wrappedStartNewConversation = useCallback(
-    (text: string, appContext?: AppContext, files?: File[], model?: string, draftKey?: string) => {
-      return chat.startNewConversation(text, appContext, model, files, draftKey);
+    (text: string, appContext?: AppContext, files?: File[], model?: string) => {
+      return chat.startNewConversation(text, appContext, model, files);
     },
     [chat.startNewConversation],
   );
@@ -400,8 +320,6 @@ export function ChatProvider({
       currentUserId,
       fileLimits,
       runsOn,
-      getOverviewDraftKey,
-      rotateOverviewDraftKey,
     }),
     [
       chatEnabled,
@@ -413,8 +331,6 @@ export function ChatProvider({
       currentUserId,
       fileLimits,
       runsOn,
-      getOverviewDraftKey,
-      rotateOverviewDraftKey,
     ],
   );
 

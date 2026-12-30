@@ -43,7 +43,6 @@ export interface UseChatReturn {
     appContext?: AppContext,
     model?: string,
     files?: File[],
-    draftKey?: string,
   ) => Promise<void>;
   /** Show the unsent chat. `text` replaces what its composer holds; nothing is sent. */
   newConversation: (text?: string) => void;
@@ -84,19 +83,10 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
   // The panel's unsent chat. New chat returns to it rather than minting another
   // key, because nothing else reopens a draft key: text typed into a chat that
   // was never sent would otherwise be stranded by New chat, by a workspace
-  // switch, or by opening a conversation from Recent. Retained in the store so
-  // LRU eviction cannot discard its unsent text or attachments while reachable.
-  const [unsentChatKey, setUnsentChatKey] = useState<string | null>(() =>
-    isDraftKey(activeKey) ? activeKey : null,
-  );
-  const unsentChatKeyRef = useRef<string | null>(unsentChatKey);
-  unsentChatKeyRef.current = unsentChatKey;
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: currentUserId re-retains after ChatProvider resets chatStore on in-place user switch
-  useEffect(() => {
-    if (!unsentChatKey) return;
-    return chatStore.retainDraft(unsentChatKey);
-  }, [unsentChatKey, currentUserId]);
+  // switch, or by opening a conversation from Recent. Drafts live in the
+  // store's draft map (decoupled from the LRU slice cache), so they survive
+  // slice eviction automatically without pinning cache slots.
+  const unsentChatKeyRef = useRef<string | null>(isDraftKey(activeKey) ? activeKey : null);
 
   const subscribe = useCallback(
     (cb: () => void) => chatStore.subscribeSlice(activeKey, cb),
@@ -129,7 +119,6 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
       }
       if (activeKey === unsentChatKeyRef.current) {
         unsentChatKeyRef.current = null;
-        setUnsentChatKey(null);
       }
       const hadConversation = !!chatStore.getSnapshot(activeKey).conversationId;
       await chatStore.sendTurn(
@@ -149,14 +138,8 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
   );
 
   const startNewConversation = useCallback(
-    async (
-      text: string,
-      appContext?: AppContext,
-      model?: string,
-      files?: File[],
-      draftKey?: string,
-    ) => {
-      const key = draftKey ?? freshDraftKey();
+    async (text: string, appContext?: AppContext, model?: string, files?: File[]) => {
+      const key = freshDraftKey();
       chatStore.ensureSlice(key);
       setActiveKey(key);
       let enrichedContext = appContext;
@@ -191,7 +174,6 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
     chatStore.ensureSlice(key);
     if (text !== undefined) chatStore.setDraft(key, { text });
     unsentChatKeyRef.current = key;
-    setUnsentChatKey(key);
     setActiveKey(key);
   }, []);
 

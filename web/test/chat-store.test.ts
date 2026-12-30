@@ -915,37 +915,55 @@ describe("composer drafts", () => {
     expect(store.getSnapshot("kA")).toBe(before);
   });
 
-  it("does not evict a conversation holding a draft", () => {
-    const store = createChatStore();
-    store.setDraft("conv_keep", { text: "unsent" });
-    for (let i = 0; i < 40; i++) store.ensureSlice(`kFill${i}`);
-    expect(store.getDraft("conv_keep").text).toBe("unsent");
-  });
-
-  it("does not pin an idle unsent chat, which no conversation id can reopen", () => {
-    const store = createChatStore();
-    const unsent = freshDraftKey();
-    store.setDraft(unsent, { text: "typed, never sent" });
-    for (let i = 0; i < 40; i++) store.ensureSlice(`kFill${i}`);
-    expect(store.sliceCount()).toBeLessThanOrEqual(30);
-    expect(store.getDraft(unsent).text).toBe("");
-  });
-
-  it("protects a retained unsent draft (text and files) beyond MAX_SLICES until released", () => {
+  it("keeps drafts across LRU slice eviction without pinning conversation slices", () => {
     const store = createChatStore();
     const unsent = freshDraftKey();
     const file = new File(["bytes"], "notes.md", { type: "text/markdown" });
-    const release = store.retainDraft(unsent);
+    store.setDraft("conv_keep", { text: "unsent" });
     store.setDraft(unsent, { text: "kept draft", files: [file] });
+    // Writing drafts never allocates conversation slices.
+    expect(store.sliceCount()).toBe(0);
+
     for (let i = 0; i < 40; i++) store.ensureSlice(`kFill${i}`);
+    expect(store.sliceCount()).toBeLessThanOrEqual(30);
+    expect(store.getDraft("conv_keep").text).toBe("unsent");
     expect(store.getDraft(unsent).text).toBe("kept draft");
     expect(store.getDraft(unsent).files.map((f) => f.name)).toEqual(["notes.md"]);
+  });
 
-    release();
-    for (let i = 40; i < 80; i++) store.ensureSlice(`kFill${i}`);
-    expect(store.sliceCount()).toBeLessThanOrEqual(30);
-    expect(store.getDraft(unsent).text).toBe("");
-    expect(store.getDraft(unsent).files).toEqual([]);
+  it("never self-evicts an incoming slice when all 30 existing slices are active", async () => {
+    const store = createChatStore();
+    for (let i = 0; i < 30; i++) {
+      const k = `conv_active_${i}`;
+      store.ensureSlice(k);
+      store.markActive(k);
+    }
+    expect(store.sliceCount()).toBe(30);
+
+    const incoming = freshDraftKey();
+    await store.sendTurn(incoming, { text: "fresh turn" });
+    expect(store.getSnapshot(incoming).conversationId).toBe("conv_1");
+    expect(store.sliceCount()).toBe(31);
+
+    // Releasing active pins lets subsequent evictions return to MAX_SLICES.
+    for (let i = 0; i < 30; i++) store.markInactive(`conv_active_${i}`);
+    expect(store.sliceCount()).toBe(30);
+  });
+
+  it("resets slices and drafts on syncUser when ownership changes", () => {
+    const store = createChatStore();
+    store.syncUser("u1");
+    store.ensureSlice("conv_u1");
+    store.setDraft("overview:ws_1", { text: "u1 draft" });
+    expect(store.sliceCount()).toBe(1);
+    expect(store.getDraft("overview:ws_1").text).toBe("u1 draft");
+
+    store.syncUser("u1");
+    expect(store.getDraft("overview:ws_1").text).toBe("u1 draft");
+
+    store.syncUser("u2");
+    expect(store.sliceCount()).toBe(0);
+    expect(store.getDraft("overview:ws_1").text).toBe("");
   });
 
   it("drops every draft on reset", () => {
