@@ -62,6 +62,7 @@ import { notifyReady } from "../lifecycle/notify.ts";
 import { MINTED_PROVIDER } from "../oauth/minted-credential-provider.ts";
 import { log } from "../observability/log.ts";
 import { type ConnectorAdmission, filterAdmittedTools } from "../permissions/admin-tools.ts";
+import type { RequirementCases } from "../permissions/kernel-requirement.ts";
 import type { PermissionOwner, ToolPolicy } from "../permissions/permission-store.ts";
 import type { PluginAccount, PluginsListOutput } from "../platform/schemas/plugins.ts";
 import { ArtifactError, obtainArtifact, readArtifact } from "../plugins/installed/artifact.ts";
@@ -81,13 +82,14 @@ import type { Workspace } from "../workspace/types.ts";
 import { type CredentialRef, isCredentialRef } from "./credential-ref.ts";
 import type { CredentialStore } from "./credential-store.ts";
 import { CREDENTIAL_PROVIDER } from "./credential-transport-credential.ts";
-import type { InProcessTool } from "./in-process-app.ts";
+import type { KernelTool } from "./in-process-app.ts";
 import { hasMcpOAuthTokens, McpOAuthRecords } from "./mcp-oauth-records.ts";
 import { McpSource, REMOTE_TOOL_LIST_MAX_AGE_MS } from "./mcp-source.ts";
 import {
   type ConnectorOps,
   findListedEntry,
   installPlugin,
+  type PluginAct,
   type PluginInstallContext,
   uninstallPlugin,
   updatePlugin,
@@ -287,9 +289,87 @@ export function deriveConnectorStatus(input: StatusInputs): {
   return { status: "ready" };
 }
 
-export function createManageConnectorsTool(ctx: ManageConnectorsContext): InProcessTool {
+const CONNECTOR_ACTIONS = [
+  "list_catalog",
+  "list_directory",
+  "get_setup",
+  "list_installed",
+  "get_installed",
+  "list_tools",
+  "list_tools_with_permissions",
+  "install",
+  "update_plugin",
+  "connect_api_key",
+  "disconnect",
+  "uninstall",
+  "get_permissions",
+  "set_permissions",
+  "set_record_sources",
+  "set_oauth_client",
+  "remove_oauth_client",
+  "get_redirect_uri",
+  "list_bound_skills",
+  "read_bound_skill",
+  "list_plugins",
+  "list_personal_connectors",
+  "list_personal_catalog",
+  "grant_connector",
+  "revoke_connector",
+  "set_secret",
+  "delete_secret",
+  "list_secret_keys",
+] as const;
+
+type ConnectorAction = (typeof CONNECTOR_ACTIONS)[number];
+
+/**
+ * What each action needs. A workspace's connector is shared by its members, so
+ * an action on one is decided in that workspace; a personal connector is its
+ * owner's, so an action on one needs only that the caller owns it.
+ *
+ * Cases name what the handler tells apart: whose connector (`workspace`,
+ * `personal`), where an install comes from (`catalog`, `byUrl`), and whether
+ * an account is already connected (`first`, `replace`). Installing a personal
+ * plugin with a workspace to grant it in also asks what `grant_connector`
+ * asks, in that workspace.
+ */
+export const MANAGE_CONNECTORS_REQUIRES = {
+  list_catalog: "seat",
+  list_directory: "seat",
+  get_setup: "seat",
+  list_installed: "seat",
+  get_installed: "seat",
+  list_tools: "seat",
+  list_tools_with_permissions: { workspace: "seat", personal: "caller" },
+  install: { catalog: "workspace:install", byUrl: "workspace:manage", personal: "caller" },
+  update_plugin: { workspace: "workspace:manage", personal: "caller" },
+  connect_api_key: { first: "workspace:connect", replace: "workspace:manage" },
+  disconnect: { workspace: "workspace:manage", personal: "caller" },
+  uninstall: { workspace: "workspace:manage", personal: "caller" },
+  get_permissions: { workspace: "seat", personal: "caller" },
+  set_permissions: { workspace: "workspace:manage", personal: "caller" },
+  set_record_sources: "workspace:manage",
+  set_oauth_client: "workspace:manage",
+  remove_oauth_client: "workspace:manage",
+  get_redirect_uri: "caller",
+  list_bound_skills: "seat",
+  read_bound_skill: "seat",
+  list_plugins: "seat",
+  list_personal_connectors: "caller",
+  list_personal_catalog: "caller",
+  grant_connector: "workspace:own-connectors",
+  revoke_connector: "caller",
+  set_secret: "workspace:manage",
+  delete_secret: "workspace:manage",
+  list_secret_keys: "workspace:manage",
+} as const satisfies Record<ConnectorAction, RequirementCases>;
+
+const REQUIRES = MANAGE_CONNECTORS_REQUIRES;
+
+export function createManageConnectorsTool(ctx: ManageConnectorsContext): KernelTool {
   return {
     name: "manage_connectors",
+    requires: MANAGE_CONNECTORS_REQUIRES,
     description:
       "List, install, sign out, and remove remote MCP connectors. Workspace connectors are shared by all members; personal (identity) connectors are a person's own and follow them across workspaces. The verbs mean the same for both owners: `disconnect` signs a connector out (its credentials go; it stays installed, with its tool permissions and every workspace it is on in), and `uninstall` removes it (a personal connector's grants and permissions go with it).",
     meta: { ui: { visibility: ["app"] }, ...WORKSPACE_OPTIONAL_META },
@@ -298,36 +378,7 @@ export function createManageConnectorsTool(ctx: ManageConnectorsContext): InProc
       properties: {
         action: {
           type: "string",
-          enum: [
-            "list_catalog",
-            "list_directory",
-            "get_setup",
-            "list_installed",
-            "get_installed",
-            "list_tools",
-            "list_tools_with_permissions",
-            "install",
-            "update_plugin",
-            "connect_api_key",
-            "disconnect",
-            "uninstall",
-            "get_permissions",
-            "set_permissions",
-            "set_record_sources",
-            "set_oauth_client",
-            "remove_oauth_client",
-            "get_redirect_uri",
-            "list_bound_skills",
-            "read_bound_skill",
-            "list_plugins",
-            "list_personal_connectors",
-            "list_personal_catalog",
-            "grant_connector",
-            "revoke_connector",
-            "set_secret",
-            "delete_secret",
-            "list_secret_keys",
-          ],
+          enum: [...CONNECTOR_ACTIONS],
           description: "Action to perform.",
         },
         catalogId: {
@@ -1621,7 +1672,7 @@ async function installDirectUrl(
 
   // A server at a URL the caller names is not one a catalog offers, so adding
   // it asks for the permission that changes the workspace's connectors.
-  const admission = workspaceInstallAdmission(ws, identity, entry, "workspace:manage");
+  const admission = workspaceInstallAdmission(ws, identity, entry, REQUIRES.install.byUrl);
   if (admission) return admission;
 
   return handleInstallDirectUrl(ctx, wsId, ws, install);
@@ -1729,20 +1780,25 @@ export function kernelConnectorOps(runtime: Runtime): ConnectorOps {
   };
 }
 
+/** What each act on a workspace's plugin needs: the answer its action gives for a workspace. */
+const PLUGIN_ACT_REQUIRES = {
+  install: REQUIRES.install.catalog,
+  update: REQUIRES.update_plugin.workspace,
+  uninstall: REQUIRES.uninstall.workspace,
+} as const satisfies Record<PluginAct, WorkspacePermission>;
+
 /** The connector install path, as plugin install uses it (`src/tools/plugin-install.ts`). */
 function pluginConnectorOps(ctx: ManageConnectorsContext, identity: UserIdentity): ConnectorOps {
   const identityStore = new IdentityConnectorStore({ workDir: ctx.runtime.getWorkDir() });
   const workspace = async (wsId: string) => ctx.runtime.getWorkspaceStore().get(wsId);
   return {
-    admit: async (owner) => {
+    admit: async (owner, act) => {
       if (owner.kind === "person") {
         return owner.userId === identity.id ? null : errResult("Authentication required.");
       }
       const ws = await workspace(owner.wsId);
       if (!ws) return errResult(`Workspace "${owner.wsId}" not found.`);
-      // One gate covers installing, updating and removing a plugin, so it asks
-      // for the permission that updating and removing need.
-      if (!holds(ws, identity, "workspace:manage")) {
+      if (!holds(ws, identity, PLUGIN_ACT_REQUIRES[act])) {
         return {
           content: textContent("Workspace admin role required to install or remove plugins."),
           structuredContent: { error: "permission_denied" },
@@ -1760,7 +1816,7 @@ function pluginConnectorOps(ctx: ManageConnectorsContext, identity: UserIdentity
       if (owner.kind === "person") return handleInstallIdentity(ctx, identity, listing, opts);
       const ws = await workspace(owner.wsId);
       if (!ws) return errResult(`Workspace "${owner.wsId}" not found.`);
-      const admission = workspaceInstallAdmission(ws, identity, listing, "workspace:install");
+      const admission = workspaceInstallAdmission(ws, identity, listing, REQUIRES.install.catalog);
       if (admission) return admission;
       return handleInstallRemoteOAuth(ctx, owner.wsId, ws, listing, opts);
     },
@@ -2161,17 +2217,20 @@ async function handleConnectApiKey(
   const brokered: BrokeredRef = { provider: entry.auth, connectorId: catalogId };
   const lifecycle = ctx.runtime.getLifecycle();
 
-  // Authz: a FIRST connect is member-level, matching the OAuth connect route.
-  // But a RE-CONNECT/rotation replaces and revokes the shared credential every
-  // member's agent runs under — destructive like `disconnect`, which is
-  // admin-gated. So gate only the rotation case on workspace admin. A provider
-  // with no `hasConnection` cannot distinguish the two and gets the member-level
-  // treatment its own connect semantics imply.
+  // Authz: a FIRST connect asks `workspace:connect`, which a member's role
+  // holds. A RE-CONNECT/rotation replaces and revokes the shared credential
+  // every member's agent runs under — destructive like `disconnect` — so it
+  // asks `workspace:manage`. A provider with no `hasConnection` cannot
+  // distinguish the two and gets the first-connect treatment its own connect
+  // semantics imply.
   const alreadyConnected = provider.hasConnection?.({ owner, brokered, workDir }) ?? false;
-  if (alreadyConnected && !holds(ws, identity, "workspace:manage")) {
+  const needs = REQUIRES.connect_api_key[alreadyConnected ? "replace" : "first"];
+  if (!holds(ws, identity, needs)) {
     return {
       content: textContent(
-        "Workspace admin role required to replace an already-connected connector's credential.",
+        alreadyConnected
+          ? "Workspace admin role required to replace an already-connected connector's credential."
+          : "Your role in this workspace does not let you connect an account to a connector.",
       ),
       structuredContent: { error: "permission_denied" },
       isError: true,
@@ -3583,7 +3642,7 @@ async function handleDisconnect(
   // the same gate cleanly covers both shapes.
   const ws = await ctx.runtime.getWorkspaceStore().get(wsId);
   if (!ws) return errResult(`Workspace "${wsId}" not found.`);
-  if (!holds(ws, identity, "workspace:manage")) {
+  if (!holds(ws, identity, REQUIRES.disconnect.workspace)) {
     return {
       content: textContent("Workspace admin role required to sign out a shared connector."),
       structuredContent: { error: "permission_denied" },
@@ -3814,7 +3873,7 @@ async function handleUninstall(
   // shouldn't be able to remove a shared connector other members rely on.
   const ws = await ctx.runtime.getWorkspaceStore().get(wsId);
   if (!ws) return errResult(`Workspace "${wsId}" not found.`);
-  if (!holds(ws, identity, "workspace:manage")) {
+  if (!holds(ws, identity, REQUIRES.uninstall.workspace)) {
     return {
       content: textContent("Workspace admin role required to remove a shared connector."),
       structuredContent: { error: "permission_denied" },
@@ -4209,6 +4268,7 @@ async function workspacePolicyAdmission(
   ctx: ManageConnectorsContext,
   wsId: string,
   serverName: string,
+  permission: WorkspacePermission,
   what = "set tool permissions",
 ): Promise<ToolResult | null> {
   // Reject unknown serverName up front. Permission entries for a non-existent
@@ -4221,7 +4281,7 @@ async function workspacePolicyAdmission(
   if (!identity) return errResult("Authentication required.");
   const ws = await ctx.runtime.getWorkspaceStore().get(wsId);
   if (!ws) return errResult(`Workspace "${wsId}" not found.`);
-  if (!holds(ws, identity, "workspace:manage")) {
+  if (!holds(ws, identity, permission)) {
     return {
       content: textContent(`Workspace admin role required to ${what}.`),
       structuredContent: { error: "permission_denied" },
@@ -4249,7 +4309,12 @@ async function handleSetPermissions(
   // lands on the workspace copy when both exist, so a caller refused there who
   // also has a personal copy is told how to address it.
   if (owner.scope === "workspace") {
-    const refused = await workspacePolicyAdmission(ctx, owner.wsId, serverName);
+    const refused = await workspacePolicyAdmission(
+      ctx,
+      owner.wsId,
+      serverName,
+      REQUIRES.set_permissions.workspace,
+    );
     if (refused) {
       const personal =
         scope === undefined &&
@@ -4314,6 +4379,7 @@ async function handleSetRecordSources(
     ctx,
     wsId,
     serverName,
+    REQUIRES.set_record_sources,
     "set a connector's record sources",
   );
   if (refused) return refused;
@@ -4717,6 +4783,11 @@ async function personalGrantTarget(
   const memberships = await ctx.runtime.getWorkspaceStore().getWorkspacesForUser(callerId);
   const target = memberships.find((w) => w.id === wsId);
   if (!target) return errResult(`You are not a member of workspace "${wsId}".`);
+  if (!can({ id: callerId }, target, REQUIRES.grant_connector).allowed) {
+    return errResult(
+      `Your role in workspace "${wsId}" does not let you use your own connectors there.`,
+    );
+  }
   return { id: target.id, name: target.name };
 }
 
@@ -4980,7 +5051,7 @@ async function handleSetOAuthClient(
 
   const ws = await ctx.runtime.getWorkspaceStore().get(wsId);
   if (!ws) return errResult(`Workspace "${wsId}" not found.`);
-  if (!holds(ws, identity, "workspace:manage")) {
+  if (!holds(ws, identity, REQUIRES.set_oauth_client)) {
     return {
       content: textContent("Workspace admin role required to configure OAuth clients."),
       structuredContent: { error: "permission_denied" },
@@ -5153,7 +5224,7 @@ async function handleRemoveOAuthClient(
 
   const ws = await ctx.runtime.getWorkspaceStore().get(wsId);
   if (!ws) return errResult(`Workspace "${wsId}" not found.`);
-  if (!holds(ws, identity, "workspace:manage")) {
+  if (!holds(ws, identity, REQUIRES.remove_oauth_client)) {
     return {
       content: textContent("Workspace admin role required to remove OAuth client config."),
       structuredContent: { error: "permission_denied" },
@@ -5240,13 +5311,14 @@ async function requireSecretAdmin(
   ctx: ManageConnectorsContext,
   wsId: string | null,
   identity: UserIdentity | null,
+  permission: WorkspacePermission,
   verb: string,
 ): Promise<{ wsId: string } | ToolResult> {
   if (!wsId) return errResult("Workspace context required.");
   if (!identity) return errResult("Authentication required.");
   const ws = await ctx.runtime.getWorkspaceStore().get(wsId);
   if (!ws) return errResult(`Workspace "${wsId}" not found.`);
-  if (!holds(ws, identity, "workspace:manage")) {
+  if (!holds(ws, identity, permission)) {
     return {
       content: textContent(`Workspace admin role required to ${verb} workspace secrets.`),
       structuredContent: { error: "permission_denied" },
@@ -5271,7 +5343,7 @@ async function handleSetSecret(
   key: string,
   value: string,
 ): Promise<ToolResult> {
-  const gate = await requireSecretAdmin(ctx, wsId, identity, "set");
+  const gate = await requireSecretAdmin(ctx, wsId, identity, REQUIRES.set_secret, "set");
   if ("content" in gate) return gate;
   if (!key) return errResult("key is required.");
   if (value.trim() === "") {
@@ -5299,7 +5371,7 @@ async function handleDeleteSecret(
   identity: UserIdentity | null,
   key: string,
 ): Promise<ToolResult> {
-  const gate = await requireSecretAdmin(ctx, wsId, identity, "delete");
+  const gate = await requireSecretAdmin(ctx, wsId, identity, REQUIRES.delete_secret, "delete");
   if ("content" in gate) return gate;
   if (!key) return errResult("key is required.");
   try {
@@ -5320,7 +5392,7 @@ async function handleListSecretKeys(
   wsId: string | null,
   identity: UserIdentity | null,
 ): Promise<ToolResult> {
-  const gate = await requireSecretAdmin(ctx, wsId, identity, "list");
+  const gate = await requireSecretAdmin(ctx, wsId, identity, REQUIRES.list_secret_keys, "list");
   if ("content" in gate) return gate;
   const keys = await ctx.runtime.getCredentialStore().list({ kind: "workspace", wsId: gate.wsId });
   return {

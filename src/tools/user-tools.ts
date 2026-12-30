@@ -10,7 +10,7 @@ import { ORG_ADMIN_ROLES, type OrgRole } from "../identity/types.ts";
 import { type User, UserConflictError, type UserStore } from "../identity/user.ts";
 import { textContent } from "../run/content-helpers.ts";
 import type { ToolResult } from "../run/types.ts";
-import type { InProcessTool } from "./in-process-app.ts";
+import type { KernelTool } from "./in-process-app.ts";
 import { WORKSPACE_OPTIONAL_META } from "./workspace-optional.ts";
 
 // ── Types ─────────────────────────────────────────────────────────
@@ -91,9 +91,10 @@ async function isLastActiveAdmin(ctx: ManageUsersContext, user: User): Promise<b
 
 // ── Tool factory ──────────────────────────────────────────────────
 
-export function createManageUsersTool(ctx: ManageUsersContext): InProcessTool {
+export function createManageUsersTool(ctx: ManageUsersContext): KernelTool {
   return {
     name: "manage_users",
+    requires: "org-admin",
     description:
       "Create, update, delete, or list workspace users. Only org admins can use this tool.",
     meta: { ui: { visibility: ["app"] }, ...WORKSPACE_OPTIONAL_META },

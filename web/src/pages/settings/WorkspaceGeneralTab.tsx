@@ -18,9 +18,9 @@ import { AutosaveField, RequireActiveWorkspace, Section, SettingsFormPage } from
  * the workspace.
  *
  * Route: /w/:slug/settings/general (the workspace is the URL slug).
- * Permission: any workspace member can read. The name is governance
- * (`canRenameWorkspace`): a workspace admin member or an org admin may rename,
- * so the web gate is `canManageWorkspaceMembers`. The field disables itself
+ * Permission: any workspace member can read. The name is governance: a
+ * workspace admin member or an org admin may rename, so the web gate is
+ * `canManageWorkspaceMembers`. The field disables itself
  * when the gate is false; the backend re-checks.
  */
 export function WorkspaceGeneralTab() {

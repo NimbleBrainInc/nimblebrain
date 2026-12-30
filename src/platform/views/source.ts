@@ -15,7 +15,7 @@
 import type { EventSink } from "../../run/types.ts";
 import { MCP_APP_MIME_TYPE } from "../../tools/apps-extension.ts";
 import { VIEWS_SOURCE_NAME } from "../../tools/host-document-sources.ts";
-import { defineInProcessApp, type InProcessResource } from "../../tools/in-process-app.ts";
+import { defineKernelApp, type InProcessResource } from "../../tools/in-process-app.ts";
 import type { McpSource } from "../../tools/mcp-source.ts";
 import { loadViewsUi } from "./ui-resource.ts";
 
@@ -26,7 +26,7 @@ export function createViewsSource(eventSink: EventSink): McpSource {
   const resources = new Map<string, InProcessResource>([
     [VIEWS_RESOURCE_URI, { text: loadViewsUi, mimeType: MCP_APP_MIME_TYPE }],
   ]);
-  return defineInProcessApp(
+  return defineKernelApp(
     { name: VIEWS_SOURCE_NAME, version: "1.0.0", tools: [], resources },
     eventSink,
   );
