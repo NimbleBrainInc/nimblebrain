@@ -74,7 +74,7 @@ export function reconnectedSignInNote(reconnected?: readonly string[]): string |
 /** A skill's scope as it appears in its page's URL: the tiers a person authors in. */
 export type AuthoredSkillScope = "workspace" | "user" | "org";
 
-/** The workspace's Plugins page, `/w/<slug>/plugins`. */
+/** The workspace's Plugins page, `/w/<slug>/plugins`: its Connectors tab. */
 export function pluginsPath(slug: string): string {
   return `/w/${slug}/plugins`;
 }
@@ -94,23 +94,26 @@ export function browsePluginPath(slug: string, catalogId: string): string {
   return `${browsePluginsPath(slug)}/${id}`;
 }
 
-/** The workspace's Skills page, `/w/<slug>/skills`. */
+/**
+ * The Skills tab of Plugins, `/w/<slug>/plugins/skills`. No plugin's page can
+ * hold this address: a listing's `id` always carries its owner before a `:`.
+ */
 export function skillsPath(slug: string): string {
-  return `/w/${slug}/skills`;
+  return `/w/${slug}/plugins/skills`;
 }
 
 /**
- * A skill's page, `/w/<slug>/skills/<scope>/<name>`. A scope and a name address
+ * A skill's page, `/w/<slug>/plugins/skills/<scope>/<name>`. A scope and a name address
  * one authored skill: names are unique within a tier, and the same name in two
  * tiers is two skills.
  */
 export function skillPath(slug: string, scope: AuthoredSkillScope, name: string): string {
-  return `/w/${slug}/skills/${scope}/${encodeURIComponent(name)}`;
+  return `${skillsPath(slug)}/${scope}/${encodeURIComponent(name)}`;
 }
 
-/** Where a new skill is written, `/w/<slug>/skills/new`. */
+/** Where a new skill is written, `/w/<slug>/plugins/skills/new`. */
 export function newSkillPath(slug: string): string {
-  return `/w/${slug}/skills/new`;
+  return `${skillsPath(slug)}/new`;
 }
 
 /** Whether every server of the plugin is signed in and running. */

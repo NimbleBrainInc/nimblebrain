@@ -84,7 +84,7 @@ function Pages() {
         }
       />
       <Route path="/w/:slug/plugins/browse" element={<div data-tour="catalog" />} />
-      <Route path="/w/:slug/skills" element={<div data-tour="skills" />} />
+      <Route path="/w/:slug/plugins/skills" element={<div data-tour="skills" />} />
       <Route path="*" element={<div>elsewhere</div>} />
     </Routes>
   );
@@ -194,7 +194,7 @@ describe("ending the tour", () => {
     expect(captured).toContain("web.tour_skipped");
   });
 
-  test("Next walks Browse plugins for the catalog and Skills for skills, and Done returns to Overview", async () => {
+  test("Next walks Browse plugins for the catalog and the Skills tab for skills, and Done returns to Overview", async () => {
     await mount(`${BASE}/`);
 
     const visited: Array<[string | null, string]> = [];
@@ -205,7 +205,7 @@ describe("ending the tour", () => {
     expect(visited).toEqual([
       ["Your workspace", `${BASE}/`],
       ["Browse plugins", `${BASE}/plugins/browse`],
-      ["Teach it with skills", `${BASE}/skills`],
+      ["Teach it with skills", `${BASE}/plugins/skills`],
       ["Ask your first question", `${BASE}/`],
     ]);
 

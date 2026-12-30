@@ -1,13 +1,15 @@
 import { ChevronRight, Search } from "lucide-react";
+import { NavLink } from "react-router-dom";
 import type { Segment } from "../../lib/plugin-lists";
+import { pluginsPath, skillsPath } from "../../lib/plugins";
 import { cn } from "../../lib/utils";
 
 /**
- * The parts the Plugins and Skills pages share: the header, the Workspace |
- * Personal control with its search, and a row's link and chevron. A row has
- * no menu: it opens its page, where every action is.
+ * The parts the two tabs of Plugins share: the header, the Connectors | Skills
+ * tabs, the Workspace | Personal control with its search, and a row's link and
+ * chevron. A row has no menu: it opens its page, where every action is.
  *
- * Both pages render in the main area beside the docked chat, so their narrow
+ * Both tabs render in the main area beside the docked chat, so their narrow
  * layout follows the `main` container, never the viewport (`web/DESIGN.md`).
  * Under 40rem (the gutter's own breakpoint) the header's action becomes an
  * icon button, the control and search stack full width, and every control is
@@ -36,6 +38,43 @@ export const HEADER_ACTION =
   "shrink-0 @max-[40rem]/main:size-11 @max-[40rem]/main:px-0 [&_svg]:size-4";
 export const HEADER_ACTION_LABEL = "@max-[40rem]/main:sr-only";
 
+/**
+ * Connectors | Skills, the two kinds Plugins holds. Each is its own address,
+ * so these are links, and the one on screen carries `aria-current`.
+ */
+export function KindTabs({ slug }: { slug: string }) {
+  const tabs = [
+    { kind: "connectors", label: "Connectors", to: pluginsPath(slug) },
+    { kind: "skills", label: "Skills", to: skillsPath(slug) },
+  ];
+  return (
+    <nav
+      aria-label="Kind"
+      className="flex items-center gap-6 border-b border-border/60"
+      data-testid="kind-tabs"
+    >
+      {tabs.map((tab) => (
+        <NavLink
+          key={tab.kind}
+          to={tab.to}
+          end
+          data-kind={tab.kind}
+          className={({ isActive }) =>
+            cn(
+              "-mb-px inline-flex shrink-0 items-center border-b-2 pb-2.5 text-sm font-medium transition-colors @max-[40rem]/main:min-h-11",
+              isActive
+                ? "border-primary text-foreground"
+                : "border-transparent text-muted-foreground hover:text-foreground",
+            )
+          }
+        >
+          {tab.label}
+        </NavLink>
+      ))}
+    </nav>
+  );
+}
+
 const SEGMENTS: { id: Segment; label: string }[] = [
   { id: "workspace", label: "Workspace" },
   { id: "personal", label: "Personal" },
@@ -58,7 +97,7 @@ export function SegmentBar({
   updateDots?: Record<Segment, number>;
   query: string;
   onQuery: (next: string) => void;
-  /** The search's placeholder and accessible name: "Search plugins". */
+  /** The search's placeholder and accessible name: "Search connectors". */
   searchLabel: string;
 }) {
   return (

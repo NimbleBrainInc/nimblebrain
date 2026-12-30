@@ -1,14 +1,14 @@
 import { Navigate, useLocation, useParams } from "react-router-dom";
 import { useWorkspaceContext, type WorkspaceInfo } from "../context/WorkspaceContext";
 import { landingWorkspace, readLastWorkspace } from "../lib/last-workspace";
-import { browsePluginsPath, newSkillPath, pluginsPath, skillsPath } from "../lib/plugins";
+import { browsePluginsPath, pluginsPath, skillsPath } from "../lib/plugins";
 import { toSlug } from "../lib/workspace-slug";
 
 /**
  * Old addresses, kept so bookmarks, old links and sign-in callbacks that
  * return to them still land: a workspace's `settings/connectors`,
  * `settings/connectors/browse` and `settings/skills`, the profile's
- * `connectors` and `skills`, and skill pages under `plugins/skills/`. Each
+ * `connectors` and `skills`, and a workspace's `skills/`. Each
  * keeps its query, so a callback's `?connected=` arrives with it.
  * `settings/connectors/:serverName` is `ConnectorPageRedirect`, which finds the
  * plugin that holds the connector. `plugins?tab=browse` is answered by
@@ -45,7 +45,7 @@ export function WorkspacePluginsRedirect({ tab }: { tab?: "browse" }) {
   return <Navigate to={pluginsTarget(slug, search, tab ?? "plugins")} replace />;
 }
 
-/** The old workspace skills settings address, to this workspace's Skills. */
+/** The old workspace skills settings address, to the Skills tab of this workspace's Plugins. */
 export function WorkspaceSkillsRedirect() {
   const { slug = "" } = useParams<{ slug: string }>();
   const { search } = useLocation();
@@ -53,14 +53,15 @@ export function WorkspaceSkillsRedirect() {
 }
 
 /**
- * A skill's old address under Plugins, `plugins/skills/<rest>`, to the same
- * place under Skills: `new`, a `<scope>/<name>` page, or Skills itself.
+ * A skill address from before Skills was a tab of Plugins, `skills/<rest>`, to
+ * the same place under it: `new`, a `<scope>/<name>` page, or the tab itself.
+ * The router decodes `rest`, so each segment is encoded again.
  */
 export function OldSkillAddressRedirect() {
   const { slug = "", "*": rest = "" } = useParams<{ slug: string; "*": string }>();
   const { search } = useLocation();
-  const target =
-    rest === "new" ? newSkillPath(slug) : rest ? `${skillsPath(slug)}/${rest}` : skillsPath(slug);
+  const tail = rest.split("/").filter(Boolean).map(encodeURIComponent).join("/");
+  const target = tail ? `${skillsPath(slug)}/${tail}` : skillsPath(slug);
   return <Navigate to={`${target}${search}`} replace />;
 }
 
@@ -79,7 +80,7 @@ export function profileRedirectWorkspace(
   );
 }
 
-/** An old profile address, to a workspace's Plugins (or Skills), or home without one. */
+/** An old profile address, to a workspace's Plugins (or its Skills tab), or home without one. */
 export function ProfilePluginsRedirect({ page = "plugins" }: { page?: "plugins" | "skills" }) {
   const { workspaces, activeWorkspace } = useWorkspaceContext();
   const { search } = useLocation();

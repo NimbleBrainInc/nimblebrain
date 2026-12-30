@@ -1,4 +1,4 @@
-import { Check, Plus } from "lucide-react";
+import { Check } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import type { Plugin, PluginsListOutput } from "../_generated/platform-schemas/plugins";
@@ -17,15 +17,7 @@ import {
   useConnectedNotice,
 } from "../components/connectors/useConnectedNotice";
 import { useNotice } from "../components/notices";
-import {
-  HEADER_ACTION,
-  HEADER_ACTION_LABEL,
-  ListEmpty,
-  ListPageHeader,
-  ROW_LINK,
-  RowChevron,
-  SegmentBar,
-} from "../components/plugins/list-parts";
+import { ListEmpty, ROW_LINK, RowChevron, SegmentBar } from "../components/plugins/list-parts";
 import { Button } from "../components/ui/button";
 import { usePluginUpdates } from "../context/PluginUpdatesContext";
 import { useWorkspaceContext } from "../context/WorkspaceContext";
@@ -49,11 +41,14 @@ import {
 } from "../lib/plugins";
 import { cn } from "../lib/utils";
 import { toWsId } from "../lib/workspace-slug";
+import { usePluginsList } from "./PluginsLayout";
 import { EmptyState, InlineError } from "./settings/components";
 
 /**
- * Plugins — the plugins installed for this workspace's agent. Adding one is
- * its own page, Browse plugins (`PluginsBrowsePage`); skills are on Skills.
+ * Connectors — the plugins installed for this workspace's agent, the first tab
+ * of Plugins (`PluginsLayout`, which holds the title, the tabs and Browse
+ * plugins). Each row is a plugin and opens its page; the skills are the other
+ * tab (`SkillsPage`).
  *
  * Organized into calm hairline groups that appear only when relevant:
  * - **Updates waiting**: catalog updates the viewer may apply, with inline
@@ -62,14 +57,10 @@ import { EmptyState, InlineError } from "./settings/components";
  *   the viewer's action.
  * - **Installed**: healthy, up-to-date plugins (no extra group header when it
  *   is the only section on screen).
- *
- * One column, because this renders in the main area beside the docked chat
- * (`web/DESIGN.md`).
  */
 export function PluginsPage() {
   const { slug = "" } = useParams<{ slug: string }>();
   const wsId = toWsId(slug);
-  const navigate = useNavigate();
   const [params] = useSearchParams();
 
   // Browse was a tab of this page; its address still lands there.
@@ -80,30 +71,7 @@ export function PluginsPage() {
     return <Navigate to={`${browsePluginsPath(slug)}${query ? `?${query}` : ""}`} replace />;
   }
 
-  return (
-    <div className="h-full overflow-y-auto">
-      <div className="max-w-4xl mx-auto px-(--page-gutter) py-6 space-y-5">
-        <ListPageHeader
-          title="Plugins"
-          action={
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className={HEADER_ACTION}
-              aria-label="Browse plugins"
-              onClick={() => navigate(browsePluginsPath(slug))}
-              data-testid="plugins-browse"
-            >
-              <Plus aria-hidden />
-              <span className={HEADER_ACTION_LABEL}>Browse plugins</span>
-            </Button>
-          }
-        />
-        <InstalledPlugins key={wsId} wsId={wsId} slug={slug} />
-      </div>
-    </div>
-  );
+  return <InstalledPlugins key={wsId} wsId={wsId} slug={slug} />;
 }
 
 interface BatchUpdateFailure {
@@ -308,7 +276,7 @@ function InstalledPlugins({ wsId, slug }: { wsId: string; slug: string }) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [updatingAll, setUpdatingAll] = useState(false);
-  const [chosenSegment, setChosenSegment] = useState<Segment | null>(null);
+  const { chosenSegment, setChosenSegment } = usePluginsList();
   const [query, setQuery] = useState("");
   const [connectors, setConnectors] = useState<PersonalConnector[] | null>(null);
 
@@ -471,13 +439,13 @@ function InstalledPlugins({ wsId, slug }: { wsId: string; slug: string }) {
         updateDots={model.segmentUpdates}
         query={query}
         onQuery={setQuery}
-        searchLabel="Search plugins"
+        searchLabel="Search connectors"
       />
 
       {actionError && <InlineError message={actionError} />}
 
       {plugins.length === 0 ? (
-        <EmptyState message="No plugins here yet. Browse plugins to give your agent tools." />
+        <EmptyState message="No connectors here yet. Browse plugins to give your agent tools." />
       ) : totalShown === 0 ? (
         <ListEmpty>{emptyMessage(query, segment, workspaceName)}</ListEmpty>
       ) : (
@@ -716,10 +684,10 @@ function isJustConnected(target: ConnectedTarget | null, plugin: Plugin): boolea
 
 function emptyMessage(query: string, segment: Segment, workspaceName: string): string {
   const q = query.trim();
-  if (q) return `No plugins match "${q}".`;
+  if (q) return `No connectors match "${q}".`;
   return segment === "workspace"
-    ? `${workspaceName} has no plugins for everyone yet.`
-    : "You have no plugins of your own yet. Browse plugins and choose Just me to add one.";
+    ? `${workspaceName} has no connectors for everyone yet.`
+    : "You have no connectors of your own yet. Browse plugins and choose Just me to add one.";
 }
 
 /**
