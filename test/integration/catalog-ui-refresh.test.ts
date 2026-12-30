@@ -3,7 +3,7 @@
  * AI Catalog listing changes on disk — without a pod restart or reinstall.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -836,6 +836,385 @@ ${lines}`;
         placements: [companiesPlacement, contactsPlacement],
       });
       expect(placementEvents).toEqual([ws.id]);
+    } finally {
+      await runtime.shutdown();
+      await server.stop(true);
+    }
+  }, 30_000);
+
+  test("reconciles live UI placements when retrying an interrupted install whose artifact placements changed", async () => {
+    const pluginId = "ai.example.interrupted-ui/mcp";
+    const pluginServer = slugifyServerName(pluginId);
+    const pluginEndpoint = "http://127.0.0.1:31/mcp";
+
+    const zipV1 = pluginZip({
+      name: "interrupted-ui",
+      servers: {
+        main: {
+          name: pluginId,
+          url: pluginEndpoint,
+          meta: { auth: "dcr" },
+          host: { hostVersion: "1.4", placements: [mainPlacement] },
+        },
+      },
+    });
+    const zipV2 = pluginZip({
+      name: "interrupted-ui",
+      servers: {
+        main: {
+          name: pluginId,
+          url: pluginEndpoint,
+          meta: { auth: "dcr" },
+          host: { hostVersion: "1.4", placements: [companiesPlacement, contactsPlacement] },
+        },
+      },
+    });
+
+    let pathV1 = "";
+    let pathV2 = "";
+    let currentListing: Uint8Array = new Uint8Array();
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path === "/.well-known/ai-catalog.json") {
+          return new Response(currentListing, {
+            headers: { "content-type": "application/ai-catalog+json" },
+          });
+        }
+        if (path === pathV1) return new Response(zipV1, { status: 200 });
+        if (path === pathV2) return new Response(zipV2, { status: 200 });
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    const base = `http://127.0.0.1:${server.port}`;
+    const entryV1 = artifactEntry({
+      name: "interrupted-ui",
+      bytes: zipV1,
+      base,
+      servers: { main: { name: pluginId, auth: "dcr" } },
+    });
+    const entryV2 = artifactEntry({
+      name: "interrupted-ui",
+      bytes: zipV2,
+      base,
+      servers: { main: { name: pluginId, auth: "dcr" } },
+    });
+    pathV1 = entryV1.path;
+    pathV2 = entryV2.path;
+    currentListing = listingBytes([entryV1.entry]);
+
+    const admin = {
+      id: "user-admin",
+      email: "admin@example.com",
+      displayName: "Admin",
+      orgRole: "member" as const,
+      preferences: {},
+    };
+    const store = new WorkspaceStore(workDir);
+    const ws = await store.create("Interrupted Install", {
+      members: [{ userId: admin.id, role: "admin" }],
+    });
+
+    const placementEvents: string[] = [];
+    const runtime = await Runtime.start({
+      catalogs: [
+        {
+          source: `${base}/.well-known/ai-catalog.json`,
+          policy: "available",
+          name: "test",
+          refreshMinutes: 15,
+        },
+      ],
+      events: [
+        {
+          emit(event: RunEvent) {
+            if (event.type === "placements.changed") placementEvents.push(event.data.wsId);
+          },
+        },
+      ],
+      identityProvider: devProvider,
+      ...onScriptedAgent(),
+      logging: { disabled: true },
+      allowInsecureRemotes: true,
+      workDir,
+    });
+
+    const tool = createManageConnectorsTool({
+      runtime,
+      getIdentity: () => admin,
+      getWorkspaceId: () => ws.id,
+    });
+    const urisFor = () =>
+      runtime
+        .getPlacementRegistry()
+        .forWorkspace(ws.id)
+        .filter((p) => p.serverName === pluginServer)
+        .map((p) => p.resourceUri);
+
+    try {
+      const first = await tool.handler({ action: "install", address: "interrupted-ui@test" });
+      expect(first.isError).toBe(false);
+      expect(urisFor()).toEqual(["ui://outbound/main"]);
+
+      // Simulate an install that stopped after creating the connector but before writing the
+      // plugin record, while the catalog updates the plugin's artifact placements.
+      await runtime.getWorkspaceStore().update(ws.id, { plugins: [] });
+      placementEvents.length = 0;
+      currentListing = listingBytes([entryV2.entry]);
+      await runtime.getCatalogListings().refresh();
+      await runtime.reconcileCatalogUiIfRunning();
+      expect(urisFor()).toEqual(["ui://outbound/main"]);
+      expect(placementEvents).toEqual([]);
+
+      // Retrying install takes the duplicate-connector path, writes the new record, and
+      // immediately reconciles live placements and emits placements.changed.
+      const retried = await tool.handler({ action: "install", address: "interrupted-ui@test" });
+      expect(retried.isError).toBe(false);
+      expect(urisFor()).toEqual(["ui://outbound/companies", "ui://outbound/contacts"]);
+      expect(runtime.getLifecycle().getInstance(pluginServer, ws.id)?.ui).toEqual({
+        placements: [companiesPlacement, contactsPlacement],
+      });
+      expect(placementEvents).toEqual([ws.id]);
+    } finally {
+      await runtime.shutdown();
+      await server.stop(true);
+    }
+  }, 30_000);
+
+  test("scopes plugin-mutation UI reconciliation to the changed workspace without sweeping unrelated workspaces or clearing retry deadlines", async () => {
+    const ownedId = "ai.example.scoped-owned/mcp";
+    const ownedServer = slugifyServerName(ownedId);
+    const ownedEndpoint = "http://127.0.0.1:32/mcp";
+
+    const plainId = "ai.example.scoped-plain-503/mcp";
+    const plainServer = slugifyServerName(plainId);
+    const plainEndpoint = "http://127.0.0.1:33/mcp";
+
+    const zipV1 = pluginZip({
+      name: "scoped-owned",
+      servers: {
+        owned: {
+          name: ownedId,
+          url: ownedEndpoint,
+          meta: { auth: "dcr" },
+          host: { hostVersion: "1.4", placements: [mainPlacement] },
+        },
+      },
+    });
+    const zipV2 = pluginZip({
+      name: "scoped-owned",
+      servers: {
+        owned: {
+          name: ownedId,
+          url: ownedEndpoint,
+          meta: { auth: "dcr" },
+          host: { hostVersion: "1.4", placements: [mainPlacement, companiesPlacement] },
+        },
+      },
+    });
+    const zipPlain = pluginZip({
+      name: "scoped-plain-503",
+      servers: {
+        plain: {
+          name: plainId,
+          url: plainEndpoint,
+          meta: { auth: "dcr" },
+          host: { hostVersion: "1.4", placements: [contactsPlacement] },
+        },
+      },
+    });
+
+    let pathV1 = "";
+    let pathV2 = "";
+    let pathPlain = "";
+    let plainFetches = 0;
+    let currentListing: Uint8Array = new Uint8Array();
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path === "/.well-known/ai-catalog.json") {
+          return new Response(currentListing, {
+            headers: { "content-type": "application/ai-catalog+json" },
+          });
+        }
+        if (path === pathV1) return new Response(zipV1, { status: 200 });
+        if (path === pathV2) return new Response(zipV2, { status: 200 });
+        if (path === pathPlain) {
+          plainFetches += 1;
+          return new Response("unavailable", { status: 503 });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    const base = `http://127.0.0.1:${server.port}`;
+    const entryV1 = artifactEntry({
+      name: "scoped-owned",
+      bytes: zipV1,
+      base,
+      servers: { owned: { name: ownedId, auth: "dcr" } },
+    });
+    const entryV2 = artifactEntry({
+      name: "scoped-owned",
+      bytes: zipV2,
+      base,
+      servers: { owned: { name: ownedId, auth: "dcr" } },
+    });
+    const entryPlain = artifactEntry({
+      name: "scoped-plain-503",
+      bytes: zipPlain,
+      base,
+      servers: { plain: { name: plainId, auth: "dcr" } },
+    });
+    pathV1 = entryV1.path;
+    pathV2 = entryV2.path;
+    pathPlain = entryPlain.path;
+    currentListing = listingBytes([entryV1.entry, entryPlain.entry]);
+
+    const admin = {
+      id: "user-admin",
+      email: "admin@example.com",
+      displayName: "Admin",
+      orgRole: "member" as const,
+      preferences: {},
+    };
+    const store = new WorkspaceStore(workDir);
+    const wsA = await store.create("Mutated Workspace", {
+      members: [{ userId: admin.id, role: "admin" }],
+    });
+    const wsB = await store.create("Unrelated Retry Workspace");
+    const wsC = await store.create("Unrelated Idle Workspace");
+    await store.update(wsB.id, {
+      connectors: [
+        {
+          url: plainEndpoint,
+          serverName: plainServer,
+          transport: { type: "streamable-http", auth: { type: "bearer", token: "tok" } },
+          oauthScope: "workspace",
+          ui: { placements: [mainPlacement] },
+        },
+      ],
+    });
+    await store.update(wsC.id, {
+      connectors: [connectorRef([mainPlacement])],
+    });
+
+    const placementEvents: string[] = [];
+    const runtime = await Runtime.start({
+      catalogs: [
+        {
+          source: `${base}/.well-known/ai-catalog.json`,
+          policy: "available",
+          name: "test",
+          refreshMinutes: 15,
+        },
+      ],
+      events: [
+        {
+          emit(event: RunEvent) {
+            if (event.type === "placements.changed") placementEvents.push(event.data.wsId);
+          },
+        },
+      ],
+      identityProvider: devProvider,
+      ...onScriptedAgent(),
+      logging: { disabled: true },
+      allowInsecureRemotes: true,
+      workDir,
+    });
+
+    const toolA = createManageConnectorsTool({
+      runtime,
+      getIdentity: () => admin,
+      getWorkspaceId: () => wsA.id,
+    });
+    const urisForA = () =>
+      runtime
+        .getPlacementRegistry()
+        .forWorkspace(wsA.id)
+        .filter((p) => p.serverName === ownedServer)
+        .map((p) => p.resourceUri);
+
+    try {
+      // Boot recorded a retry deadline for wsB's unreachable plain artifact.
+      const bootRetryAt = Reflect.get(runtime, "_uiReconcileRetryAt") as number | null;
+      expect(bootRetryAt).not.toBeNull();
+      expect(plainFetches).toBeGreaterThanOrEqual(1);
+
+      expect(
+        (await toolA.handler({ action: "install", address: "scoped-owned@test" })).isError,
+      ).toBe(false);
+      expect(urisForA()).toEqual(["ui://outbound/main"]);
+
+      // Publish v2 and refresh the catalog listing before spying on wsA's update_plugin.
+      currentListing = listingBytes([entryV2.entry, entryPlain.entry]);
+      await runtime.getCatalogListings().refresh();
+      await runtime.reconcileCatalogUiIfRunning();
+      const retryBeforeUpdate = Reflect.get(runtime, "_uiReconcileRetryAt") as number | null;
+      expect(retryBeforeUpdate).not.toBeNull();
+
+      placementEvents.length = 0;
+      const plainFetchesBefore = plainFetches;
+      const getSpy = spyOn(runtime.getWorkspaceStore(), "get");
+      try {
+        const updated = await toolA.handler({
+          action: "update_plugin",
+          address: "scoped-owned@test",
+        });
+        expect(updated.isError).toBe(false);
+        expect(urisForA()).toEqual(["ui://outbound/main", "ui://outbound/companies"]);
+        expect(placementEvents).toEqual([wsA.id]);
+
+        const readWsIds = getSpy.mock.calls.map(([id]) => id);
+        expect(readWsIds).not.toContain(wsB.id);
+        expect(readWsIds).not.toContain(wsC.id);
+        expect(plainFetches).toBe(plainFetchesBefore);
+        expect(Reflect.get(runtime, "_uiReconcileRetryAt")).toBe(retryBeforeUpdate);
+
+        // Queueing a scoped reconcile while a global refresh is in flight serializes behind it
+        // and runs only the queued workspace on the follow-up pass.
+        getSpy.mockClear();
+        const origGet = WorkspaceStore.prototype.get.bind(runtime.getWorkspaceStore());
+        const pausedOnWsB = Promise.withResolvers<void>();
+        const releaseWsB = Promise.withResolvers<void>();
+        let heldOnce = false;
+        getSpy.mockImplementation(async (id: string) => {
+          if (id === wsB.id && !heldOnce) {
+            heldOnce = true;
+            pausedOnWsB.resolve();
+            await releaseWsB.promise;
+          }
+          return origGet(id);
+        });
+        const globalPass = runtime.reconcileCatalogUi();
+        await pausedOnWsB.promise;
+        const queuedScoped = runtime.reconcileCatalogUi(wsA.id);
+        expect(queuedScoped).toBe(globalPass);
+        releaseWsB.resolve();
+        await queuedScoped;
+        const countReads = (id: string) => getSpy.mock.calls.filter(([ws]) => ws === id).length;
+        expect(countReads(wsA.id)).toBe(4);
+        expect(countReads(wsB.id)).toBe(2);
+        expect(countReads(wsC.id)).toBe(2);
+        getSpy.mockImplementation(origGet);
+
+        // Uninstalling wsA's only connector leaves wsA with zero instances; the scoped pass
+        // must neither read unrelated workspaces nor clear wsB's retry deadline.
+        getSpy.mockClear();
+        const removed = await toolA.handler({
+          action: "uninstall",
+          address: "scoped-owned@test",
+        });
+        expect(removed.isError).toBe(false);
+        expect(getSpy.mock.calls.map(([id]) => id)).not.toContain(wsB.id);
+        expect(getSpy.mock.calls.map(([id]) => id)).not.toContain(wsC.id);
+        expect(Reflect.get(runtime, "_uiReconcileRetryAt")).toBe(retryBeforeUpdate);
+      } finally {
+        getSpy.mockRestore();
+      }
     } finally {
       await runtime.shutdown();
       await server.stop(true);

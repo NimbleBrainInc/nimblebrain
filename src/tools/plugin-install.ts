@@ -143,7 +143,7 @@ function ownerFields(owner: PluginOwner): Record<string, unknown> {
 async function reconcileWorkspaceUi(runtime: Runtime, owner: PluginOwner): Promise<void> {
   if (owner.kind !== "workspace") return;
   try {
-    await runtime.reconcileCatalogUi();
+    await runtime.reconcileCatalogUi(owner.wsId);
   } catch (err) {
     log.warn("[plugins] workspace UI reconcile failed", {
       wsId: owner.wsId,

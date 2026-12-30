@@ -1,16 +1,18 @@
 /**
  * An installed connector's host UI (its placements) comes from the
- * operator catalog at boot and whenever a catalog listing changes, not from the
- * copy its install stored.
+ * operator catalog and installed plugin records at boot, whenever a catalog
+ * listing changes, or whenever an installed plugin's record changes, not from
+ * the copy its install stored.
  *
  * Install copies the catalog entry's `ui` onto the persisted `ConnectorRef`, and
  * nothing rewrote that copy, so a placement the catalog gained after install
  * never reached a workspace that already had the connector. A re-click is a
  * duplicate install and changes nothing; only an uninstall and reinstall did,
  * and for a connector whose uninstall releases vendor state that is not a remedy.
- * The catalog is the source of truth for host shape, so boot and catalog
- * refreshes re-derive `ui` from the catalog entry each installed ref is, by the
- * rule every other catalog grant uses (`bindCatalogEntry`).
+ * The catalog and installed plugin records are the source of truth for host
+ * shape, so boot, catalog refreshes, and plugin record changes re-derive `ui`
+ * from the catalog entry each installed ref is, by the rule every other catalog
+ * grant uses (`bindCatalogEntry`).
  *
  * A connector no catalog entry names keeps its stored `ui`: nothing better is
  * known, and a catalog read that failed must not strip every app from the shell.
