@@ -45,7 +45,7 @@ interface PendingFlow {
   owner: FlowOwner;
   serverName: string;
   timeout: ReturnType<typeof setTimeout>;
-  scopeFallback?: ScopeFallback;
+  fallback?: AuthorizeFallback;
   /** The workspace a personal sign-in was started from, to return to (`setFlowReturnWorkspace`). */
   returnWsId?: string;
   /** The caller's conversation in `returnWsId` to reopen on return (`setFlowReturnWorkspace`). */
@@ -59,15 +59,14 @@ interface PendingFlow {
 }
 
 /**
- * A second authorize request for a flow whose first one asked for scopes the
- * server may refuse. `url` is the same request (state, PKCE challenge, client)
- * with only the connector's own scope; `onUse` tells the initiator the flow now
- * runs on it. Taken at most once, so a refusal of the fallback ends the flow.
+ * A flow's next authorize request after the authorization server refused the
+ * last one with `error` on the redirect: the same request (state, PKCE
+ * challenge, client) without the part that error names, or null when nothing
+ * is left to leave out. A URL it returns is the request the flow now runs on.
+ * The initiator leaves each part out at most once, so a server that refuses
+ * what is left ends the flow.
  */
-export interface ScopeFallback {
-  url: string;
-  onUse: () => void;
-}
+export type AuthorizeFallback = (error: string) => string | null;
 
 /** Leading `state` characters used as a flow's id in errors and logs. */
 const FLOW_ID_CHARS = 8;
@@ -150,7 +149,7 @@ export function register(
   owner: FlowOwner,
   serverName: string,
   ttlMs: number = DEFAULT_FLOW_TTL_MS,
-  scopeFallback?: ScopeFallback,
+  fallback?: AuthorizeFallback,
 ): Promise<AuthorizationResponse> {
   const promise = new Promise<AuthorizationResponse>((resolve, reject) => {
     const timeout = setTimeout(() => {
@@ -174,7 +173,7 @@ export function register(
       serverName,
       timeout,
       bindings: new Set(),
-      ...(scopeFallback ? { scopeFallback } : {}),
+      ...(fallback ? { fallback } : {}),
     });
   });
   // Defensive no-op rejection handler. A caller that awaits / .catches
@@ -277,18 +276,12 @@ export function flowBrowserBindings(state: string): ReadonlySet<string> | null {
 }
 
 /**
- * Take a pending flow's scope fallback: the authorize URL to send the browser
- * to after the server answered `invalid_scope`. Returns it once and never
- * again, so a server that refuses the fallback too gets no further retry.
- * Returns null when the flow is unknown or has no fallback left.
+ * Take a pending flow's fallback for a refusal: the authorize URL to send the
+ * browser to after the server answered `error`. Returns null when the flow is
+ * unknown or has no request left to try for that error.
  */
-export function takeScopeFallback(state: string): string | null {
-  const flow = flows.get(state);
-  const fallback = flow?.scopeFallback;
-  if (!flow || !fallback) return null;
-  delete flow.scopeFallback;
-  fallback.onUse();
-  return fallback.url;
+export function takeFallback(state: string, error: string): string | null {
+  return flows.get(state)?.fallback?.(error) ?? null;
 }
 
 /** Resolve a pending flow by state with the callback's `code` and `iss`. Returns true if found. */

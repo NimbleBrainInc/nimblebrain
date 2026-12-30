@@ -346,13 +346,13 @@ function kernelCalledTools(
  * asked per tool. Listing filters with it and dispatch refuses with it, so the
  * two cannot disagree.
  */
-export interface ConnectorAdmission {
+export interface ToolAdmission {
   /** `serverName` is the connector's source name; `toolName` the bare tool. */
   admits(serverName: string, toolName: string): boolean;
 }
 
 /** The admission of a workspace admin, or of a workspace no connector gates. */
-export const ADMIT_ALL: ConnectorAdmission = { admits: () => true };
+export const ADMIT_ALL: ToolAdmission = { admits: () => true };
 
 /**
  * Drop the workspace tools `admission` refuses from a listing of bare
@@ -361,7 +361,7 @@ export const ADMIT_ALL: ConnectorAdmission = { admits: () => true };
  */
 export function filterAdmittedTools<T extends { name: string }>(
   tools: readonly T[],
-  admission: ConnectorAdmission,
+  admission: ToolAdmission,
 ): T[] {
   if (admission === ADMIT_ALL) return [...tools];
   return tools.filter((t) => {

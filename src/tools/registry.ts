@@ -82,9 +82,10 @@ export class SharedSourceRef implements ToolSource {
  * Routes execute() calls by prefix: "sourceName__toolName".
  */
 /**
- * The connector gate for one call, bound by the Runtime to a workspace and the
- * ambient caller: the `host_only_tool` or `workspace_admin_required` refusal,
- * or `null`.
+ * The access decision for one call (`Runtime.toolCallDenial`), bound by the
+ * Runtime to a workspace and the ambient caller: a kernel tool's
+ * `permission_denied` refusal, a connector's `host_only_tool` or
+ * `workspace_admin_required` refusal, or `null`.
  */
 export type ConnectorAdminDenial = (
   serverName: string,

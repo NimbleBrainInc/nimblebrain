@@ -108,8 +108,12 @@ export function canWriteWorkspaceScoped(
 }
 
 /**
- * Decide whether `identity` may manage `ws`'s membership: list, add, remove,
- * and change the role of its members.
+ * Decide whether `identity` may manage `ws`'s membership (list, add, remove,
+ * and change the role of its members) and rename it.
+ *
+ * A workspace's name, like its roster, is governance rather than content, so
+ * one rule decides both. Its connector list stays with org admins
+ * (`manage_workspaces update` with `connectors`).
  *
  * Membership is access governance, not workspace content, so it is decided at
  * org scope as well as workspace scope: an org admin may manage the
@@ -129,19 +133,13 @@ export function canManageWorkspaceMembers(
   return canWriteWorkspaceScoped(identity, ws);
 }
 
-/**
- * Decide whether `identity` may rename `ws`.
- *
- * A workspace's name, like its roster, is governance rather than content: the
- * workspace's own admins and an org admin decide it, as they decide who
- * belongs. So the rule is `canManageWorkspaceMembers`'. Its connector list stays
- * with org admins (`manage_workspaces update` with `connectors`).
- */
-export function canRenameWorkspace(
-  identity: Pick<UserIdentity, "id" | "orgRole"> | null | undefined,
+/** Whether `identity` has a seat in `ws`, whatever role is on it. */
+export function isSeated(
+  identity: Pick<UserIdentity, "id"> | null | undefined,
   ws: Workspace | null | undefined,
-): WorkspaceWriteDecision {
-  return canManageWorkspaceMembers(identity, ws);
+): boolean {
+  if (!identity || !ws || !Array.isArray(ws.members)) return false;
+  return ws.members.some((m) => m.userId === identity.id);
 }
 
 /**
@@ -159,8 +157,6 @@ export function canReadWorkspaceMembers(
   if (!identity) return { allowed: false, reason: "Not authenticated" };
   if (!ws) return { allowed: false, reason: "Workspace not found" };
   if (ORG_ADMIN_ROLES.has(identity.orgRole)) return { allowed: true };
-  if (Array.isArray(ws.members) && ws.members.some((m) => m.userId === identity.id)) {
-    return { allowed: true };
-  }
+  if (isSeated(identity, ws)) return { allowed: true };
   return { allowed: false, reason: `Not a member of workspace "${ws.id}"` };
 }

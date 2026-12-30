@@ -7,7 +7,7 @@ import {
   register,
   rejectFlow,
   resolveWithCode,
-  takeScopeFallback,
+  takeFallback,
 } from "../../src/tools/oauth-flow-registry.ts";
 
 const WS = { kind: "workspace", wsId: "ws_0076759dbbe19fcc" } as const;
@@ -114,25 +114,26 @@ describe("oauth-flow-registry", () => {
     // our positive signal here.
   });
 
-  it("a scope fallback is taken once, tells the initiator, and leaves the flow pending", async () => {
-    let used = 0;
-    const p = register("state-fallback", WS, "srv", DEFAULT_FLOW_TTL_MS, {
-      url: "https://as.example/authorize?scope=mcp",
-      onUse: () => used++,
+  it("a fallback answers the refusal it is asked about and leaves the flow pending", async () => {
+    const asked: string[] = [];
+    const p = register("state-fallback", WS, "srv", DEFAULT_FLOW_TTL_MS, (error) => {
+      asked.push(error);
+      return error === "invalid_scope" ? "https://as.example/authorize?scope=mcp" : null;
     });
-    expect(takeScopeFallback("state-fallback")).toBe("https://as.example/authorize?scope=mcp");
-    expect(used).toBe(1);
-    // A second refusal gets no further retry.
-    expect(takeScopeFallback("state-fallback")).toBeNull();
-    expect(used).toBe(1);
+    expect(takeFallback("state-fallback", "invalid_scope")).toBe(
+      "https://as.example/authorize?scope=mcp",
+    );
+    // The initiator decides what is left to try; a refusal it has no request for gets none.
+    expect(takeFallback("state-fallback", "access_denied")).toBeNull();
+    expect(asked).toEqual(["invalid_scope", "access_denied"]);
     // The flow itself carries on with the same state.
     expect(resolveWithCode("state-fallback", "the-code")).toBe(true);
     await expect(p).resolves.toEqual({ code: "the-code" });
   });
 
-  it("a flow with no scope fallback, or no flow, has none to take", () => {
+  it("a flow with no fallback, or no flow, has none to take", () => {
     register("state-plain", WS, "srv");
-    expect(takeScopeFallback("state-plain")).toBeNull();
-    expect(takeScopeFallback("unknown-state")).toBeNull();
+    expect(takeFallback("state-plain", "invalid_scope")).toBeNull();
+    expect(takeFallback("unknown-state", "invalid_scope")).toBeNull();
   });
 });

@@ -54,8 +54,8 @@ import { collectActivatableSkills, toCatalogEntries } from "../../skills/catalog
 import { parseSkillContent } from "../../skills/loader.ts";
 import { partitionSkillsByRole } from "../../skills/select.ts";
 import {
-  defineInProcessApp,
-  type InProcessTool,
+  defineKernelApp,
+  type KernelTool,
   READ_ONLY,
   type ToolErrorResult,
   type ToolSuccessResult,
@@ -121,9 +121,10 @@ export type ComposeResponse = Omit<ComposeEffectiveContextOutput, "layers"> & {
  * tool returns the composition synthetically per call.
  */
 export function createComposeSource(runtime: Runtime, eventSink: EventSink): McpSource {
-  const tools: InProcessTool[] = [
+  const tools: KernelTool[] = [
     typedTool({
       name: "effective_context",
+      requires: "seat",
       annotations: READ_ONLY,
       description: COMPOSE_DESCRIPTION,
       inputSchema: ComposeEffectiveContextInput,
@@ -170,6 +171,7 @@ export function createComposeSource(runtime: Runtime, eventSink: EventSink): Mcp
     }),
     typedTool({
       name: "assembled_context",
+      requires: "seat",
       annotations: READ_ONLY,
       description: ASSEMBLED_CONTEXT_DESCRIPTION,
       inputSchema: ComposeAssembledContextInput,
@@ -197,7 +199,7 @@ export function createComposeSource(runtime: Runtime, eventSink: EventSink): Mcp
     }),
   ];
 
-  return defineInProcessApp(
+  return defineKernelApp(
     {
       name: COMPOSE_SOURCE_NAME,
       version: "1.0.0",

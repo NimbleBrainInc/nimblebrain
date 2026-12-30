@@ -163,6 +163,8 @@ A change reaches a visitor on their next page load once that minute of cache has
 
 ## Changes and OAuth consent screens
 
+A connection that registers its own OAuth client names it `<name> - <workspace name>`, keeping only letters, digits, spaces and hyphens, because some vendors refuse a registration whose name holds anything else. A `name` of `Acme, Inc.` registers as `Acme Inc`.
+
 <Aside type="caution">
 Connector vendors keep the name, homepage and logo they received when a connection first registered its OAuth client. After setting or changing `brand`, an existing connection keeps showing the old values on the vendor's consent screen until it is disconnected and connected again. New connections register with the new values.
 </Aside>

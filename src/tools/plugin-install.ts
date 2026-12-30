@@ -89,10 +89,13 @@ import {
 } from "../skills/managed-skills.ts";
 import { keyedChain } from "../workspace/serialize.ts";
 
+/** The acts on a plugin that are admitted one by one. */
+export type PluginAct = "install" | "update" | "uninstall";
+
 /** What plugin install needs from the connector install path, for one owner. */
 export interface ConnectorOps {
-  /** Null when the caller may install for and remove from `owner`, else the refusal. */
-  admit(owner: PluginOwner): Promise<ToolResult | null>;
+  /** Null when the caller may take `act` on a plugin of `owner`, else the refusal. */
+  admit(owner: PluginOwner, act: PluginAct): Promise<ToolResult | null>;
   /** The owner's connection named `serverName`, when it has one. */
   existing(owner: PluginOwner, serverName: string): Promise<ConnectorRef | null>;
   /**
@@ -353,7 +356,7 @@ async function installPluginNow(
   owner: PluginOwner,
   address: string,
 ): Promise<ToolResult> {
-  const refused = await ctx.ops.admit(owner);
+  const refused = await ctx.ops.admit(owner, "install");
   if (refused) return refused;
   const entry = await findListedEntry(ctx.runtime, address);
   if (!entry) {
@@ -510,7 +513,7 @@ async function uninstallPluginNow(
   address: string,
   opts: { asReconcile?: boolean },
 ): Promise<ToolResult> {
-  const refused = await ctx.ops.admit(owner);
+  const refused = await ctx.ops.admit(owner, "uninstall");
   if (refused) return refused;
   const store = ctx.runtime.getPluginRecords();
   const records = await store.list(owner);
@@ -567,7 +570,7 @@ async function updatePluginNow(
   owner: PluginOwner,
   address: string,
 ): Promise<ToolResult> {
-  const refused = await ctx.ops.admit(owner);
+  const refused = await ctx.ops.admit(owner, "update");
   if (refused) return refused;
   const store = ctx.runtime.getPluginRecords();
   const records = await store.list(owner);

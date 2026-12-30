@@ -250,7 +250,7 @@ export class IdentityToolRouter implements ToolRouter {
 
     const denied =
       (await this.connectorPermissionDenial(routed, sourcePrefix, bareToolName)) ??
-      (await this.connectorAdminDenial(routed, sourcePrefix, bareToolName, call.input));
+      (await this.toolCallDenial(routed, sourcePrefix, bareToolName, call.input));
     if (denied) return denied;
 
     // Restamp the per-call workspace from the ROUTED namespace, not ambient
@@ -292,22 +292,23 @@ export class IdentityToolRouter implements ToolRouter {
   }
 
   /**
-   * Connector gate (`lifecycle` handlers, `adminTools`), beside the
-   * `disallow` gate. Only a workspace route is checked: a personal connector acts on its owner's own
+   * The access decision (a kernel tool's stated requirement; a connector's
+   * `lifecycle` handlers and `adminTools`), beside the `disallow` gate. Only a
+   * workspace route is checked: a personal connector acts on its owner's own
    * account, and a kernel identity source keeps its own gates.
    *
    * The principal is the router's own `identityId` — the chat user, a
    * task's owner, or an unattended dispatch's principal — the identity
    * the wall already commits this router to, not whatever is ambient.
    */
-  private async connectorAdminDenial(
+  private async toolCallDenial(
     routed: RoutedToolCall,
     sourcePrefix: string,
     bareToolName: string,
     input: Record<string, unknown>,
   ): Promise<ToolResult | null> {
-    if (routed.kind !== "workspace" || !this.runtime.connectorAdminDenial) return null;
-    return this.runtime.connectorAdminDenial(
+    if (routed.kind !== "workspace" || !this.runtime.toolCallDenial) return null;
+    return this.runtime.toolCallDenial(
       routed.context.workspaceId,
       { id: this.identityId },
       sourcePrefix,

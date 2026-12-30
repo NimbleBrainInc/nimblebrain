@@ -25,8 +25,8 @@ import { textContent } from "../../run/content-helpers.ts";
 import type { EventSink } from "../../run/types.ts";
 import type { Runtime } from "../../runtime/runtime.ts";
 import {
-  defineInProcessApp,
-  type InProcessTool,
+  defineKernelApp,
+  type KernelTool,
   READ_ONLY,
   type ToolErrorResult,
   type TypedToolResult,
@@ -140,9 +140,10 @@ function fail(message: string): ToolErrorResult {
 }
 
 export function createUsageSource(runtime: Runtime, eventSink: EventSink): McpSource {
-  const tools: InProcessTool[] = [
+  const tools: KernelTool[] = [
     typedTool({
       name: "report",
+      requires: { org: "org-admin", user: "caller" },
       annotations: READ_ONLY,
       description: USAGE_REPORT_DESCRIPTION,
       meta: { ...WORKSPACE_OPTIONAL_META },
@@ -219,7 +220,7 @@ export function createUsageSource(runtime: Runtime, eventSink: EventSink): McpSo
   // — neither carried the unpriced caveat or the sessions split the page
   // gained, and nothing failed when they fell behind. See the ledger's
   // one-reader merge bar.
-  return defineInProcessApp(
+  return defineKernelApp(
     {
       name: "usage",
       version: "1.0.0",

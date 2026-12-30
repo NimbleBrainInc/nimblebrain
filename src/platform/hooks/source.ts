@@ -26,8 +26,8 @@ import { buildHookUrl } from "../../hooks/token.ts";
 import type { EventSink } from "../../run/types.ts";
 import type { Runtime } from "../../runtime/runtime.ts";
 import {
-  defineInProcessApp,
-  type InProcessTool,
+  defineKernelApp,
+  type KernelTool,
   type ToolErrorResult,
   type ToolSuccessResult,
   type TypedToolResult,
@@ -154,9 +154,10 @@ async function rotate(
 }
 
 export function createHooksSource(runtime: Runtime, eventSink: EventSink): McpSource {
-  const tools: InProcessTool[] = [
+  const tools: KernelTool[] = [
     typedTool({
       name: "list_webhooks",
+      requires: "workspace:manage",
       description:
         "Every inbound delivery URL this workspace holds, with the address itself, " +
         "which connector and vendor it is for, when it was created and last rotated. " +
@@ -196,6 +197,7 @@ export function createHooksSource(runtime: Runtime, eventSink: EventSink): McpSo
     }),
     typedTool({
       name: "rotate_webhook",
+      requires: "workspace:manage",
       description:
         "Replace one stream's delivery URL and hand the new one to the connector, " +
         "which re-registers it with the vendor. The previous URL keeps working for a " +
@@ -219,7 +221,7 @@ export function createHooksSource(runtime: Runtime, eventSink: EventSink): McpSo
     }),
   ];
 
-  return defineInProcessApp(
+  return defineKernelApp(
     {
       name: HOOKS_SOURCE_NAME,
       version: "0.1.0",

@@ -4,7 +4,6 @@ import type { OrgRole } from "../../../src/identity/types.ts";
 import {
   canManageWorkspaceMembers,
   canReadWorkspaceMembers,
-  canRenameWorkspace,
   canWriteWorkspaceScoped,
 } from "../../../src/workspace/authz.ts";
 import type { Workspace, WorkspaceRole } from "../../../src/workspace/types.ts";
@@ -145,17 +144,5 @@ describe("canReadWorkspaceMembers", () => {
     // biome-ignore lint/plugin/double-cast: a stored workspace record with no members, claimed as a Workspace, which requires them
     const malformed = { ...ws, members: undefined } as unknown as Workspace;
     expect(canReadWorkspaceMembers(identity("u1"), malformed).allowed).toBe(false);
-  });
-});
-
-describe("canRenameWorkspace", () => {
-  test("allows a workspace admin member and an org admin; denies a plain member", () => {
-    const ws = workspace([
-      { userId: "u1", role: "admin" },
-      { userId: "u2", role: "member" },
-    ]);
-    expect(canRenameWorkspace(identity("u1"), ws)).toEqual({ allowed: true });
-    expect(canRenameWorkspace(identity("org", "admin"), ws)).toEqual({ allowed: true });
-    expect(canRenameWorkspace(identity("u2"), ws).allowed).toBe(false);
   });
 });

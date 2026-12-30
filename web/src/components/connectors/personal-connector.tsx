@@ -1,16 +1,14 @@
-import { useState } from "react";
 import type { Plugin } from "../../_generated/platform-schemas/plugins";
 import {
   initiateComposioIdentityConnect,
   initiateIdentityConnect,
   type PersonalConnector,
 } from "../../api/client";
-import { ToolPermissionsTable } from "./ToolPermissionsTable";
 
 /**
  * The parts of a personal connector's page that Profile → Connectors and a
- * personal plugin's page both show: its Connect route, its tool permissions,
- * and what Sign out and Remove say they do.
+ * personal plugin's page both show: its Connect route, and what Sign out and
+ * Remove say they do.
  */
 
 /**
@@ -104,44 +102,5 @@ export function PanelHeading({ title, hint }: { title: string; hint: string }) {
       </h2>
       <p className="mt-1 text-xs text-muted-foreground">{hint}</p>
     </div>
-  );
-}
-
-/**
- * The connector's tool policy — the viewer's own (`scope: "identity"`), so they
- * may always change it. Listing tools starts a cold connector, so the table
- * mounts only when asked for, and replaces this stand-in heading in place.
- */
-export function PersonalToolPermissionsSection({
-  serverName,
-  name,
-  connected,
-}: {
-  serverName: string;
-  name: string;
-  connected: boolean;
-}) {
-  const [showing, setShowing] = useState(false);
-  if (connected && showing) {
-    return <ToolPermissionsTable serverName={serverName} scope="identity" canManage />;
-  }
-  return (
-    <section className="flex items-start justify-between gap-3">
-      <PanelHeading
-        title="Tool permissions"
-        hint={
-          connected ? "Choose which tools the agent can call." : `Connect ${name} to see its tools.`
-        }
-      />
-      {connected ? (
-        <button
-          type="button"
-          onClick={() => setShowing(true)}
-          className="text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-        >
-          Show tools
-        </button>
-      ) : null}
-    </section>
   );
 }

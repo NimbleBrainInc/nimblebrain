@@ -28,7 +28,7 @@ import type { ToolResult } from "../run/types.ts";
 import type { Runtime } from "../runtime/runtime.ts";
 import { expandsFrom } from "../util/uri-template.ts";
 import { isIdentitySource } from "./identity-sources.ts";
-import type { InProcessTool } from "./in-process-app.ts";
+import type { KernelTool } from "./in-process-app.ts";
 import { McpSource } from "./mcp-source.ts";
 
 export const OPEN_APP_TOOL = "open_app";
@@ -203,9 +203,10 @@ function openAppByName(placements: readonly PlacementEntry[], app: string): Tool
   );
 }
 
-export function createOpenAppTool(runtime: Runtime): InProcessTool {
+export function createOpenAppTool(runtime: Runtime): KernelTool {
   return {
     name: OPEN_APP_TOOL,
+    requires: "seat",
     description:
       "Open something on the user's screen. Pass `uri` for what a resource URI names: a record (its app's tool results often carry a `uri`), a file (`files://<id>`) or a conversation (`conversation://<id>`). Pass `app` to open an app at its home, by the name the sidebar shows (\"People\").",
     inputSchema: {

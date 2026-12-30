@@ -18,7 +18,7 @@ import { isDisallowed, type PermissionOwner, type PermissionStore } from "./perm
  * local tool (no source prefix).
  *
  * The connector gate is its sibling, not part of it: a workspace-routed
- * connector tool also passes `Runtime.connectorAdminDenial` (the catalog's
+ * connector tool also passes `Runtime.toolCallDenial` (the catalog's
  * `lifecycle` handlers, `./host-only-tools.ts`, and `adminTools`,
  * `./admin-tools.ts`) at each of these doors. The two take different inputs —
  * a policy owner here, membership and the catalog there — and the personal

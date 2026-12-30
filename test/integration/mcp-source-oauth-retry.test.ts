@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Server, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
-import { resolveWithCode, takeScopeFallback } from "../../src/tools/oauth-flow-registry.ts";
+import { resolveWithCode, takeFallback } from "../../src/tools/oauth-flow-registry.ts";
 import { WorkspaceOAuthProvider } from "../../src/tools/workspace-oauth-provider.ts";
 import {
   installTestCredentialStore,
@@ -34,10 +34,18 @@ const CALLBACK = "http://localhost:27247/v1/mcp-auth/callback";
 interface MockOAuthMcpServer {
   port: number;
   url: string;
-  /** The account the next sign-in authenticates as, for an `oidc` server. */
+  /** The account the person signs in as when the server asks for credentials, for an `oidc` server. */
   account: { sub: string; email: string };
+  /**
+   * The account the browser is already signed in as at the server, or null. A
+   * request that does not ask for a fresh login (`prompt` has no `login`) is
+   * answered as this account without asking for credentials.
+   */
+  session: { sub: string; email: string } | null;
   /** The `scope` of each authorize request, in order. */
   authorizeScopes: Array<string | null>;
+  /** The `prompt` of each authorize request, in order. */
+  authorizePrompts: Array<string | null>;
   stop: () => void;
 }
 
@@ -51,17 +59,32 @@ interface MockOAuthMcpServer {
  * answering `invalid_scope` on the redirect, while its userinfo endpoint
  * answers any token. `resourceScopes`: what the resource's own metadata names.
  *
+ * `refusesPrompt`: the server answers `invalid_request` on the redirect to a
+ * request whose `prompt` carries this value.
+ *
  * `iss`: the authorization server follows RFC 9207 — its metadata advertises
  * `authorization_response_iss_parameter_supported` and its redirect carries
  * `iss`, the way Notion's hosted MCP server does.
  */
 function startMockOAuthMcpServer(
-  opts: { oidc?: boolean; refuses?: string; resourceScopes?: string[]; iss?: boolean } = {},
+  opts: {
+    oidc?: boolean;
+    refuses?: string;
+    refusesPrompt?: string;
+    resourceScopes?: string[];
+    iss?: boolean;
+  } = {},
 ): MockOAuthMcpServer {
-  const ISSUED = new Map<string, { code: string; scope: string }>(); // client_id → code
+  type Account = { sub: string; email: string };
+  // client_id → code. `session` is set when the browser's session answered the request.
+  const ISSUED = new Map<string, { code: string; scope: string; session?: Account }>();
   const VALID_TOKENS = new Map<string, { scope: string; sub: string; email: string }>();
   const authorizeScopes: Array<string | null> = [];
-  const mock = { account: { sub: "user-a", email: "a@example.com" } };
+  const authorizePrompts: Array<string | null> = [];
+  const mock: { account: Account; session: Account | null } = {
+    account: { sub: "user-a", email: "a@example.com" },
+    session: null,
+  };
   const transports: WebStandardStreamableHTTPServerTransport[] = [];
   const servers: Server[] = [];
 
@@ -153,14 +176,26 @@ function startMockOAuthMcpServer(
         const redirectUri = url.searchParams.get("redirect_uri") ?? CALLBACK;
         const code = `mock-code-${Math.random().toString(36).slice(2, 10)}`;
         const scope = url.searchParams.get("scope");
+        const prompt = url.searchParams.get("prompt");
         authorizeScopes.push(scope);
-        if (opts.refuses && scope?.split(" ").includes(opts.refuses)) {
+        authorizePrompts.push(prompt);
+        const refuse = (error: string): Response => {
           const refused = new URL(redirectUri);
-          refused.searchParams.set("error", "invalid_scope");
+          refused.searchParams.set("error", error);
           refused.searchParams.set("state", state);
           return new Response(null, { status: 302, headers: { location: refused.toString() } });
+        };
+        const prompts = prompt?.split(" ") ?? [];
+        if (opts.refusesPrompt && prompts.includes(opts.refusesPrompt)) {
+          return refuse("invalid_request");
         }
-        ISSUED.set(clientId, { code, scope: scope ?? "" });
+        if (opts.refuses && scope?.split(" ").includes(opts.refuses)) {
+          return refuse("invalid_scope");
+        }
+        // A live browser session answers for the person unless the request
+        // asks for a fresh login; otherwise they sign in as `account`.
+        const session = mock.session && !prompts.includes("login") ? mock.session : undefined;
+        ISSUED.set(clientId, { code, scope: scope ?? "", ...(session ? { session } : {}) });
         const target = new URL(redirectUri);
         target.searchParams.set("code", code);
         target.searchParams.set("state", state);
@@ -181,7 +216,7 @@ function startMockOAuthMcpServer(
           return Response.json({ error: "invalid_grant" }, { status: 400 });
         }
         const access = `mock-token-${Math.random().toString(36).slice(2, 10)}`;
-        VALID_TOKENS.set(access, { scope: issued.scope, ...mock.account });
+        VALID_TOKENS.set(access, { scope: issued.scope, ...(issued.session ?? mock.account) });
         return Response.json({
           access_token: access,
           token_type: "Bearer",
@@ -227,7 +262,14 @@ function startMockOAuthMcpServer(
     set account(account) {
       mock.account = account;
     },
+    get session() {
+      return mock.session;
+    },
+    set session(session) {
+      mock.session = session;
+    },
     authorizeScopes,
+    authorizePrompts,
     stop: () => {
       for (const t of transports) t.close?.();
       for (const s of servers) s.close?.();
@@ -541,13 +583,13 @@ describe("McpSource — OAuth retry path", () => {
 
   /**
    * Connect through the browser flow, as the callback route drives it: a
-   * redirect that answers `invalid_scope` goes on to the flow's fallback.
+   * redirect that answers with a refusal goes on to the flow's fallback for it.
    */
   const connectInteractively = async (
     serverName: string,
   ): Promise<{ provider: WorkspaceOAuthProvider; offered: string[] }> => {
     const pending = Promise.withResolvers<string>();
-    // Each authorize URL the connection offers, as Connect would hand it out.
+    // Each authorize URL the provider reports (`onInteractiveAuthRequired`).
     const offered: string[] = [];
     const provider = new WorkspaceOAuthProvider({
       owner: { type: "workspace", wsId: "ws_0076759dbbe19fcc" },
@@ -572,9 +614,10 @@ describe("McpSource — OAuth retry path", () => {
       const redirect = await fetch(authorize, { redirect: "manual" });
       const callback = new URL(redirect.headers.get("location") ?? "");
       const state = callback.searchParams.get("state") ?? "";
-      if (callback.searchParams.get("error") === "invalid_scope") {
-        const fallback = takeScopeFallback(state);
-        if (!fallback) throw new Error("invalid_scope with no fallback left");
+      const error = callback.searchParams.get("error");
+      if (error) {
+        const fallback = takeFallback(state, error);
+        if (!fallback) throw new Error(`${error} with no fallback left`);
         authorize = fallback;
         continue;
       }
@@ -595,7 +638,7 @@ describe("McpSource — OAuth retry path", () => {
 
     // Once with the identity scopes, once with the connector's own scope only.
     expect(server.authorizeScopes).toEqual(["mcp openid email", "mcp"]);
-    // Connect again during the flow resumes the request the server accepts.
+    // The provider reports the request the server accepts.
     expect(new URL(offered.at(-1) ?? "").searchParams.get("scope")).toBe("mcp");
     expect((await provider.tokens())?.access_token).toStartWith("mock-token-");
     expect(await provider.identity()).toBeNull();
@@ -623,5 +666,62 @@ describe("McpSource — OAuth retry path", () => {
 
     expect(server.authorizeScopes).toEqual(["mcp openid email", "mcp openid"]);
     expect(await provider.identity()).toEqual({ sub: "user-a", email: "a@example.com" });
+  }, 15_000);
+
+  it("signing in again after a sign-out asks for a fresh login, so the person can change accounts", async () => {
+    server.stop();
+    server = startMockOAuthMcpServer({ oidc: true });
+
+    const first = await connectInteractively("changes-account");
+    expect(await first.provider.identity()).toEqual({ sub: "user-a", email: "a@example.com" });
+    // The browser stays signed in as user-a at the server, which nothing here can end.
+    server.session = { sub: "user-a", email: "a@example.com" };
+
+    await first.provider.revokeAndDeleteTokens({ connectorUrl: server.url });
+    // At the server's sign-in, the person now enters another account.
+    server.account = { sub: "user-b", email: "b@example.com" };
+    const second = await connectInteractively("changes-account");
+
+    expect(server.authorizePrompts).toEqual(["login", "login"]);
+    expect(await second.provider.identity()).toEqual({ sub: "user-b", email: "b@example.com" });
+  }, 15_000);
+
+  it("a server that refuses the fresh login still signs in, on its own session", async () => {
+    server.stop();
+    server = startMockOAuthMcpServer({ oidc: true, refusesPrompt: "login" });
+    server.session = { sub: "user-a", email: "a@example.com" };
+
+    const { provider, offered } = await connectInteractively("refuses-login");
+
+    expect(server.authorizePrompts).toEqual(["login", null]);
+    // The provider reports the request the server accepts.
+    expect(new URL(offered.at(-1) ?? "").searchParams.has("prompt")).toBe(false);
+    expect(await provider.identity()).toEqual({ sub: "user-a", email: "a@example.com" });
+  }, 15_000);
+
+  it("a server that refuses the fresh login and the identity scopes still signs in", async () => {
+    server.stop();
+    server = startMockOAuthMcpServer({ oidc: true, refuses: "openid", refusesPrompt: "login" });
+
+    const { provider } = await connectInteractively("refuses-both");
+
+    expect(server.authorizePrompts).toEqual(["login", null, null]);
+    expect(server.authorizeScopes).toEqual(["mcp openid email", "mcp openid email", "mcp"]);
+    expect((await provider.tokens())?.access_token).toStartWith("mock-token-");
+  }, 15_000);
+
+  it("the scope fallback keeps the fresh login", async () => {
+    server.stop();
+    server = startMockOAuthMcpServer({ oidc: true, refuses: "openid" });
+
+    await connectInteractively("keeps-login");
+
+    expect(server.authorizePrompts).toEqual(["login", "login"]);
+  }, 15_000);
+
+  it("a server that does no OpenID Connect is not asked for a fresh login", async () => {
+    await connectInteractively("plain-oauth");
+
+    expect(server.authorizePrompts).toEqual([null]);
   }, 15_000);
 });

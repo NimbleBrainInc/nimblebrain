@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { IdentityContext } from "../../../src/identity/context.ts";
 import type { UnattendedDispatchRuntime } from "../../../src/orchestrator/unattended-dispatch.ts";
 import { dispatchUnattended } from "../../../src/orchestrator/unattended-dispatch.ts";
+import { kernelToolDenial } from "../../../src/permissions/kernel-requirement.ts";
 import { PermissionStore } from "../../../src/permissions/permission-store.ts";
 import type { EventSink, RunEvent, ToolResult } from "../../../src/run/types.ts";
 import { getRequestContext, type RequestContext } from "../../../src/runtime/request-context.ts";
@@ -83,6 +84,8 @@ interface StubOpts {
   sinkThrows?: boolean;
   /** Wire names a bound contract marks `unattended: "refused"`. */
   refused?: ReadonlySet<string>;
+  /** The access decision's answer for every workspace tool call. */
+  toolCallDenial?: () => ToolResult | null;
 }
 
 function makeStubRuntime(opts: StubOpts): UnattendedDispatchRuntime {
@@ -123,6 +126,7 @@ function makeStubRuntime(opts: StubOpts): UnattendedDispatchRuntime {
       return new IdentityContext({ userId: identityId, workDir: opts.workDir });
     },
     ...(opts.permissions ? { getPermissionStore: () => opts.permissions } : {}),
+    ...(opts.toolCallDenial ? { toolCallDenial: async () => opts.toolCallDenial?.() ?? null } : {}),
     async listToolsForWorkspace() {
       return [];
     },
@@ -354,6 +358,47 @@ describe("dispatchUnattended — connector gates", () => {
     expect(res.outcome).toBe("denied");
     expect(res.classification).toBe("tool_permission_denied");
     expect(crm.calls).toHaveLength(0);
+  });
+
+  // A kernel tool's stated requirement is a gate like the ones above. Read as
+  // a failed tool, a delivery would be tried again though nothing can change.
+  test("denies a kernel tool whose stated requirement the principal does not meet", async () => {
+    const hooks = makeSpySource("hooks");
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [hooks]]]),
+      toolCallDenial: () => kernelToolDenial("hooks", "list_webhooks", ["workspace:manage"]),
+    });
+
+    const res = await call(runtime, "hooks__list_webhooks");
+
+    expect(res.outcome).toBe("denied");
+    expect(res.classification).toBe("tool_permission_denied");
+    expect(res.error).toContain("workspace:manage");
+    expect(hooks.calls).toHaveLength(0);
+  });
+
+  // A handler answers the same code when it asks the row its call comes under.
+  test("denies a call the tool's own handler refuses for a missing permission", async () => {
+    const nb = makeSpySource("nb", {
+      result: {
+        content: [{ type: "text", text: "Only a workspace admin can do this." }],
+        isError: true,
+        structuredContent: { error: "permission_denied" },
+      },
+    });
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [nb]]]),
+    });
+
+    const res = await call(runtime, "nb__set_thing");
+
+    expect(res.outcome).toBe("denied");
+    expect(res.classification).toBe("tool_permission_denied");
+    expect(nb.calls).toHaveLength(1);
   });
 });
 

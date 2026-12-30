@@ -1491,10 +1491,10 @@ async function executeWorkspaceToolCall(
 }
 
 /**
- * The connector gates a workspace tool call passes before it runs: the
- * operator's permission policy, then the connector gate (`lifecycle` handlers,
- * `adminTools`) against the workspace this URL is bound to and the request's
- * identity.
+ * The gates a workspace tool call passes before it runs: the operator's
+ * permission policy, then the access decision (a kernel tool's stated
+ * requirement; a connector's `lifecycle` handlers and `adminTools`) against
+ * the workspace this URL is bound to and the request's identity.
  */
 async function connectorGateDenial(
   runtime: Runtime,
@@ -1516,7 +1516,7 @@ async function connectorGateDenial(
     input: (args ?? {}) as Record<string, unknown>,
     caller: appSource ? "app" : "mcp",
   } as const;
-  return runtime.connectorAdminDenial(wsId, requestCtx.identity, sourceName, localName, call);
+  return runtime.toolCallDenial(wsId, requestCtx.identity, sourceName, localName, call);
 }
 
 /**
@@ -1599,7 +1599,7 @@ async function assertAppMayCall(
   const tools = await runtime.listToolsForWorkspace(wsId, identityId);
   const tool = tools.find((t) => t.name === name);
   if (!tool) {
-    const denied = await runtime.connectorAdminDenial(
+    const denied = await runtime.toolCallDenial(
       wsId,
       { id: identityId },
       appSource,

@@ -23,7 +23,7 @@ src/platform/
   types.ts              PlatformToolContext
   schemas/              TypeBox tool contracts, one module per app (§2)
   <app>/
-    source.ts           defineInProcessApp — the app's MCP server
+    source.ts           defineKernelApp — the app's MCP server
     ui-resource.ts      reads ui/dist/index.html for the `ui://` resource
     ui/                 its own Vite package (package.json, bun.lock, dist)
     *.ts                whatever the tools are implemented on
@@ -49,7 +49,7 @@ binds (`packages/conversations`, `src/plugins/AGENTS.md`), and the kernel reache
 it through its contract. A capability a deployment may replace or turn off is a
 plugin, not a directory here.
 
-An app's placements are the `placements:` array passed to `defineInProcessApp`,
+An app's placements are the `placements:` array passed to `defineKernelApp`,
 and that is the only copy the runtime reads. Do not add a `manifest.json`
 restating them in `ai.nimblebrain/host` form: nothing loads one, so it only
 drifts.
@@ -58,20 +58,22 @@ drifts.
 
 ---
 
-## 1. Four contract invariants
+## 1. Five contract invariants
 
-Every platform tool MUST satisfy these four. The schema-shape lint
+Every platform tool MUST satisfy these five. The schema-shape lint
 (`test/unit/platform/schema-shape.test.ts`) enforces parts of (1) and
 (2) automatically; the rest is discipline plus PR review.
 
 ### 1.1 MCP-native
 
-Every source is built with `defineInProcessApp` from
+Every source is built with `defineKernelApp` from
 `src/tools/in-process-app.ts`. The factory returns an `McpSource` backed by
 a real MCP `Server` over `InMemoryTransport`. Tools surface via standard
 `tools/list` / `tools/call` — byte-identical to a subprocess MCP server.
 
-- DO build sources via `defineInProcessApp({ name, version, tools, ... })`.
+- DO build sources via `defineKernelApp({ name, version, tools, ... })`.
+  It is `defineInProcessApp` for the kernel's own sources: it takes only
+  tools that state what a call needs (§1.5).
 - DO NOT create platform-only registries, custom dispatch paths, or fields
   that exist only on the internal API surface and not on `/mcp`.
 - DO NOT bypass the registry to expose tools "just to the web shell."
@@ -195,6 +197,37 @@ The cost of doing this once per domain: one extra file. The cost of not
 doing it: connector install loses connector-contributed schedules, CLI pause/
 resume silently no-ops, and the tool surface accumulates operator fields
 to "make it work" — exactly what (1.4) forbids.
+
+### 1.5 Every tool states what a call needs
+
+A kernel tool carries `requires` (`KernelTool`, `src/tools/in-process-app.ts`):
+what a call needs of its caller (ADR-0092), in the vocabulary of
+`src/permissions/kernel-requirement.ts`. The field is required, so a tool
+cannot be served without an answer, and it never goes on the wire.
+
+- One act, one answer: `requires: "seat"`.
+- A tool with an `action` argument gives one answer per action, in a table
+  typed against the action list the schema's `enum` is built from, so a new
+  action does not compile until it has an answer
+  (`MANAGE_CONNECTORS_REQUIRES`).
+- An action whose answer turns on its arguments or on what the handler finds
+  gives one answer per case, named for what the handler tells apart
+  (`install: { catalog, byUrl, personal }`).
+- A gate that asks for a permission reads it from the table
+  (`holds(ws, identity, REQUIRES.set_secret)`), never a second literal.
+- `readOnlyHint` and the other annotations are hints to a client. They
+  decide nothing about who may call.
+- **The doors ask it** (`Runtime.toolCallDenial`, `src/runtime/AGENTS.md`). A
+  tool with one answer is decided there, in the workspace the call is made
+  in, and left out of the listing of a caller it would refuse; so one answer
+  means the tool acts on that workspace and nowhere else. A tool that acts
+  on a workspace it finds (an argument, a path) states a table, and its
+  handler asks the row the call comes under. A tool marked workspace-optional
+  states `caller`, `org-admin` or a table, never one answer about a workspace.
+
+`test/unit/permissions/kernel-requirements.test.ts` lists every tool, action
+and case of every kernel source with its answer. Adding one, or changing an
+answer, changes that table in the same PR, where a reviewer reads it.
 
 ---
 
@@ -385,6 +418,8 @@ passed, production stayed broken. Match the production type strictly.
 
 ## 4. Adding a new tool — checklist
 
+0. **Decide what a call needs** and state it in `requires` (§1.5), with a row
+   in the requirements test.
 1. **Define `inputSchema`.** Follow the storage-symmetric shape (1.3).
    Strong types throughout (1.2). For shared fields (skills' manifest,
    tasks' schedule), pull into a top-of-file const so create + update

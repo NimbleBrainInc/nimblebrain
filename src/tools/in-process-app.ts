@@ -13,6 +13,7 @@ import {
 } from "@modelcontextprotocol/server";
 import type { Static, TSchema } from "@sinclair/typebox";
 import type { PlacementDeclaration } from "../connectors/runtime/types.ts";
+import type { ToolRequirements } from "../permissions/kernel-requirement.ts";
 import type { EventSink, ToolResult } from "../run/types.ts";
 import { bytesToBase64 } from "../util/base64.ts";
 import { coerceInputForSchema } from "../util/coerce-input.ts";
@@ -55,6 +56,17 @@ export interface InProcessTool {
 }
 
 /**
+ * A tool the kernel itself serves. It states what a call needs of its caller:
+ * one answer, or one per action and case
+ * (`src/permissions/kernel-requirement.ts`). Required, so the kernel cannot
+ * serve a tool of its own without saying (`defineKernelApp`). The statement
+ * stays in the kernel and is never sent on the wire.
+ */
+export interface KernelTool extends InProcessTool {
+  requires: ToolRequirements;
+}
+
+/**
  * The annotation for a tool that reads and changes nothing. The engine runs a
  * model's consecutive calls to such tools together and runs every other call
  * in the model's order, so a read tool without it is ordered as a write.
@@ -94,7 +106,7 @@ export type TypedToolResult<O extends OutputSchema> =
 export interface TypedInProcessTool<
   S extends TSchema,
   O extends OutputSchema | undefined = undefined,
-> extends Omit<InProcessTool, "inputSchema" | "handler" | "outputSchema"> {
+> extends Omit<KernelTool, "inputSchema" | "handler" | "outputSchema"> {
   inputSchema: S;
   outputSchema?: O;
   handler: (
@@ -116,11 +128,11 @@ export interface TypedInProcessTool<
  */
 export function typedTool<S extends TSchema, O extends OutputSchema | undefined = undefined>(
   tool: TypedInProcessTool<S, O>,
-): InProcessTool {
+): KernelTool {
   // `InProcessTool.handler` takes the `Record<string, unknown>` the SDK hands
   // `tools/call`; the input has already passed validation against `S`, which
   // that parameter type cannot express. Identical at runtime: the same object.
-  return tool as InProcessTool;
+  return tool as KernelTool;
 }
 
 /**
@@ -482,3 +494,55 @@ async function buildResourceContents(
  * factories don't need to reach into the SDK.
  */
 export type { Transport };
+
+/**
+ * `defineInProcessApp` for a source of the kernel's own: every tool in it
+ * states what a call needs (`KernelTool`). The kernel builds each of its
+ * sources through this, so one cannot be served from a tool that states
+ * nothing.
+ */
+export function defineKernelApp(
+  options: Omit<DefineInProcessAppOptions, "tools"> & { tools: KernelTool[] },
+  eventSink: EventSink,
+): McpSource {
+  const source = defineInProcessApp(options, eventSink);
+  KERNEL_REQUIREMENTS.set(source, new Map(options.tools.map((t) => [t.name, t.requires])));
+  KERNEL_ACTION_TOOLS.set(
+    source,
+    new Set(options.tools.filter((t) => declaresAction(t.inputSchema)).map((t) => t.name)),
+  );
+  return source;
+}
+
+/** What each kernel source's tools need, by bare tool name. */
+const KERNEL_REQUIREMENTS = new WeakMap<object, ReadonlyMap<string, ToolRequirements>>();
+
+/** Each kernel source's tools whose input takes an `action`, by bare tool name. */
+const KERNEL_ACTION_TOOLS = new WeakMap<object, ReadonlySet<string>>();
+
+/** Whether an input schema declares an `action` argument. */
+function declaresAction(inputSchema: Record<string, unknown>): boolean {
+  const properties = inputSchema.properties;
+  return typeof properties === "object" && properties !== null && "action" in properties;
+}
+
+/**
+ * What the tools of a kernel source need, keyed by bare tool name, or
+ * undefined for a source the kernel did not build through `defineKernelApp`.
+ */
+export function kernelToolRequirements(
+  source: object,
+): ReadonlyMap<string, ToolRequirements> | undefined {
+  return KERNEL_REQUIREMENTS.get(source);
+}
+
+/**
+ * Whether the tool `toolName` of a kernel source answers per action: its input
+ * schema declares an `action` argument, so the keys of its `requires` are the
+ * actions a call names. Any other table is keyed by cases the handler tells
+ * apart, which no argument names. Decided when the source is built, from the
+ * schema, since a table of actions and a table of cases look alike.
+ */
+export function kernelToolAnswersPerAction(source: object, toolName: string): boolean {
+  return KERNEL_ACTION_TOOLS.get(source)?.has(toolName) ?? false;
+}
