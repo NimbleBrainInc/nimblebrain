@@ -60,8 +60,10 @@ describe("check-catalog-dcr isBotChallenge", () => {
   });
 });
 
-const REDIRECT = "https://nb.example.com/v1/mcp-auth/callback";
-const DOCUMENT = "https://nb.example.com/v1/mcp-auth/client-metadata.json";
+// The probe signs in as whatever client it is given: here one whose callback and
+// document sit at paths no deployment serves, as a catalog's own check may.
+const REDIRECT = "https://check.example.com/sign-in-check/callback";
+const DOCUMENT = "https://check.example.com/sign-in-check/client.json";
 const ISSUER = "https://mcp.example.com";
 
 type Entry = Parameters<typeof checkEntry>[0];
@@ -760,18 +762,6 @@ describe("check-catalog-dcr arguments", () => {
     expect(r.stderr).toContain("Usage: bun run scripts/check-catalog-dcr.ts");
     expect(r.stdout).toBe("");
   });
-
-  test.each([
-    ["on another origin", "https://other.example.com/v1/mcp-auth/client-metadata.json"],
-    ["at another path", "https://nb.example.com/client.json"],
-  ])(
-    "a client metadata URL %s than the deployment serves is a usage error",
-    async (_label, url) => {
-      const r = await run(join(CONNECTOR_FIXTURE_DIR, "absent.yaml"), REDIRECT, url);
-      expect(r.exitCode).toBe(2);
-      expect(r.stderr).toContain("Usage: bun run scripts/check-catalog-dcr.ts");
-    },
-  );
 
   test("accepts a client metadata document URL", async () => {
     const r = await run(NO_DCR_CATALOG, REDIRECT, DOCUMENT);

@@ -10,9 +10,9 @@
  *
  * The probe builds no request of its own. It installs the entry as install
  * does (`buildRemoteConnectorRef`), and starts its sign-in as Connect does
- * (`ConnectorLifecycleManager.startAuth`), in a throwaway work directory
- * configured as the deployment under test is: its callback, and its client
- * metadata document when it serves one. Discovery, registration, the scope,
+ * (`ConnectorLifecycleManager.startAuth`), in a throwaway work directory, as
+ * the client its arguments name: that client's callback, and its client
+ * metadata document when it has one. Discovery, registration, the scope,
  * the `prompt` and the identity scopes are the runtime's, so the link the
  * probe sends is the link a person's browser would be sent to, and a change
  * to sign-in changes what the probe sends with nothing to keep in step.
@@ -84,11 +84,6 @@ import { setInBandAuthErrorsCatalog } from "../src/connectors/runtime/in-band-au
 import { ConnectorLifecycleManager } from "../src/connectors/runtime/lifecycle.ts";
 import { slugifyServerName } from "../src/connectors/runtime/paths.ts";
 import {
-  CLIENT_METADATA_DOCUMENT_ENV,
-  MCP_CLIENT_METADATA_PATH,
-} from "../src/oauth/client-metadata.ts";
-import { PUBLIC_ORIGIN_ENV } from "../src/oauth/public-origin.ts";
-import {
   buildRemoteConnectorRef,
   validateRemoteOAuthInstall,
 } from "../src/tools/connector-tools.ts";
@@ -107,8 +102,7 @@ const USAGE =
   "Probe DCR connector entries in the given catalog for install-time rot.\n\n" +
   "  <redirect-uri>         the https callback the deployment registers with vendors,\n" +
   "                         e.g. https://nb.example.com/v1/mcp-auth/callback\n" +
-  "  [client-metadata-url]  the deployment's live client metadata document, which it\n" +
-  `                         serves at its own origin under ${MCP_CLIENT_METADATA_PATH},\n` +
+  "  [client-metadata-url]  the deployment's live client metadata document,\n" +
   "                         e.g. https://nb.example.com/v1/mcp-auth/client-metadata.json;\n" +
   "                         used in place of registration where a vendor takes one";
 
@@ -131,24 +125,18 @@ function parseRedirectUri(raw: string | undefined): string | null {
 
 /**
  * Parse the optional client metadata document URL by the rule sign-in applies
- * (`validateClientMetadataUrl`): https with a path. A deployment serves its
- * document at its own origin under `MCP_CLIENT_METADATA_PATH`, the origin its
- * callback is on, so any other URL is not one a deployment presents. `null`
- * means it was given and is unusable, which is a usage error, not a silent
- * fall back to registration.
+ * (`validateClientMetadataUrl`): https with a path. `null` means it was given
+ * and is unusable, which is a usage error, not a silent fall back to
+ * registration.
  */
-function parseClientMetadataUrl(
-  raw: string | undefined,
-  redirectUri: string | null,
-): string | undefined | null {
+function parseClientMetadataUrl(raw: string | undefined): string | undefined | null {
   if (!raw) return undefined;
-  if (!redirectUri) return null;
   try {
     validateClientMetadataUrl(raw);
+    return raw;
   } catch {
     return null;
   }
-  return raw === `${new URL(redirectUri).origin}${MCP_CLIENT_METADATA_PATH}` ? raw : null;
 }
 
 export interface CheckResult {
@@ -212,7 +200,7 @@ async function main(): Promise<void> {
   // the mounted/checked-out catalog you actually want to probe.
   const catalogPath = process.argv[2];
   const redirectUri = parseRedirectUri(process.argv[3]);
-  const clientMetadataUrl = parseClientMetadataUrl(process.argv[4], redirectUri);
+  const clientMetadataUrl = parseClientMetadataUrl(process.argv[4]);
   if (!catalogPath || !redirectUri || clientMetadataUrl === null) {
     console.error(USAGE);
     process.exit(2);
@@ -340,10 +328,11 @@ const PROBE_WORKSPACE = "ws_00000000000ca7a1";
 
 /**
  * Stand up what a connector's sign-in needs and nothing else: a work directory
- * with one workspace, a credential store in it, the catalog `entries` come
- * from, and the deployment's public origin, from which the runtime derives
- * the client metadata document it presents. With no `clientMetadataUrl` the
- * deployment offers no document, so every sign-in registers.
+ * with one workspace, a credential store in it, and the catalog `entries` come
+ * from. Each sign-in is started as the client the arguments name: its
+ * `redirectUri`, and its `clientMetadataUrl` where a vendor takes a document.
+ * With no `clientMetadataUrl` that client offers no document, so every sign-in
+ * registers.
  */
 export function openProbe(
   entries: ServerDetail[],
@@ -354,18 +343,6 @@ export function openProbe(
   mkdirSync(join(workDir, "workspaces", PROBE_WORKSPACE), { recursive: true });
   registerBuiltinCredentialStoreBackends();
   setCredentialStore(createCredentialStore({ workDir }));
-
-  const set = { [PUBLIC_ORIGIN_ENV]: new URL(redirectUri).origin } as Record<
-    string,
-    string | undefined
-  >;
-  set[CLIENT_METADATA_DOCUMENT_ENV] = clientMetadataUrl ? undefined : "false";
-  const before = Object.keys(set).map((key) => [key, process.env[key]] as const);
-  const setEnv = (key: string, value: string | undefined) => {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  };
-  for (const [key, value] of Object.entries(set)) setEnv(key, value);
 
   const catalog = entries
     .map(serverDetailToCatalogEntry)
@@ -378,7 +355,6 @@ export function openProbe(
     check: (s) => checkEntryIn({ lifecycle, workDir, redirectUri, clientMetadataUrl }, s),
     close: () => {
       setInBandAuthErrorsCatalog(null);
-      for (const [key, value] of before) setEnv(key, value);
       rmSync(workDir, { recursive: true, force: true });
     },
   };
@@ -478,7 +454,12 @@ async function startSignIn(
       serverName,
       PROBE_WORKSPACE,
       WORKSPACE_PRINCIPAL_ID,
-      { workDir: ctx.workDir, callbackUrl: ctx.redirectUri },
+      {
+        workDir: ctx.workDir,
+        callbackUrl: ctx.redirectUri,
+        // The client the probe signs in as offers this document, or none.
+        clientMetadataUrl: ctx.clientMetadataUrl ?? null,
+      },
     );
     if (authorizationUrl === null) {
       return {

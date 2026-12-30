@@ -21,7 +21,7 @@ import { publicOrigin } from "./public-origin.ts";
 export const MCP_CLIENT_METADATA_PATH = "/v1/mcp-auth/client-metadata.json";
 
 /** Set to `false` to register dynamically with every server. */
-export const CLIENT_METADATA_DOCUMENT_ENV = "NB_OAUTH_CLIENT_METADATA_DOCUMENT";
+const CLIENT_METADATA_DOCUMENT_ENV = "NB_OAUTH_CLIENT_METADATA_DOCUMENT";
 
 /**
  * The document's URL, or `undefined` when this instance offers none: its
