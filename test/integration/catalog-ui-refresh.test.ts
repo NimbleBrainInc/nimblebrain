@@ -598,7 +598,13 @@ ${lines}`;
   test("reconciles live UI placements immediately when update_plugin updates an installed available plugin", async () => {
     writeListing(yamlDir, listingDir, catalogYaml([mainPlacement]));
 
-    const admin = { id: "user-admin", name: "Admin", email: "admin@example.com" };
+    const admin = {
+      id: "user-admin",
+      email: "admin@example.com",
+      displayName: "Admin",
+      orgRole: "member" as const,
+      preferences: {},
+    };
     const store = new WorkspaceStore(workDir);
     const ws = await store.create("Plugin Update", {
       members: [{ userId: admin.id, role: "admin" }],
@@ -762,7 +768,13 @@ ${lines}`;
     pathB = entryB.path;
     currentListing = listingBytes([entryA.entry, entryB.entry]);
 
-    const admin = { id: "user-admin", name: "Admin", email: "admin@example.com" };
+    const admin = {
+      id: "user-admin",
+      email: "admin@example.com",
+      displayName: "Admin",
+      orgRole: "member" as const,
+      preferences: {},
+    };
     const store = new WorkspaceStore(workDir);
     const ws = await store.create("Shared Uninstall", {
       members: [{ userId: admin.id, role: "admin" }],
