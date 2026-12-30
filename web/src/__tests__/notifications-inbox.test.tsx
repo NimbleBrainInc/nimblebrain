@@ -30,7 +30,7 @@
 // separate contract (see notifications-provider.test.tsx).
 // ---------------------------------------------------------------------------
 
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { defineHappyDomErrorClasses } from "../../test/happy-dom";
 import { realClient } from "../../test/setup";
 import type { InstalledConnector } from "../api/client";
@@ -44,6 +44,8 @@ defineHappyDomErrorClasses();
 
 let listed: NotificationView[] = [];
 let listArgs: Array<Record<string, unknown>> = [];
+/** Set, a mark by filter marks only the items it accepts, then fails. */
+let marksBeforeFailing: ((n: NotificationView) => boolean) | null = null;
 /** The page's own list reads — one page each — apart from the needs-attention count's. */
 const pageReads = () => listArgs.filter((a) => a.limit === 25);
 
@@ -59,6 +61,7 @@ mock.module("../api/client", () => ({
       .sort((a, b) => b.seq - a.seq)
       .filter((n) => !args?.unreadOnly || !n.readAt)
       .filter((n) => !args?.level || rank[n.level] >= rank[args.level as keyof typeof rank])
+      .filter((n) => !args?.since || n.timestamp >= String(args.since))
       .filter((n) => args?.before === undefined || n.seq < (args.before as number))
       .filter((n) => !args?.ids || (args.ids as string[]).includes(n.id));
     const limit = (args?.limit as number | undefined) ?? 20;
@@ -142,10 +145,15 @@ function LiveNotifications({ children }: { children: React.ReactNode }) {
       setRevision((r) => r + 1);
     },
     markMatchingRead: async ({ through }) => {
+      const partial = marksBeforeFailing;
       listed = listed.map((n) =>
-        n.seq <= through ? { ...n, readAt: "2026-09-01T19:00:00.000Z" } : n,
+        n.seq <= through && (partial?.(n) ?? true)
+          ? { ...n, readAt: "2026-09-01T19:00:00.000Z" }
+          : n,
       );
-      setRevision((r) => r + 1);
+      // The provider re-reads the count first, so `revision` moves after the call settles.
+      setTimeout(() => setRevision((r) => r + 1), 0);
+      if (partial) throw new Error("the inbox is unavailable");
     },
   };
   return React.createElement(NotificationsContext.Provider, { value }, children);
@@ -257,6 +265,7 @@ async function click(el: HTMLElement): Promise<void> {
 beforeEach(() => {
   listed = [];
   listArgs = [];
+  marksBeforeFailing = null;
 });
 
 afterEach(() => {
@@ -706,6 +715,46 @@ describe("mark all read", () => {
     await click("Mark all 49 read");
     expect(dialog()?.textContent).toContain("Mark 49 notifications read?");
     expect(listed.find((n) => n.seq === 1)?.readAt).toBeUndefined();
+  });
+
+  test("a time filter's cutoff holds while paging, so a match that ages out is still loaded", async () => {
+    let now = Date.parse("2026-09-02T12:00:00.000Z");
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const items = unreadItems(26).map((n) => ({
+        ...n,
+        timestamp: n.seq === 1 ? "2026-09-01T12:01:00.000Z" : "2026-09-02T10:00:00.000Z",
+      }));
+      const markMatchingRead = marker();
+      const { container } = await mount(
+        { items, markMatchingRead },
+        [],
+        "/w/ws-outbound/notifications?within=24h",
+      );
+      now += 2 * 60_000;
+      await click("Load older");
+      expect(rows(container)).toHaveLength(26);
+      await click("Mark all 26 read");
+      expect(dialog()).toBeNull();
+      expect(markMatchingRead.mock.calls[0]?.[0].since).toBe("2026-09-01T12:00:00.000Z");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test("a mark that fails partway leaves no loaded row showing unread that was marked", async () => {
+    const { container } = await mount({ items: unreadItems(35) }, [], undefined, { live: true });
+    await click("Load older");
+    expect(rows(container)).toHaveLength(35);
+    marksBeforeFailing = (n) => n.seq <= 5;
+    await click("Mark all 35 read");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+    expect(container.textContent).toContain("the inbox is unavailable");
+    await click("Load older");
+    expect(rows(container)).toHaveLength(35);
+    expect(container.querySelectorAll('[data-testid="notification-unread-dot"]')).toHaveLength(30);
   });
 
   test("confirming sends the filters and the newest item read as the cutoff", async () => {

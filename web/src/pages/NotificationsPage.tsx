@@ -191,6 +191,11 @@ function useInboxList(workspaceId: string | undefined, filters: InboxFilters, re
   const seq = useRef(0);
   const view = useRef(0);
   const kept = useRef(new Set<string>());
+  // Set when the next first page to land must replace what is loaded, not fold into it.
+  const startOver = useRef(false);
+  // The time cutoff the last first page was read with. Older pages reuse it: a
+  // later one would hide matches the mark still covers, and end paging early.
+  const since = useRef<string | undefined>(undefined);
   const scope = useRef<{ workspaceId?: string; key?: string }>({});
   const pagesRef = useRef(pages);
   pagesRef.current = pages;
@@ -201,11 +206,11 @@ function useInboxList(workspaceId: string | undefined, filters: InboxFilters, re
   // biome-ignore lint/correctness/useExhaustiveDependencies: `revision` moves when the inbox changes, which is when the first page is re-read
   useEffect(() => {
     if (!workspaceId) return;
-    let fresh = false;
     if (scope.current.workspaceId !== workspaceId || scope.current.key !== key) {
       kept.current.clear();
       view.current++;
-      fresh = true;
+      startOver.current = true;
+      since.current = undefined;
       // The old view's matches must not be marked from under the new filters.
       setMatches(null);
       // Another workspace's rows must not sit under this one's name while
@@ -219,9 +224,12 @@ function useInboxList(workspaceId: string | undefined, filters: InboxFilters, re
       .then((out) => {
         if (mine !== seq.current) return;
         setMatches(unreadMatchesFrom(args, out.notifications, out.unreadMatching));
+        since.current = args.since;
+        const restart = startOver.current;
+        startOver.current = false;
         setPages((current) =>
           mergeFirstPage(
-            fresh ? EMPTY_PAGES : current,
+            restart ? EMPTY_PAGES : current,
             out.notifications,
             out.hasMore,
             kept.current,
@@ -249,10 +257,11 @@ function useInboxList(workspaceId: string | undefined, filters: InboxFilters, re
       if (!workspaceId || anchor === undefined || !pagesRef.current.hasMore) return undefined;
       const mine = view.current;
       setLoadingOlder(true);
-      const out = await listNotifications(
-        { ...listArgsFrom(filtersOf(key)), limit, before: anchor },
-        workspaceId,
-      ).catch((err: unknown) => (err instanceof Error ? err : new Error(String(err))));
+      const args = { ...listArgsFrom(filtersOf(key)), limit, before: anchor };
+      if (since.current) args.since = since.current;
+      const out = await listNotifications(args, workspaceId).catch((err: unknown) =>
+        err instanceof Error ? err : new Error(String(err)),
+      );
       setLoadingOlder(false);
       if (mine !== view.current) return undefined;
       if (out instanceof Error) {
@@ -297,10 +306,21 @@ function useInboxList(workspaceId: string | undefined, filters: InboxFilters, re
     }));
   }, []);
 
+  /**
+   * Let the older pages go when the next first page lands, and drop any older
+   * read in flight. For a mark by filter that failed: it may have marked some
+   * of their rows, and older pages are not re-read.
+   */
+  const restartPages = useCallback(() => {
+    view.current++;
+    startOver.current = true;
+  }, []);
+
   return {
     items: pages.items,
     matches,
     clearLocally,
+    restartPages,
     hasMore: pages.hasMore,
     loadOlder,
     loadingOlder,
@@ -392,6 +412,7 @@ function useMarkAll({
   matches,
   hasMore,
   clearLocally,
+  restartPages,
 }: {
   /** The workspace and filters. A mark that lands after either moved on paints nothing. */
   viewKey: string;
@@ -399,6 +420,8 @@ function useMarkAll({
   /** Whether the view has pages below what is loaded. */
   hasMore: boolean;
   clearLocally: (through: number) => void;
+  /** Called when a mark fails, which can leave some of the matches marked. */
+  restartPages: () => void;
 }) {
   const { markMatchingRead } = useNotifications();
   const [confirming, setConfirming] = useState<UnreadMatches | null>(null);
@@ -416,7 +439,12 @@ function useMarkAll({
 
   const mark = async ({ request }: UnreadMatches) => {
     const startedIn = view.current;
-    await markMatchingRead(request);
+    try {
+      await markMatchingRead(request);
+    } catch (err) {
+      if (view.current === startedIn) restartPages();
+      throw err;
+    }
     if (view.current === startedIn) clearLocally(request.through);
   };
 
@@ -474,6 +502,7 @@ export function NotificationsPage() {
     loadingOlder,
     markLocally,
     clearLocally,
+    restartPages,
     loading,
     error,
   } = useInboxList(activeWorkspace?.id, filters, revision);
@@ -559,6 +588,7 @@ export function NotificationsPage() {
     matches,
     hasMore,
     clearLocally,
+    restartPages,
   });
 
   return (
