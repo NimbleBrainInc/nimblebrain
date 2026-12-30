@@ -15,6 +15,7 @@ import { slugifyServerName } from "../../src/connectors/runtime/paths.ts";
 import type { ConnectorRef, PlacementDeclaration } from "../../src/connectors/runtime/types.ts";
 import type { EventSink, RunEvent } from "../../src/run/types.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { createManageConnectorsTool } from "../../src/tools/connector-tools.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
 import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { listingBytes } from "../helpers/ai-catalog.ts";
@@ -588,6 +589,241 @@ ${lines}`;
       expect(afterJob!.nextAt!).toBeGreaterThanOrEqual(before);
       expect(afterJob!.nextAt!).toBeLessThanOrEqual(Date.now() + RETRY_MS);
       expect(placementEvents).toEqual([]);
+    } finally {
+      await runtime.shutdown();
+      await server.stop(true);
+    }
+  }, 30_000);
+
+  test("reconciles live UI placements immediately when update_plugin updates an installed available plugin", async () => {
+    writeListing(yamlDir, listingDir, catalogYaml([mainPlacement]));
+
+    const admin = { id: "user-admin", name: "Admin", email: "admin@example.com" };
+    const store = new WorkspaceStore(workDir);
+    const ws = await store.create("Plugin Update", {
+      members: [{ userId: admin.id, role: "admin" }],
+    });
+
+    const placementEvents: string[] = [];
+    const runtime = await Runtime.start({
+      catalogs: [{ source: listingDir, policy: "available", name: "test", refreshMinutes: 1 }],
+      events: [
+        {
+          emit(event: RunEvent) {
+            if (event.type === "placements.changed") placementEvents.push(event.data.wsId);
+          },
+        },
+      ],
+      identityProvider: devProvider,
+      ...onScriptedAgent(),
+      logging: { disabled: true },
+      allowInsecureRemotes: true,
+      workDir,
+    });
+
+    const address = `${SERVER_NAME}@test`;
+    const tool = createManageConnectorsTool({
+      runtime,
+      getIdentity: () => admin,
+      getWorkspaceId: () => ws.id,
+    });
+    const urisFor = () =>
+      runtime
+        .getPlacementRegistry()
+        .forWorkspace(ws.id)
+        .filter((p) => p.serverName === SERVER_NAME)
+        .map((p) => p.resourceUri);
+
+    try {
+      const installed = await tool.handler({ action: "install", address });
+      expect(installed.isError).toBe(false);
+      expect(urisFor()).toEqual(["ui://outbound/main"]);
+      placementEvents.length = 0;
+
+      // Catalog adds Companies and Contacts while keeping the same URL and auth.
+      // Because the plugin is installed from an `available` catalog, refreshing the
+      // listing alone leaves the installed placements unchanged until Update runs.
+      writeListing(
+        yamlDir,
+        listingDir,
+        catalogYaml([mainPlacement, companiesPlacement, contactsPlacement]),
+      );
+      await runtime.getCatalogListings().refresh();
+      await runtime.reconcileCatalogUiIfRunning();
+      expect(urisFor()).toEqual(["ui://outbound/main"]);
+      expect(placementEvents).toEqual([]);
+
+      // Admin applies update_plugin: placements, instance.ui, list_plugins apps, and
+      // placements.changed SSE all update immediately without a restart.
+      const updated = await tool.handler({ action: "update_plugin", address });
+      expect(updated.isError).toBe(false);
+      expect(urisFor()).toEqual([
+        "ui://outbound/main",
+        "ui://outbound/companies",
+        "ui://outbound/contacts",
+      ]);
+      expect(runtime.getLifecycle().getInstance(SERVER_NAME, ws.id)?.ui).toEqual({
+        placements: [mainPlacement, companiesPlacement, contactsPlacement],
+      });
+      expect(placementEvents).toEqual([ws.id]);
+
+      const listed = await tool.handler({ action: "list_plugins" });
+      expect(listed.isError).toBe(false);
+      const plugins = (
+        listed.structuredContent as {
+          plugins: Array<{ address?: string; apps: Array<{ resourceUri: string }> }>;
+        }
+      ).plugins;
+      expect(plugins.find((p) => p.address === address)?.apps.map((a) => a.resourceUri)).toEqual([
+        "ui://outbound/main",
+        "ui://outbound/companies",
+        "ui://outbound/contacts",
+      ]);
+
+      // Updating for a non-UI metadata change suppresses placements.changed.
+      placementEvents.length = 0;
+      writeListing(
+        yamlDir,
+        listingDir,
+        catalogYaml([mainPlacement, companiesPlacement, contactsPlacement], {
+          description: "Description tweak only",
+        }),
+      );
+      await runtime.getCatalogListings().refresh();
+      await runtime.reconcileCatalogUiIfRunning();
+      const updatedNoUiChange = await tool.handler({ action: "update_plugin", address });
+      expect(updatedNoUiChange.isError).toBe(false);
+      expect(placementEvents).toEqual([]);
+    } finally {
+      await runtime.shutdown();
+    }
+  }, 30_000);
+
+  test("switches a shared connector's live UI placements to the remaining plugin when the first supplier uninstalls", async () => {
+    const sharedId = "ai.example.shared-ui/mcp";
+    const sharedServer = slugifyServerName(sharedId);
+    const sharedEndpoint = "http://127.0.0.1:29/mcp";
+
+    const zipA = pluginZip({
+      name: "plugin-a",
+      servers: {
+        shared: {
+          name: sharedId,
+          url: sharedEndpoint,
+          meta: { auth: "dcr" },
+          host: { hostVersion: "1.4", placements: [mainPlacement] },
+        },
+      },
+    });
+    const zipB = pluginZip({
+      name: "plugin-b",
+      servers: {
+        shared: {
+          name: sharedId,
+          url: sharedEndpoint,
+          meta: { auth: "dcr" },
+          host: { hostVersion: "1.4", placements: [companiesPlacement, contactsPlacement] },
+        },
+      },
+    });
+
+    let pathA = "";
+    let pathB = "";
+    let currentListing: Uint8Array = new Uint8Array();
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path === "/.well-known/ai-catalog.json") {
+          return new Response(currentListing, {
+            headers: { "content-type": "application/ai-catalog+json" },
+          });
+        }
+        if (path === pathA) return new Response(zipA, { status: 200 });
+        if (path === pathB) return new Response(zipB, { status: 200 });
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    const base = `http://127.0.0.1:${server.port}`;
+    const entryA = artifactEntry({
+      name: "plugin-a",
+      bytes: zipA,
+      base,
+      servers: { shared: { name: sharedId, auth: "dcr" } },
+    });
+    const entryB = artifactEntry({
+      name: "plugin-b",
+      bytes: zipB,
+      base,
+      servers: { shared: { name: sharedId, auth: "dcr" } },
+    });
+    pathA = entryA.path;
+    pathB = entryB.path;
+    currentListing = listingBytes([entryA.entry, entryB.entry]);
+
+    const admin = { id: "user-admin", name: "Admin", email: "admin@example.com" };
+    const store = new WorkspaceStore(workDir);
+    const ws = await store.create("Shared Uninstall", {
+      members: [{ userId: admin.id, role: "admin" }],
+    });
+
+    const placementEvents: string[] = [];
+    const runtime = await Runtime.start({
+      catalogs: [
+        {
+          source: `${base}/.well-known/ai-catalog.json`,
+          policy: "available",
+          name: "test",
+          refreshMinutes: 15,
+        },
+      ],
+      events: [
+        {
+          emit(event: RunEvent) {
+            if (event.type === "placements.changed") placementEvents.push(event.data.wsId);
+          },
+        },
+      ],
+      identityProvider: devProvider,
+      ...onScriptedAgent(),
+      logging: { disabled: true },
+      allowInsecureRemotes: true,
+      workDir,
+    });
+
+    const tool = createManageConnectorsTool({
+      runtime,
+      getIdentity: () => admin,
+      getWorkspaceId: () => ws.id,
+    });
+    const urisFor = () =>
+      runtime
+        .getPlacementRegistry()
+        .forWorkspace(ws.id)
+        .filter((p) => p.serverName === sharedServer)
+        .map((p) => p.resourceUri);
+
+    try {
+      expect((await tool.handler({ action: "install", address: "plugin-a@test" })).isError).toBe(
+        false,
+      );
+      expect((await tool.handler({ action: "install", address: "plugin-b@test" })).isError).toBe(
+        false,
+      );
+      // Plugin A was installed first, so its server record supplies the shared connector's UI.
+      expect(urisFor()).toEqual(["ui://outbound/main"]);
+      placementEvents.length = 0;
+
+      // Uninstalling Plugin A keeps the shared connector for Plugin B and switches its
+      // live UI placements to Plugin B's record immediately.
+      const removed = await tool.handler({ action: "uninstall", address: "plugin-a@test" });
+      expect(removed.isError).toBe(false);
+      expect(urisFor()).toEqual(["ui://outbound/companies", "ui://outbound/contacts"]);
+      expect(runtime.getLifecycle().getInstance(sharedServer, ws.id)?.ui).toEqual({
+        placements: [companiesPlacement, contactsPlacement],
+      });
+      expect(placementEvents).toEqual([ws.id]);
     } finally {
       await runtime.shutdown();
       await server.stop(true);
