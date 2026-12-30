@@ -19,12 +19,17 @@ import type { WorkspaceContext } from "../workspace/context.ts";
 import { CredentialSealError } from "./credential-seal.ts";
 import { McpOAuthRecords } from "./mcp-oauth-records.ts";
 import {
+  type AuthorizeAdditions,
+  buildSignInAuthorizeRequest,
+  leaveOutRefused,
+} from "./oauth-authorize-request.ts";
+import {
   type AuthorizationResponse,
+  type AuthorizeFallback,
   abandonFlow as abandonInteractiveFlow,
   DEFAULT_FLOW_TTL_MS,
   type FlowOwner,
   register as registerInteractiveFlow,
-  type ScopeFallback,
 } from "./oauth-flow-registry.ts";
 import {
   discoverIdentityMetadata,
@@ -32,7 +37,6 @@ import {
   IDENTITY_FETCH_TIMEOUT_MS,
   type IdentityClaims,
   type IdentityMetadata,
-  identityScopesToAdd,
   namesAccount,
   parseIdTokenClaims,
 } from "./oauth-identity.ts";
@@ -96,9 +100,9 @@ export interface WorkspaceOAuthProviderOptions {
    */
   owner: OAuthOwnerContext;
   /**
-   * Human-readable label for the owner, used verbatim in the OAuth
-   * `client_name` the vendor renders on its consent screen ("<brand name>
-   * (<ownerDisplayName>) would like access…"). When omitted, the provider
+   * Human-readable label for the owner, used in the OAuth `client_name` the
+   * vendor renders on its consent screen ("<brand name> - <ownerDisplayName>
+   * would like access…", see `registeredClientName`). When omitted, the provider
    * falls back to the raw owner id (`owner.wsId` / `user:<userId>`), which
    * is an opaque token the end user can't read and a tenant identifier we'd
    * rather not hand a third party. Callers resolve this from the
@@ -258,28 +262,25 @@ function canonicalEndpoint(u: URL): string {
   return `${origin}${path}`;
 }
 
+/** The name registered when nothing is left of the brand or of the owner. */
+const UNNAMED_CLIENT = "MCP client";
+
 /**
- * Make configured scopes the grant an authorize URL asks for. The SDK resolves
- * `scope` from the 401 challenge first, then the server's advertised
- * `scopes_supported`, and reaches `clientMetadata.scope` only when both are
- * absent — so a server advertising every scope it has would otherwise be asked
- * for all of them, whatever the catalog pinned.
- *
- * The SDK also pairs `offline_access` with `prompt=consent` (OIDC Core §11),
- * keyed to its own resolved scope. The pairing is kept for the configured set,
- * joining any `prompt` already present rather than replacing it — except
- * `none`, which admits no other value (OIDC Core §3.1.2.1). With no scopes
- * configured the SDK's scope stands, and `redirectToAuthorization` adds only
- * the OIDC identity scopes (`addIdentityScopes`).
+ * The `client_name` a dynamic registration sends: the brand, then the owner the
+ * client acts for, as a vendor's consent screen shows them. Letters, decimal
+ * digits, spaces and hyphens only. A vendor's registration may refuse any
+ * other character (`invalid_client_metadata`), and a client that cannot
+ * register is a connector nobody can connect. Anything else becomes a space,
+ * a number that is not a digit (`½`, `Ⅲ`) included, and a name that leaves
+ * nothing registers as `UNNAMED_CLIENT`, since an empty one is refused too.
  */
-function applyConfiguredScopes(url: URL, scopes: string[] | undefined): void {
-  if (!scopes || scopes.length === 0) return;
-  url.searchParams.set("scope", scopes.join(" "));
-  const prompt = url.searchParams.get("prompt")?.split(" ") ?? [];
-  const joinable = !prompt.includes("consent") && !prompt.includes("none");
-  if (scopes.includes("offline_access") && joinable) {
-    url.searchParams.set("prompt", [...prompt, "consent"].join(" "));
-  }
+export function registeredClientName(brand: string, owner: string): string {
+  const plain = (part: string) =>
+    part
+      .replace(/[^\p{L}\p{Nd} -]+/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  return [plain(brand), plain(owner)].filter(Boolean).join(" - ") || UNNAMED_CLIENT;
 }
 
 /**
@@ -776,7 +777,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
       this.ownerDisplayName ??
       (this.owner.type === "workspace" ? this.owner.wsId : `user:${this.owner.userId}`);
     const meta: OAuthClientMetadata = {
-      client_name: `${this.clientIdentity.name} (${ownerLabel})`,
+      client_name: registeredClientName(this.clientIdentity.name, ownerLabel),
       ...(this.clientIdentity.clientUri ? { client_uri: this.clientIdentity.clientUri } : {}),
       ...(this.clientIdentity.logoUri ? { logo_uri: this.clientIdentity.logoUri } : {}),
       redirect_uris: [this.callbackUrl],
@@ -1272,34 +1273,30 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
   }
 
   /**
-   * Add `openid` (and `email`) to the authorize URL's scope when
-   * the server advertises them and the SDK's scope left them out. The SDK
-   * takes the scope from the resource's challenge or metadata, which name the
-   * resource's scopes and not OIDC's, so an OIDC server would otherwise never
-   * return an id_token.
+   * The flow's fallback (`AuthorizeFallback`) for what
+   * `buildSignInAuthorizeRequest` added to `url` and a server may refuse: the
+   * identity scopes (`invalid_scope`) and the fresh login (`invalid_request`).
+   * `leaveOutRefused` leaves each out once, and the request that results is
+   * reported through `onInteractiveAuthRequired`, as the first was. None when
+   * nothing refusable was added.
    */
-  private async addIdentityScopes(url: URL): Promise<void> {
-    const metadata = await this.identityMetadata();
-    const scope = url.searchParams.get("scope");
-    const add = identityScopesToAdd(scope, metadata);
-    if (add.length > 0) url.searchParams.set("scope", [scope, ...add].join(" "));
-  }
-
-  /**
-   * The flow's fallback when `addIdentityScopes` changed the request: the
-   * request as it was before (`before`), for the callback to send the browser
-   * to if the server answers `invalid_scope`. Taking it makes that request the
-   * one Connect hands out, and names no account unless `openid` is still in it.
-   */
-  private identityScopeFallback(before: URL, url: URL): ScopeFallback | undefined {
-    if (url.toString() === before.toString()) return undefined;
-    return {
-      url: before.toString(),
-      onUse: () => {
-        const scope = before.searchParams.get("scope") ?? "";
-        this.identityScopesRefused = !scope.split(" ").includes("openid");
-        this.notifyInteractiveAuthRequired(before);
-      },
+  private refusalFallback(url: URL, added: AuthorizeAdditions): AuthorizeFallback | undefined {
+    if (!added.freshLogin && added.scopeBeforeIdentity === null) return undefined;
+    const request = new URL(url);
+    const remaining = { ...added };
+    const scopeBefore = added.scopeBeforeIdentity;
+    return (error) => {
+      const left = leaveOutRefused(request, remaining, error);
+      if (left === null) return null;
+      if (left === "identity-scopes") {
+        this.identityScopesRefused = !scopeBefore?.split(" ").includes("openid");
+      } else {
+        log.info(
+          `[oauth] ${this.serverName} refused a sign-in that asked for a fresh login (prompt=login); retrying without it`,
+        );
+      }
+      this.notifyInteractiveAuthRequired(request);
+      return request.toString();
     };
   }
 
@@ -1444,28 +1441,33 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     // PKCE coupling: only the auth() chain whose captured URL matches the
     // claimed verifier may proceed (see assertUrlPkceMatchesVerifier).
     this.assertUrlPkceMatchesVerifier(url);
-    // Track A: append operator-supplied additional authorize params
-    // (e.g. Google's access_type=offline + prompt=consent for refresh-
-    // token issuance). Reserved keys are blocked at construction so we
-    // can't accidentally overwrite client_id / state / PKCE here.
-    if (this.additionalAuthorizationParams) {
-      for (const [k, v] of Object.entries(this.additionalAuthorizationParams)) {
-        url.searchParams.set(k, v);
-      }
-    }
-    applyConfiguredScopes(url, this.scopes);
     // Claim the URL-capture slot synchronously, BEFORE any await. The
-    // headless probe loop and interactive branch below both `await`, so
-    // without this claim two concurrent calls could both reach the
-    // capture phase and the second would clobber the first's state.
+    // identity read, the headless probe loop and the interactive branch below
+    // all `await`, so without this claim two concurrent calls could both reach
+    // the capture phase and the second would clobber the first's state.
     this.pendingFlow.urlCaptured = true;
-    // Configured scopes are the whole grant the operator chose; otherwise ask
-    // an OIDC server for the account too, so "Connected as" can name it. The
-    // request without them is kept as the flow's fallback: a server may
-    // advertise `openid` and still refuse it to this client (`invalid_scope`).
-    const withoutIdentity = new URL(url);
-    if (!this.scopes || this.scopes.length === 0) await this.addIdentityScopes(url);
-    const scopeFallback = this.identityScopeFallback(withoutIdentity, url);
+    // Configured scopes are the whole grant the operator chose, so the server's
+    // identity metadata is read only without them.
+    const configured = !!this.scopes && this.scopes.length > 0;
+    // The request sign-in sends, and what it adds that a server may refuse: a
+    // server may advertise `openid` and still refuse it to this client
+    // (`invalid_scope`), or refuse the fresh login (`invalid_request`), so the
+    // flow keeps a fallback that leaves those out.
+    const added = buildSignInAuthorizeRequest(
+      url,
+      {
+        ...(this.scopes ? { scopes: this.scopes } : {}),
+        ...(this.additionalAuthorizationParams
+          ? { additionalAuthorizationParams: this.additionalAuthorizationParams }
+          : {}),
+      },
+      {
+        // The person, not the browser's session at the server, picks the account.
+        personWillSee: this.interactiveAuthAllowed && !this.headlessAuthProbe,
+        identity: configured ? undefined : await this.identityMetadata(),
+      },
+    );
+    const fallback = this.refusalFallback(url, added);
     // Local deferred for the headless branch. The interactive branch
     // doesn't use this — it swaps `pendingFlow.promise` for the flow
     // registry's promise instead.
@@ -1540,7 +1542,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
       flowOwner,
       this.serverName,
       DEFAULT_FLOW_TTL_MS,
-      scopeFallback,
+      fallback,
     );
     // Swap the promise to the registry's (which resolves on HTTP callback
     // delivering the code) and drop the headless-branch deferred (no longer

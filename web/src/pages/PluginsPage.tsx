@@ -2,7 +2,12 @@ import { Check, Plus } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import type { Plugin, PluginsListOutput } from "../_generated/platform-schemas/plugins";
-import { listPersonalConnectors, listPlugins, type PersonalConnector } from "../api/client";
+import {
+  listPersonalConnectors,
+  listPlugins,
+  type PersonalConnector,
+  updatePlugin,
+} from "../api/client";
 import { ConnectorIcon } from "../components/connectors/ConnectorIcon";
 import { connectorStatusSummary } from "../components/connectors/ConnectorList";
 import { startPluginSignIn } from "../components/connectors/personal-connector";
@@ -11,6 +16,7 @@ import {
   type ReturnedConnector,
   useConnectedNotice,
 } from "../components/connectors/useConnectedNotice";
+import { useNotice } from "../components/notices";
 import {
   HEADER_ACTION,
   HEADER_ACTION_LABEL,
@@ -21,19 +27,26 @@ import {
   SegmentBar,
 } from "../components/plugins/list-parts";
 import { Button } from "../components/ui/button";
+import { usePluginUpdates } from "../context/PluginUpdatesContext";
 import { useWorkspaceContext } from "../context/WorkspaceContext";
 import { useEvents } from "../hooks/useEvents";
 import { useCanWriteActiveWorkspace } from "../hooks/useScopedRole";
 import {
   type AttentionStep,
   attentionLabel,
-  attentionReason,
   buildPluginsModel,
   defaultSegment,
   pluginAttention,
   type Segment,
 } from "../lib/plugin-lists";
-import { browsePluginsPath, pluginAccount, pluginConnected, pluginPath } from "../lib/plugins";
+import {
+  browsePluginsPath,
+  isActionableUpdate,
+  pluginAccount,
+  pluginConnected,
+  pluginPath,
+  reconnectedSignInNote,
+} from "../lib/plugins";
 import { cn } from "../lib/utils";
 import { toWsId } from "../lib/workspace-slug";
 import { EmptyState, InlineError } from "./settings/components";
@@ -42,13 +55,13 @@ import { EmptyState, InlineError } from "./settings/components";
  * Plugins — the plugins installed for this workspace's agent. Adding one is
  * its own page, Browse plugins (`PluginsBrowsePage`); skills are on Skills.
  *
- * **Workspace** lists the workspace's plugins, which act for everyone here.
- * **Personal** lists the viewer's own, on here or not; one not on here says
- * Off here, and its page turns it on. A row is one link to the plugin's page,
- * where every action is. It names the plugin and what it does, and on its
- * right says the plugin's state in words, never a button. A line above the
- * list says when something in the segment needs the viewer: with one, it
- * carries that plugin's action; with more, it filters the list to them.
+ * Organized into calm hairline groups that appear only when relevant:
+ * - **Updates waiting**: catalog updates the viewer may apply, with inline
+ *   Update and batch Update all controls.
+ * - **Needs attention**: plugins with auth, setup, or startup problems needing
+ *   the viewer's action.
+ * - **Installed**: healthy, up-to-date plugins (no extra group header when it
+ *   is the only section on screen).
  *
  * One column, because this renders in the main area beside the docked chat
  * (`web/DESIGN.md`).
@@ -75,6 +88,7 @@ export function PluginsPage() {
           action={
             <Button
               type="button"
+              variant="outline"
               size="sm"
               className={HEADER_ACTION}
               aria-label="Browse plugins"
@@ -92,34 +106,224 @@ export function PluginsPage() {
   );
 }
 
+interface BatchUpdateFailure {
+  name: string;
+  reason: string;
+}
+
+async function runBatchPluginUpdates(
+  targets: readonly Plugin[],
+  wsId: string,
+  onProgress: (id: string) => void,
+): Promise<{
+  succeeded: number;
+  failed: BatchUpdateFailure[];
+  reconnected: string[];
+}> {
+  let succeeded = 0;
+  const failed: BatchUpdateFailure[] = [];
+  const reconnected: string[] = [];
+  for (const p of targets) {
+    if (!p.address) continue;
+    onProgress(p.id);
+    try {
+      const res = await updatePlugin(p.address, p.owner.kind, wsId);
+      succeeded += 1;
+      if (res.reconnectedConnectors?.length) {
+        reconnected.push(...res.reconnectedConnectors);
+      }
+    } catch (err) {
+      failed.push({
+        name: p.displayName,
+        reason: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  return { succeeded, failed, reconnected };
+}
+
+function batchUpdateDescription(
+  succeeded: number,
+  failed: readonly BatchUpdateFailure[],
+  reconnected: readonly string[],
+): string | undefined {
+  const parts: string[] = [];
+  if (failed.length > 0) {
+    parts.push(failed.map((f) => `${f.name}: ${f.reason}`).join("; "));
+    if (succeeded > 0) {
+      parts.push(`${succeeded} other ${succeeded === 1 ? "update" : "updates"} succeeded.`);
+    }
+  }
+  const signIn = reconnectedSignInNote(reconnected);
+  if (signIn) parts.push(signIn);
+  return parts.length > 0 ? parts.join(" ") : undefined;
+}
+
+function PluginsGroups({
+  slug,
+  segment,
+  canManage,
+  updates,
+  attention,
+  installed,
+  updatingId,
+  updatingAll,
+  busyId,
+  recordsLoaded,
+  justConnected,
+  onUpdateOne,
+  onUpdateAll,
+  onConnectPersonal,
+  onOpenPlugin,
+}: {
+  slug: string;
+  segment: Segment;
+  canManage: boolean;
+  updates: readonly Plugin[];
+  attention: readonly Plugin[];
+  installed: readonly Plugin[];
+  updatingId: string | null;
+  updatingAll: boolean;
+  busyId: string | null;
+  recordsLoaded: boolean;
+  justConnected: ConnectedTarget | null;
+  onUpdateOne: (plugin: Plugin) => void;
+  onUpdateAll: (targets: readonly Plugin[]) => void;
+  onConnectPersonal: (plugin: Plugin) => void;
+  onOpenPlugin: (plugin: Plugin) => void;
+}) {
+  const hasGroups = updates.length > 0 || attention.length > 0;
+  const updatableTargets = [
+    ...updates,
+    ...attention.filter((p) => isActionableUpdate(p, canManage)),
+  ];
+  const updateAllButton = updatableTargets.length > 1 && (
+    <button
+      type="button"
+      disabled={updatingAll || updatingId !== null}
+      onClick={() => onUpdateAll(updatableTargets)}
+      data-testid="plugins-update-all"
+      className="text-xs font-medium text-primary underline-offset-4 hover:underline disabled:opacity-50"
+    >
+      {updatingAll
+        ? "Updating…"
+        : updates.length > 0 && updatableTargets.length > updates.length
+          ? `Update all (${updatableTargets.length})`
+          : "Update all"}
+    </button>
+  );
+
+  return (
+    <div className="space-y-6" data-testid="plugin-list" data-segment={segment}>
+      {updates.length > 0 && (
+        <section data-testid="plugins-updates-group" aria-label="Updates waiting">
+          <div className="flex items-baseline justify-between gap-3 border-b border-primary pb-2">
+            <h2 className="text-xs font-semibold text-primary">
+              Updates waiting ({updates.length})
+            </h2>
+            {updateAllButton}
+          </div>
+          {updates.map((plugin) => (
+            <UpdateRow
+              key={plugin.id}
+              plugin={plugin}
+              to={pluginPath(slug, plugin)}
+              state={rowState(plugin)}
+              fresh={isJustConnected(justConnected, plugin)}
+              busy={updatingId === plugin.id}
+              disabled={updatingAll || updatingId !== null}
+              onUpdate={() => onUpdateOne(plugin)}
+            />
+          ))}
+        </section>
+      )}
+
+      {attention.length > 0 && (
+        <section data-testid="plugins-attention-group" aria-label="Needs attention">
+          <div className="flex items-baseline justify-between gap-3 border-b border-warning pb-2">
+            <h2 className="text-xs font-semibold text-warning">
+              Needs attention ({attention.length})
+            </h2>
+            {updates.length === 0 && updateAllButton}
+          </div>
+          {attention.map((plugin) => {
+            const step = pluginAttention(plugin, { canManage });
+            const fromList = step !== null && step !== "open" && plugin.owner.kind === "person";
+            return (
+              <AttentionRow
+                key={plugin.id}
+                plugin={plugin}
+                to={pluginPath(slug, plugin)}
+                step={step}
+                busy={busyId === plugin.id}
+                disabled={fromList && (busyId === plugin.id || !recordsLoaded)}
+                hasUpdate={isActionableUpdate(plugin, canManage)}
+                updating={updatingId === plugin.id}
+                updateDisabled={updatingAll || updatingId !== null}
+                onUpdate={() => onUpdateOne(plugin)}
+                onAction={() => (fromList ? onConnectPersonal(plugin) : onOpenPlugin(plugin))}
+              />
+            );
+          })}
+        </section>
+      )}
+
+      {installed.length > 0 && (
+        <section data-testid="plugins-installed-group" aria-label="Installed">
+          {hasGroups ? (
+            <div className="border-b border-border/60 pb-2">
+              <h2 className="text-xs font-semibold text-foreground">
+                Installed ({installed.length})
+              </h2>
+            </div>
+          ) : (
+            <div className="border-t border-border/60" />
+          )}
+          {installed.map((plugin) => (
+            <PluginRow
+              key={plugin.id}
+              plugin={plugin}
+              to={pluginPath(slug, plugin)}
+              state={rowState(plugin)}
+              fresh={isJustConnected(justConnected, plugin)}
+            />
+          ))}
+        </section>
+      )}
+    </div>
+  );
+}
+
 function InstalledPlugins({ wsId, slug }: { wsId: string; slug: string }) {
   const navigate = useNavigate();
+  const notify = useNotice();
+  const { refresh: refreshSidebarUpdates } = usePluginUpdates();
   const { workspaces } = useWorkspaceContext();
   const workspaceName = workspaces.find((w) => w.id === wsId)?.name ?? "this workspace";
-  // Signing in a workspace plugin writes the workspace; granting your own
-  // plugin does not, so only that affordance is gated.
+  // Workspace writes ride on workspace-admin membership (`web/AGENTS.md`).
   const canManage = useCanWriteActiveWorkspace();
   const [listing, setListing] = useState<PluginsListOutput | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [updatingAll, setUpdatingAll] = useState(false);
   const [chosenSegment, setChosenSegment] = useState<Segment | null>(null);
   const [query, setQuery] = useState("");
-  const [needsOnly, setNeedsOnly] = useState(false);
-  // The viewer's connector records, which say which route each sign-in takes
-  // and where each plugin is on. An action that signs in waits for them rather
-  // than guess the route.
   const [connectors, setConnectors] = useState<PersonalConnector[] | null>(null);
+
+  const reqRef = useRef(0);
 
   const refresh = useCallback(
     async (signal?: { cancelled: boolean }) => {
+      const seq = ++reqRef.current;
       try {
         const next = await listPlugins(wsId);
-        if (signal?.cancelled) return;
+        if (signal?.cancelled || seq !== reqRef.current) return;
         setListing(next);
         setLoadError(null);
       } catch (err) {
-        if (signal?.cancelled) return;
+        if (signal?.cancelled || seq !== reqRef.current) return;
         setLoadError(err instanceof Error ? err.message : String(err));
       }
     },
@@ -151,26 +355,23 @@ function InstalledPlugins({ wsId, slug }: { wsId: string; slug: string }) {
     };
   }, [loadConnectors]);
 
-  // A sign-in finishing elsewhere changes a row's status and account; a plugin
-  // turned on or off from another tab or the chat changes where it is on.
   useEvents({
     onConnectionStateChanged: () => void refresh(),
     onConnectorGrantChanged: () => {
       void refresh();
       void loadConnectors();
     },
+    onConnectorLifecycleChanged: () => void refresh(),
+    onPlacementsChanged: ({ wsId: changedWs }) => {
+      if (changedWs === wsId) void refresh();
+    },
   });
 
   const plugins = listing && listing.wsId === wsId ? listing.plugins : null;
-
-  // Confirm the connector an OAuth sign-in just connected (`?connected=`): a
-  // notice, and its plugin's row marked while the page is open.
   const rereadSilently = useCallback(() => void refresh(), [refresh]);
   const returned = useMemo(() => plugins?.flatMap(toReturnedConnectors) ?? null, [plugins]);
   const justConnected = useConnectedNotice(returned, rereadSilently);
 
-  // Until the viewer picks one, the segment is Workspace, unless only Personal
-  // has anything or a sign-in just returned to one of the viewer's own.
   const counts = useMemo(
     () =>
       plugins
@@ -182,26 +383,14 @@ function InstalledPlugins({ wsId, slug }: { wsId: string; slug: string }) {
     chosenSegment ?? defaultSegment(counts, justConnected?.owner === "person");
 
   const model = useMemo(
-    () => (plugins ? buildPluginsModel(plugins, { segment, query, needsOnly, canManage }) : null),
-    [plugins, segment, query, needsOnly, canManage],
+    () => (plugins ? buildPluginsModel(plugins, { segment, query, canManage }) : null),
+    [plugins, segment, query, canManage],
   );
-
-  // A filter to what needs the viewer ends once nothing does.
-  const needsCount = model?.needsYou.length ?? 0;
-  useEffect(() => {
-    if (needsOnly && needsCount === 0) setNeedsOnly(false);
-  }, [needsOnly, needsCount]);
-
-  const chooseSegment = (next: Segment) => {
-    setChosenSegment(next);
-    setNeedsOnly(false);
-  };
 
   const connectHere = async (plugin: Plugin) => {
     setActionError(null);
     setBusyId(plugin.id);
     try {
-      // The redirect leaves the page, so the row stays busy until it does.
       const signedIn = await startPluginSignIn(plugin, connectors ?? [], { workspaceId: wsId });
       if (signedIn === "redirected") return;
       await refresh();
@@ -211,32 +400,75 @@ function InstalledPlugins({ wsId, slug }: { wsId: string; slug: string }) {
     setBusyId(null);
   };
 
+  const applyOneUpdate = async (plugin: Plugin) => {
+    if (!plugin.address || updatingId || updatingAll) return;
+    setActionError(null);
+    setUpdatingId(plugin.id);
+    try {
+      const res = await updatePlugin(plugin.address, plugin.owner.kind, wsId);
+      notify({
+        level: "success",
+        title: `${plugin.displayName} is updated`,
+        description: reconnectedSignInNote(res.reconnectedConnectors),
+      });
+      await refresh();
+      refreshSidebarUpdates();
+    } catch (err) {
+      notify({
+        level: "error",
+        title: `Couldn't update ${plugin.displayName}`,
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  const applyAllUpdates = async (targets: readonly Plugin[]) => {
+    if (targets.length === 0 || updatingId || updatingAll) return;
+    setActionError(null);
+    setUpdatingAll(true);
+    try {
+      const { succeeded, failed, reconnected } = await runBatchPluginUpdates(
+        targets,
+        wsId,
+        setUpdatingId,
+      );
+      if (failed.length > 0) {
+        notify({
+          level: "error",
+          title: `Couldn't update ${failed.map((f) => f.name).join(", ")}`,
+          description: batchUpdateDescription(succeeded, failed, reconnected),
+        });
+      } else if (succeeded > 0) {
+        notify({
+          level: "success",
+          title: `Updated ${succeeded} ${succeeded === 1 ? "plugin" : "plugins"}`,
+          description: reconnectedSignInNote(reconnected),
+        });
+      }
+      await refresh();
+      refreshSidebarUpdates();
+    } finally {
+      setUpdatingId(null);
+      setUpdatingAll(false);
+    }
+  };
+
   if (loadError && !plugins) {
     return <InlineError message={`Unable to load plugins: ${loadError}. Reload to retry.`} />;
   }
   if (!model || !plugins) return <p className="text-sm text-muted-foreground">Loading…</p>;
 
-  // The one control the Needs-you line offers, when one plugin needs the viewer.
-  const nextStep = (plugin: Plugin): React.ReactNode =>
-    nextStepFor(plugin, {
-      canManage,
-      // Signing in follows the connector's record, so a sign-in waits for it.
-      recordsLoaded: connectors !== null,
-      busy: busyId === plugin.id,
-      onConnect: () => void connectHere(plugin),
-      onOpen: () => navigate(pluginPath(slug, plugin)),
-    });
-
-  // With one plugin needing the viewer, the line above the list carries its action.
-  const [only] = model.needsYou;
-  const actionInBanner = model.needsYou.length === 1 && only ? only.id : null;
+  const totalShown = model.updates.length + model.attention.length + model.installed.length;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       <SegmentBar
         segment={segment}
-        onSegment={chooseSegment}
+        onSegment={setChosenSegment}
         counts={model.counts}
+        updateDots={model.segmentUpdates}
         query={query}
         onQuery={setQuery}
         searchLabel="Search plugins"
@@ -244,70 +476,225 @@ function InstalledPlugins({ wsId, slug }: { wsId: string; slug: string }) {
 
       {actionError && <InlineError message={actionError} />}
 
-      {model.needsYou.length > 0 && (
-        <NeedsYou
-          plugins={model.needsYou}
-          action={only && actionInBanner ? nextStep(only) : null}
-          filtered={needsOnly}
-          onFilter={setNeedsOnly}
+      {plugins.length === 0 ? (
+        <EmptyState message="No plugins here yet. Browse plugins to give your agent tools." />
+      ) : totalShown === 0 ? (
+        <ListEmpty>{emptyMessage(query, segment, workspaceName)}</ListEmpty>
+      ) : (
+        <PluginsGroups
+          slug={slug}
+          segment={segment}
+          canManage={canManage}
+          updates={model.updates}
+          attention={model.attention}
+          installed={model.installed}
+          updatingId={updatingId}
+          updatingAll={updatingAll}
+          busyId={busyId}
+          recordsLoaded={connectors !== null}
+          justConnected={justConnected}
+          onUpdateOne={(p) => void applyOneUpdate(p)}
+          onUpdateAll={(list) => void applyAllUpdates(list)}
+          onConnectPersonal={(p) => void connectHere(p)}
+          onOpenPlugin={(p) => navigate(pluginPath(slug, p))}
         />
       )}
-
-      <PluginListBody
-        installed={plugins.length}
-        rows={model.rows}
-        empty={emptyMessage(query, segment, workspaceName)}
-        segment={segment}
-        renderRow={(plugin) => (
-          <PluginRow
-            key={plugin.id}
-            plugin={plugin}
-            to={pluginPath(slug, plugin)}
-            state={rowState(plugin, canManage)}
-            fresh={isJustConnected(justConnected, plugin)}
-          />
-        )}
-      />
     </div>
   );
 }
 
 /**
- * The one control the Needs-you line offers for the single plugin needing the
- * viewer: what `pluginAttention` asks. A workspace plugin signs in on its page,
- * where its admin connects it, and a failed or unset-up one is fixed there;
- * only a person's own sign-in starts from the list.
+ * One row under Updates waiting: links to the plugin's page, preserves its
+ * state (Off here, Connected just now, account), and offers an inline Update
+ * button positioned above the stretched link.
  */
-function nextStepFor(
-  plugin: Plugin,
-  opts: {
-    canManage: boolean;
-    recordsLoaded: boolean;
-    busy: boolean;
-    onConnect: () => void;
-    onOpen: () => void;
-  },
-): React.ReactNode {
-  const step = pluginAttention(plugin, opts);
-  if (!step) return null;
-  const fromList = step !== "open" && plugin.owner.kind === "person";
+function UpdateRow({
+  plugin,
+  to,
+  state,
+  fresh,
+  busy,
+  disabled,
+  onUpdate,
+}: {
+  plugin: Plugin;
+  to: string;
+  state: React.ReactNode;
+  fresh: boolean;
+  busy: boolean;
+  disabled: boolean;
+  onUpdate: () => void;
+}) {
+  const rowRef = useRef<HTMLDivElement>(null);
+  const descriptionId = useId();
+  useEffect(() => {
+    if (fresh) rowRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [fresh]);
+  const muted = plugin.owner.kind === "person" && !plugin.granted;
   return (
-    <AttentionButton
-      step={step}
-      busy={opts.busy}
-      disabled={fromList && (opts.busy || !opts.recordsLoaded)}
-      onClick={fromList ? opts.onConnect : opts.onOpen}
-    />
+    <div
+      ref={rowRef}
+      className="relative flex min-h-11 items-center gap-3 border-b border-border/60 py-2.5"
+      data-testid="plugin-row"
+      data-plugin-id={plugin.id}
+    >
+      <ConnectorIcon
+        name={plugin.displayName}
+        iconUrl={plugin.iconUrl}
+        className={cn("h-7 w-7 shrink-0 rounded text-xs", muted && "opacity-60")}
+      />
+      <div className="flex min-w-0 flex-1 flex-col" data-testid="row-text">
+        <Link
+          to={to}
+          data-row-link
+          aria-describedby={descriptionId}
+          className={cn("min-w-0 truncate text-sm font-medium", ROW_LINK)}
+        >
+          {plugin.displayName}
+        </Link>
+        <span
+          id={descriptionId}
+          className="truncate text-xs text-muted-foreground"
+          data-testid="plugin-description"
+        >
+          New version available in catalog
+          {plugin.description ? ` · ${plugin.description}` : ""}
+        </span>
+      </div>
+      {fresh ? (
+        <span className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-success">
+          <Check className="h-3.5 w-3.5" aria-hidden />
+          <span>Connected just now</span>
+        </span>
+      ) : (
+        state && <div className="flex min-w-0 max-w-[35%] shrink justify-end">{state}</div>
+      )}
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={disabled}
+        onClick={onUpdate}
+        data-testid="plugin-row-update"
+        className="relative z-10 shrink-0 @max-[40rem]/main:min-h-11"
+      >
+        {busy ? "Updating…" : "Update"}
+      </Button>
+    </div>
+  );
+}
+
+const ATTENTION_ACTION_LABEL: Record<AttentionStep, string> = {
+  connect: "Connect",
+  reconnect: "Reconnect",
+  open: "Open",
+};
+
+/**
+ * One row under Needs attention: links to the plugin's page, says what is
+ * wrong, and offers the inline step (`Connect` / `Reconnect` / `Open`) plus an
+ * inline `Update` cue and action when an actionable update is also waiting.
+ */
+function AttentionRow({
+  plugin,
+  to,
+  step,
+  busy,
+  disabled,
+  hasUpdate,
+  updating,
+  updateDisabled,
+  onUpdate,
+  onAction,
+}: {
+  plugin: Plugin;
+  to: string;
+  step: AttentionStep | null;
+  busy: boolean;
+  disabled: boolean;
+  hasUpdate: boolean;
+  updating: boolean;
+  updateDisabled: boolean;
+  onUpdate: () => void;
+  onAction: () => void;
+}) {
+  const descriptionId = useId();
+  const label = attentionLabel(plugin);
+  const showDetail = Boolean(label || hasUpdate);
+
+  return (
+    <div
+      className="relative flex min-h-11 items-center gap-3 border-b border-border/60 py-2.5"
+      data-testid="plugin-row"
+      data-plugin-id={plugin.id}
+    >
+      <ConnectorIcon
+        name={plugin.displayName}
+        iconUrl={plugin.iconUrl}
+        className="h-7 w-7 shrink-0 rounded text-xs"
+      />
+      <div className="flex min-w-0 flex-1 flex-col" data-testid="row-text">
+        <Link
+          to={to}
+          data-row-link
+          aria-describedby={showDetail ? descriptionId : undefined}
+          className={cn("min-w-0 truncate text-sm font-medium", ROW_LINK)}
+        >
+          {plugin.displayName}
+        </Link>
+        {showDetail && (
+          <span id={descriptionId} className="truncate text-xs">
+            {label && (
+              <span className="text-warning" data-testid="plugin-attention">
+                {label}
+              </span>
+            )}
+            {hasUpdate && (
+              <span className="text-primary" data-testid="plugin-update-cue">
+                {label ? " · " : ""}Update available
+              </span>
+            )}
+          </span>
+        )}
+      </div>
+      {(hasUpdate || step) && (
+        <div className="relative z-10 flex shrink-0 items-center gap-2">
+          {hasUpdate && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={updateDisabled}
+              onClick={onUpdate}
+              data-testid="plugin-row-update"
+              className="@max-[40rem]/main:min-h-11"
+            >
+              {updating ? "Updating…" : "Update"}
+            </Button>
+          )}
+          {step && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={disabled}
+              onClick={onAction}
+              data-testid={`plugin-${step}`}
+              className="@max-[40rem]/main:min-h-11"
+            >
+              {busy ? "Connecting…" : ATTENTION_ACTION_LABEL[step]}
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
 /**
- * What a row says on its right, in words: a row holds no control, since the row
- * itself opens the plugin's page, where its actions are. A person's plugin not
- * on here says so; one that asks something of the viewer says what is wrong;
- * otherwise its state.
+ * What an installed or updatable row says on its right, in words.
  */
-function rowState(plugin: Plugin, canManage: boolean): React.ReactNode {
+function rowState(plugin: Plugin): React.ReactNode {
   if (plugin.owner.kind === "person" && !plugin.granted) {
     return (
       <span className="truncate text-xs text-muted-foreground" data-testid="plugin-state">
@@ -315,11 +702,9 @@ function rowState(plugin: Plugin, canManage: boolean): React.ReactNode {
       </span>
     );
   }
-  if (pluginAttention(plugin, { canManage })) return attentionWords(plugin);
   return stateWords(plugin);
 }
 
-/** Whether a sign-in on this page just connected this plugin, as the owner it names. */
 function isJustConnected(target: ConnectedTarget | null, plugin: Plugin): boolean {
   return (
     target !== null &&
@@ -329,34 +714,6 @@ function isJustConnected(target: ConnectedTarget | null, plugin: Plugin): boolea
   );
 }
 
-/** The list: rows, or what to say when there are none. */
-function PluginListBody({
-  installed,
-  rows,
-  empty,
-  segment,
-  renderRow,
-}: {
-  /** How many plugins are installed at all. */
-  installed: number;
-  rows: Plugin[];
-  /** What to say when the segment or search leaves none. */
-  empty: string;
-  segment: Segment;
-  renderRow: (plugin: Plugin) => React.ReactNode;
-}) {
-  if (installed === 0) {
-    return <EmptyState message="No plugins here yet. Browse plugins to give your agent tools." />;
-  }
-  if (rows.length === 0) return <ListEmpty>{empty}</ListEmpty>;
-  return (
-    <div data-testid="plugin-list" data-segment={segment}>
-      {rows.map(renderRow)}
-    </div>
-  );
-}
-
-/** What the list says when the segment or the search leaves nothing. */
 function emptyMessage(query: string, segment: Segment, workspaceName: string): string {
   const q = query.trim();
   if (q) return `No plugins match "${q}".`;
@@ -366,63 +723,9 @@ function emptyMessage(query: string, segment: Segment, workspaceName: string): s
 }
 
 /**
- * One line above the list, only while something in the segment needs the
- * viewer. One plugin: what is wrong and its action. More: how many, and a
- * filter to just them.
- */
-function NeedsYou({
-  plugins,
-  action,
-  filtered,
-  onFilter,
-}: {
-  plugins: Plugin[];
-  action: React.ReactNode;
-  filtered: boolean;
-  onFilter: (next: boolean) => void;
-}) {
-  const [first] = plugins;
-  const count = plugins.length;
-  return (
-    <section
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-warning/20 bg-warning/5 px-3 py-2 text-sm"
-      data-testid="needs-you"
-      aria-label="Needs you"
-    >
-      <span className="font-medium text-warning">
-        {count} {count === 1 ? "needs" : "need"} you
-      </span>
-      {count === 1 && first ? (
-        <>
-          <span className="min-w-0 flex-1 text-muted-foreground" data-testid="needs-you-reason">
-            {first.displayName} {attentionReason(first)}.
-          </span>
-          {action && <div className="shrink-0">{action}</div>}
-        </>
-      ) : (
-        <>
-          <span className="min-w-0 flex-1" />
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="@max-[40rem]/main:h-11"
-            aria-pressed={filtered}
-            onClick={() => onFilter(!filtered)}
-            data-testid="needs-you-filter"
-          >
-            {filtered ? "Show all" : "Show them"}
-          </Button>
-        </>
-      )}
-    </section>
-  );
-}
-
-/**
- * One plugin, as one link to its page: its icon, its name over what it does,
- * then on the right its state in words, and a ›. Two lines at every width; the
- * words truncate rather than wrap.
+ * One installed plugin, as one link to its page: icon, name (plus subtle
+ * Required / No longer offered marker) over description, state on the right,
+ * and a decorative ›.
  */
 function PluginRow({
   plugin,
@@ -433,12 +736,10 @@ function PluginRow({
   plugin: Plugin;
   to: string;
   state: React.ReactNode;
-  /** A sign-in on this page just connected it. */
   fresh: boolean;
 }) {
   const rowRef = useRef<HTMLDivElement>(null);
   const descriptionId = useId();
-  // A long list may hold the plugin below the fold.
   useEffect(() => {
     if (fresh) rowRef.current?.scrollIntoView?.({ block: "nearest" });
   }, [fresh]);
@@ -447,24 +748,32 @@ function PluginRow({
   return (
     <div
       ref={rowRef}
-      className="relative flex min-h-11 items-center gap-3 border-b border-border/60 py-2 last:border-b-0"
+      className="relative flex min-h-11 items-center gap-3 border-b border-border/60 py-2.5 last:border-b-0"
       data-testid="plugin-row"
       data-plugin-id={plugin.id}
     >
       <ConnectorIcon
         name={plugin.displayName}
         iconUrl={plugin.iconUrl}
-        className={cn("h-6 w-6 shrink-0 rounded text-[11px]", muted && "opacity-60")}
+        className={cn("h-7 w-7 shrink-0 rounded text-xs", muted && "opacity-60")}
       />
       <div className="flex min-w-0 flex-1 flex-col" data-testid="row-text">
-        <Link
-          to={to}
-          data-row-link
-          aria-describedby={plugin.description ? descriptionId : undefined}
-          className={cn("min-w-0 truncate text-sm font-medium", ROW_LINK)}
-        >
-          {plugin.displayName}
-        </Link>
+        <div className="flex min-w-0 items-baseline gap-2">
+          <Link
+            to={to}
+            data-row-link
+            aria-describedby={plugin.description ? descriptionId : undefined}
+            className={cn("min-w-0 truncate text-sm font-medium", ROW_LINK)}
+          >
+            {plugin.displayName}
+          </Link>
+          {plugin.required && (
+            <span className="shrink-0 text-xs text-muted-foreground">Required</span>
+          )}
+          {plugin.noLongerOffered && (
+            <span className="shrink-0 text-xs text-muted-foreground">No longer offered</span>
+          )}
+        </div>
         {plugin.description && (
           <span
             id={descriptionId}
@@ -488,23 +797,6 @@ function PluginRow({
   );
 }
 
-/** What is wrong with a plugin that asks something of the viewer. */
-function attentionWords(plugin: Plugin): React.ReactNode {
-  const label = attentionLabel(plugin);
-  if (!label) return null;
-  return (
-    <span className="truncate text-xs text-warning" data-testid="plugin-attention">
-      {label}
-    </span>
-  );
-}
-
-/**
- * A row's state in words, when nothing is asked of the viewer. One not ready that asks
- * the viewer nothing (settling, or a workspace sign-in only its admin does)
- * reads the connector list's status words. A ready one names the account it
- * uses, else says Connected; a person's plugin adds that it is on here.
- */
 function stateWords(plugin: Plugin): React.ReactNode {
   const notReady = plugin.servers.find((s) => s.status !== "ready");
   const status = notReady ? connectorStatusSummary(notReady.status) : null;
@@ -532,39 +824,6 @@ function stateWords(plugin: Plugin): React.ReactNode {
   );
 }
 
-/** The button for what a plugin asks of the viewer (`pluginAttention`). */
-function AttentionButton({
-  step,
-  busy,
-  disabled,
-  onClick,
-}: {
-  step: AttentionStep;
-  busy: boolean;
-  disabled: boolean;
-  onClick: () => void;
-}) {
-  const label = step === "connect" ? "Connect" : step === "reconnect" ? "Reconnect" : "Open";
-  return (
-    <Button
-      type="button"
-      size="sm"
-      variant={step === "connect" ? "default" : "secondary"}
-      className="@max-[40rem]/main:h-11"
-      disabled={disabled}
-      onClick={onClick}
-      data-testid={`plugin-${step}`}
-    >
-      {busy ? "Connecting…" : label}
-    </Button>
-  );
-}
-
-/**
- * A plugin's servers as the sign-in confirmation reads them, each named by its
- * plugin and carrying its owner: a ready server is connected, a failed one is
- * dead, anything else is still settling.
- */
 function toReturnedConnectors(plugin: Plugin): ReturnedConnector[] {
   return plugin.servers.map((server) => ({
     serverName: server.serverName,

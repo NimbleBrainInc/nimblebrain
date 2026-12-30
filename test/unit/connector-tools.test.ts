@@ -211,7 +211,7 @@ function buildHarness(): Harness {
     getConnectorInstancesForWorkspace: (_wsId: string) => lifecycle.getInstances(),
     // No connector here declares `adminTools`; the gate itself is covered in
     // test/integration/connector-admin-tools.test.ts.
-    connectorAdmission: async () => ADMIT_ALL,
+    toolAdmission: async () => ADMIT_ALL,
     getAllowInsecureRemotes: () => false,
     // The local-install gate is on, so a `direct-url` entry reaches admission.
     getHostLoopback: () => "127.0.0.1",

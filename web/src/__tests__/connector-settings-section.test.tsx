@@ -292,20 +292,67 @@ describe("PluginDetailPage — the connector's settings section", () => {
     expect(container.textContent).not.toContain("Provided by");
   });
 
-  test("renders before the tool permissions, which come last", async () => {
-    // How the connector behaves is read more often than which tools the agent may call,
-    // and the tool list is the longest thing on the page.
+  test("opens on Settings by default, with Permissions as a separate tab", async () => {
     const { container } = await mountPage(workspace("admin"), [placement({})]);
 
-    // happy-dom's selector parser rejects `closest("section")`; walk up instead.
-    let section: HTMLElement | null = container.getElementsByTagName("iframe")[0] ?? null;
-    while (section && section.tagName !== "SECTION") section = section.parentElement;
-    const sections = Array.from(container.getElementsByTagName("section"));
-    const tools = sections.find((s) => s.textContent?.includes("Tool permissions"));
-    expect(section).toBeTruthy();
-    expect(tools).toBeTruthy();
-    expect(sections.indexOf(section as HTMLElement)).toBe(sections.length - 2);
-    expect(sections.at(-1)).toBe(tools as HTMLElement);
+    const tabs = Array.from(container.querySelectorAll('[role="tab"]')).map((t) =>
+      t.getAttribute("data-tab"),
+    );
+    expect(tabs).toEqual(["settings", "permissions"]);
+    expect(container.querySelector('[data-tab="settings"]')?.getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    expect(container.getElementsByTagName("iframe").length).toBe(1);
+
+    // Switching to Permissions shows Tool permissions cleanly without cluttering Settings.
+    await act(async () => {
+      container
+        .querySelector('[data-tab="permissions"]')
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await settle();
+    expect(container.textContent).toContain("Tool permissions");
+  });
+
+  test("keeps the settings iframe mounted and sized across a tab round trip", async () => {
+    const { container } = await mountPage(workspace("admin"), [placement({})]);
+    const iframeBefore = container.getElementsByTagName("iframe")[0] as HTMLIFrameElement;
+    expect(iframeBefore).toBeDefined();
+    const app = appSide(container);
+    await handshake(app);
+    await act(async () => {
+      app.send({
+        jsonrpc: "2.0",
+        method: "ui/notifications/size-changed",
+        params: { height: 380 },
+      });
+    });
+    expect(iframeBefore.style.height).toBe("380px");
+    expect(getResources).toHaveBeenCalledTimes(1);
+
+    // Switch to Permissions: the Settings panel stays mounted (hidden), never destroying the iframe.
+    await act(async () => {
+      container
+        .querySelector('[data-tab="permissions"]')
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await settle();
+    const panels = Array.from(container.querySelectorAll('[role="tabpanel"]')) as HTMLElement[];
+    const settingsPanel = panels.find((p) => p.contains(iframeBefore));
+    expect(settingsPanel?.hidden).toBe(true);
+    expect(container.getElementsByTagName("iframe")[0]).toBe(iframeBefore);
+
+    // Switch back to Settings: exact same iframe element, height intact, no refetch.
+    await act(async () => {
+      container
+        .querySelector('[data-tab="settings"]')
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await settle();
+    expect(settingsPanel?.hidden).toBe(false);
+    expect(container.getElementsByTagName("iframe")[0]).toBe(iframeBefore);
+    expect(iframeBefore.style.height).toBe("380px");
+    expect(getResources).toHaveBeenCalledTimes(1);
   });
 
   test("renders nothing when the connector declares no settings placement", async () => {

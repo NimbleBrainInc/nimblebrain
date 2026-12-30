@@ -507,11 +507,24 @@ export function defineKernelApp(
 ): McpSource {
   const source = defineInProcessApp(options, eventSink);
   KERNEL_REQUIREMENTS.set(source, new Map(options.tools.map((t) => [t.name, t.requires])));
+  KERNEL_ACTION_TOOLS.set(
+    source,
+    new Set(options.tools.filter((t) => declaresAction(t.inputSchema)).map((t) => t.name)),
+  );
   return source;
 }
 
 /** What each kernel source's tools need, by bare tool name. */
 const KERNEL_REQUIREMENTS = new WeakMap<object, ReadonlyMap<string, ToolRequirements>>();
+
+/** Each kernel source's tools whose input takes an `action`, by bare tool name. */
+const KERNEL_ACTION_TOOLS = new WeakMap<object, ReadonlySet<string>>();
+
+/** Whether an input schema declares an `action` argument. */
+function declaresAction(inputSchema: Record<string, unknown>): boolean {
+  const properties = inputSchema.properties;
+  return typeof properties === "object" && properties !== null && "action" in properties;
+}
 
 /**
  * What the tools of a kernel source need, keyed by bare tool name, or
@@ -521,4 +534,15 @@ export function kernelToolRequirements(
   source: object,
 ): ReadonlyMap<string, ToolRequirements> | undefined {
   return KERNEL_REQUIREMENTS.get(source);
+}
+
+/**
+ * Whether the tool `toolName` of a kernel source answers per action: its input
+ * schema declares an `action` argument, so the keys of its `requires` are the
+ * actions a call names. Any other table is keyed by cases the handler tells
+ * apart, which no argument names. Decided when the source is built, from the
+ * schema, since a table of actions and a table of cases look alike.
+ */
+export function kernelToolAnswersPerAction(source: object, toolName: string): boolean {
+  return KERNEL_ACTION_TOOLS.get(source)?.has(toolName) ?? false;
 }

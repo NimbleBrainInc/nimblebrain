@@ -2,11 +2,11 @@
 // PluginsPage and PluginsBrowsePage.
 //
 // Plugins lists what is installed, split Workspace | Personal with a search.
-// Each row is a link to the plugin's page, where every action is: it names the
-// plugin and what it does, and says its state in words, never a button. A
-// person's own plugin not on here says Off here; its page turns it on. A line
-// above the list appears only while something in the segment needs the viewer,
-// and carries the action when one plugin does. Browse plugins is its own page:
+// Rows group into Updates waiting (with inline Update and batch Update all),
+// Needs attention (with inline Connect / Reconnect / Open, plus Update when an
+// actionable update is also waiting), and Installed (calm rows linking to each
+// plugin's page with state words on the right). A person's own plugin not on
+// here says Off here; its page turns it on. Browse plugins is its own page:
 // the directory, whose install actions only a member who may write the
 // workspace sees.
 // ---------------------------------------------------------------------------
@@ -30,6 +30,11 @@ let plugins: Plugin[] = [];
 
 const listPlugins = mock<typeof ApiClient.listPlugins>(async (wsId) => ({ wsId, plugins }));
 const grantConnector = mock<typeof ApiClient.grantConnector>(async () => {});
+const updatePlugin = mock<typeof ApiClient.updatePlugin>(async (address) => ({
+  ok: true,
+  address,
+  updated: true,
+}));
 let personal: PersonalConnector[] = [];
 const listPersonalConnectors = mock<typeof ApiClient.listPersonalConnectors>(async () => ({
   connectors: personal,
@@ -72,6 +77,7 @@ mock.module("../api/client", () => ({
   callTool,
   listPlugins,
   grantConnector,
+  updatePlugin,
   listPersonalConnectors,
   initiateIdentityConnect,
   initiateComposioIdentityConnect,
@@ -86,7 +92,7 @@ const { WorkspaceProvider } = await import("../context/WorkspaceContext");
 const { toSlug } = await import("../lib/workspace-slug");
 const { PluginsPage } = await import("../pages/PluginsPage");
 const { PluginsBrowsePage } = await import("../pages/PluginsBrowsePage");
-const { NoticeProvider } = await import("../components/notices");
+const { NoticeProvider, NoticeViewport } = await import("../components/notices");
 
 const SLUG = toSlug(WS_ID);
 
@@ -142,7 +148,10 @@ beforeEach(() => {
   plugins = [];
   location = "";
   listPlugins.mockClear();
+  listPlugins.mockImplementation(async (wsId) => ({ wsId, plugins }));
   grantConnector.mockClear();
+  updatePlugin.mockClear();
+  updatePlugin.mockImplementation(async (address) => ({ ok: true, address, updated: true }));
   personal = [];
   for (const m of [
     listPersonalConnectors,
@@ -191,6 +200,7 @@ async function mount(opts: { role?: "admin" | "member"; path?: string } = {}): P
               <Route path="/w/:slug/plugins/:pluginRef" element={<p>plugin page</p>} />
             </Routes>
           </MemoryRouter>
+          <NoticeViewport />
         </NoticeProvider>
       </WorkspaceProvider>,
     );
@@ -199,7 +209,7 @@ async function mount(opts: { role?: "admin" | "member"; path?: string } = {}): P
   return {
     container,
     unmount() {
-      root.unmount();
+      act(() => root.unmount());
       container.remove();
     },
   };
@@ -229,8 +239,12 @@ function segmentCount(container: HTMLElement, id: "workspace" | "personal"): str
   );
 }
 
-function needsYou(container: HTMLElement): HTMLElement | null {
-  return container.querySelector('[data-testid="needs-you"]');
+function attentionGroup(container: HTMLElement): HTMLElement | null {
+  return container.querySelector('[data-testid="plugins-attention-group"]');
+}
+
+function updatesGroup(container: HTMLElement): HTMLElement | null {
+  return container.querySelector('[data-testid="plugins-updates-group"]');
 }
 
 async function click(el: Element | null | undefined): Promise<void> {
@@ -405,10 +419,10 @@ describe("PluginsPage — rows", () => {
     const r = row(mounted.container, "workspace:linear")!;
     expect(r.querySelector('[data-testid="plugin-status"]')?.textContent).toBe("Reconnect");
     expect(button(r, "Reconnect")).toBeUndefined();
-    expect(needsYou(mounted.container)).toBeNull();
+    expect(attentionGroup(mounted.container)).toBeNull();
   });
 
-  test("a row whose only step is its page says what is wrong, with no Open button", async () => {
+  test("a row whose step is its page surfaces under Needs attention with Open", async () => {
     plugins = [
       plugin({
         id: "workspace:crm",
@@ -430,7 +444,7 @@ describe("PluginsPage — rows", () => {
     ] as const) {
       const r = row(mounted.container, id)!;
       expect(r.querySelector('[data-testid="plugin-attention"]')?.textContent).toBe(words);
-      expect(r.querySelectorAll("button")).toHaveLength(0);
+      expect(button(r, "Open")).toBeDefined();
       expect(r.querySelector("a")?.getAttribute("href")).toContain(
         `/plugins/${encodeURIComponent(id)}`,
       );
@@ -470,14 +484,13 @@ describe("PluginsPage — rows", () => {
     );
   });
 
-  test("no row holds a control: Use here and Connect are on the plugin's page", async () => {
+  test("an Off-here row holds no control; an on-here disconnected row gets Connect under Needs attention", async () => {
     plugins = [GRANOLA, notConnected(GMAIL), { ...notConnected(GRANOLA), id: "person:other" }];
     mounted = await mount();
     await personalSegment(mounted.container);
-    for (const r of mounted.container.querySelectorAll('[data-testid="plugin-row"]')) {
-      expect(r.querySelectorAll("button")).toHaveLength(0);
-      expect(r.querySelector("a")).not.toBeNull();
-    }
+    expect(row(mounted.container, "person:granola")!.querySelectorAll("button")).toHaveLength(0);
+    expect(row(mounted.container, "person:other")!.querySelectorAll("button")).toHaveLength(0);
+    expect(button(row(mounted.container, "person:gmail")!, "Connect")).toBeDefined();
   });
 
   test("marks the plugin an OAuth sign-in just connected, opening on its segment", async () => {
@@ -546,7 +559,7 @@ describe("PluginsPage — rows", () => {
   });
 });
 
-describe("PluginsPage — Needs you", () => {
+describe("PluginsPage — Needs attention", () => {
   const notion = plugin({
     id: "workspace:notion",
     displayName: "Notion",
@@ -563,62 +576,256 @@ describe("PluginsPage — Needs you", () => {
   test("is absent when nothing in the segment needs the viewer", async () => {
     plugins = [GITHUB, notConnected(GMAIL)];
     mounted = await mount();
-    expect(needsYou(mounted.container)).toBeNull();
+    expect(attentionGroup(mounted.container)).toBeNull();
   });
 
-  test("with one, names it and carries its action, and its row says what is wrong instead", async () => {
+  test("groups plugins needing the viewer above Installed with inline actions", async () => {
     plugins = [GITHUB, notion];
     mounted = await mount();
-    const line = needsYou(mounted.container)!;
-    expect(line.textContent).toContain("1 needs you");
-    expect(line.querySelector('[data-testid="needs-you-reason"]')?.textContent).toBe(
-      "Notion isn't signed in.",
-    );
-    expect(button(line, "Connect")).toBeDefined();
+    const group = attentionGroup(mounted.container)!;
+    expect(group.textContent).toContain("Needs attention (1)");
     const r = row(mounted.container, "workspace:notion")!;
-    expect(button(r, "Connect")).toBeUndefined();
+    expect(button(r, "Connect")).toBeDefined();
     expect(r.querySelector('[data-testid="plugin-attention"]')?.textContent).toBe("Not signed in");
-    // What needs the viewer is listed first.
     expect(rowIds(mounted.container)).toEqual(["workspace:notion", "workspace:github"]);
   });
 
-  test("its action is the row's: a workspace plugin opens its page to connect there", async () => {
+  test("a workspace plugin's Connect action opens its detail page", async () => {
     plugins = [notion];
     mounted = await mount();
-    await click(button(needsYou(mounted.container)!, "Connect"));
+    await click(button(row(mounted.container, "workspace:notion")!, "Connect"));
     expect(location).toBe(`/w/${SLUG}/plugins/workspace%3Anotion`);
   });
 
-  test("with more than one, counts them and filters the list to them", async () => {
+  test("lists multiple attention items sorted alphabetically", async () => {
     plugins = [GITHUB, notion, linear];
     mounted = await mount();
-    const line = needsYou(mounted.container)!;
-    expect(line.textContent).toContain("2 need you");
-    // Each row says what is wrong; the actions are on the plugins' pages.
+    const group = attentionGroup(mounted.container)!;
+    expect(group.textContent).toContain("Needs attention (2)");
     const words = (id: string) =>
       row(mounted!.container, id)?.querySelector('[data-testid="plugin-attention"]')?.textContent;
     expect(words("workspace:notion")).toBe("Not signed in");
     expect(words("workspace:linear")).toBe("Sign-in expired");
-    expect(row(mounted.container, "workspace:notion")!.querySelectorAll("button")).toHaveLength(0);
-    await click(button(line, "Show them"));
-    expect(rowIds(mounted.container)).toEqual(["workspace:linear", "workspace:notion"]);
-    await click(button(needsYou(mounted.container)!, "Show all"));
-    expect(rowIds(mounted.container)).toHaveLength(3);
+    expect(rowIds(mounted.container)).toEqual([
+      "workspace:linear",
+      "workspace:notion",
+      "workspace:github",
+    ]);
   });
 
   test("counts only the selected segment", async () => {
     plugins = [notion, notConnected(GMAIL)];
     personal = [];
     mounted = await mount();
-    expect(needsYou(mounted.container)?.textContent).toContain("Notion isn't signed in.");
+    expect(attentionGroup(mounted.container)?.textContent).toContain("Notion");
     await personalSegment(mounted.container);
-    expect(needsYou(mounted.container)?.textContent).toContain("Gmail isn't signed in.");
+    expect(attentionGroup(mounted.container)?.textContent).toContain("Gmail");
   });
 
   test("a workspace sign-in is not a member's to do, so it does not need them", async () => {
     plugins = [notion];
     mounted = await mount({ role: "member" });
-    expect(needsYou(mounted.container)).toBeNull();
+    expect(attentionGroup(mounted.container)).toBeNull();
+  });
+});
+
+describe("PluginsPage — Updates waiting", () => {
+  const poUpdate = plugin({
+    id: "workspace:plugin:po@nb",
+    displayName: "Precision Outbound",
+    address: "po@nb",
+    updateAvailable: true,
+    owner: { kind: "workspace" },
+  });
+  const slackUpdate = plugin({
+    id: "workspace:plugin:slack@nb",
+    displayName: "Slack",
+    address: "slack@nb",
+    updateAvailable: true,
+    owner: { kind: "workspace" },
+  });
+  const gmailUpdate = plugin({
+    ...GMAIL,
+    id: "person:plugin:gmail@nb",
+    address: "gmail@nb",
+    updateAvailable: true,
+  });
+
+  test("groups actionable updates above Installed with inline Update and batch Update all", async () => {
+    plugins = [GITHUB, poUpdate, slackUpdate, gmailUpdate];
+    mounted = await mount({ role: "admin" });
+
+    // Both Workspace and Personal segments carry the quiet update dot.
+    expect(
+      segmentButton(mounted.container, "workspace").querySelector(
+        '[data-testid="segment-update-dot"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      segmentButton(mounted.container, "personal").querySelector(
+        '[data-testid="segment-update-dot"]',
+      ),
+    ).not.toBeNull();
+
+    const group = updatesGroup(mounted.container)!;
+    expect(group.textContent).toContain("Updates waiting (2)");
+    expect(group.querySelector('[data-testid="plugins-update-all"]')?.textContent).toBe(
+      "Update all",
+    );
+
+    // Inline Update applies a single plugin update and refreshes.
+    plugins = [GITHUB, { ...poUpdate, updateAvailable: false }, slackUpdate, gmailUpdate];
+    await click(
+      row(mounted.container, "workspace:plugin:po@nb")!.querySelector(
+        '[data-testid="plugin-row-update"]',
+      ),
+    );
+    expect(updatePlugin).toHaveBeenCalledWith("po@nb", "workspace", WS_ID);
+    expect(updatesGroup(mounted.container)?.textContent).toContain("Updates waiting (1)");
+  });
+
+  test("Update all updates every pending plugin in the active segment", async () => {
+    plugins = [poUpdate, slackUpdate];
+    mounted = await mount({ role: "admin" });
+
+    plugins = [
+      { ...poUpdate, updateAvailable: false },
+      { ...slackUpdate, updateAvailable: false },
+    ];
+    await click(mounted.container.querySelector('[data-testid="plugins-update-all"]'));
+
+    expect(updatePlugin).toHaveBeenCalledTimes(2);
+    expect(updatePlugin).toHaveBeenCalledWith("po@nb", "workspace", WS_ID);
+    expect(updatePlugin).toHaveBeenCalledWith("slack@nb", "workspace", WS_ID);
+    expect(updatesGroup(mounted.container)).toBeNull();
+  });
+
+  test("a member sees no workspace Updates waiting group, but still sees their personal updates", async () => {
+    plugins = [poUpdate, gmailUpdate];
+    mounted = await mount({ role: "member" });
+
+    expect(updatesGroup(mounted.container)).toBeNull();
+    expect(
+      segmentButton(mounted.container, "workspace").querySelector(
+        '[data-testid="segment-update-dot"]',
+      ),
+    ).toBeNull();
+    expect(
+      segmentButton(mounted.container, "personal").querySelector(
+        '[data-testid="segment-update-dot"]',
+      ),
+    ).not.toBeNull();
+
+    await personalSegment(mounted.container);
+    expect(updatesGroup(mounted.container)?.textContent).toContain("Updates waiting (1)");
+    await click(
+      row(mounted.container, "person:plugin:gmail@nb")!.querySelector(
+        '[data-testid="plugin-row-update"]',
+      ),
+    );
+    expect(updatePlugin).toHaveBeenCalledWith("gmail@nb", "person", WS_ID);
+  });
+
+  test("required plugins never appear in Updates waiting", async () => {
+    plugins = [{ ...poUpdate, required: true }];
+    mounted = await mount({ role: "admin" });
+    expect(updatesGroup(mounted.container)).toBeNull();
+  });
+
+  test("Update all preserves failure reasons and singular grammar on partial failure", async () => {
+    plugins = [poUpdate, slackUpdate];
+    updatePlugin.mockImplementation(async (address) => {
+      if (address === "slack@nb") throw new Error("catalog digest mismatch");
+      return { ok: true, address, updated: true, reconnectedConnectors: ["po"] };
+    });
+    mounted = await mount({ role: "admin" });
+
+    plugins = [{ ...poUpdate, updateAvailable: false }, slackUpdate];
+    await click(mounted.container.querySelector('[data-testid="plugins-update-all"]'));
+
+    expect(document.body.textContent).toContain("Couldn't update Slack");
+    expect(document.body.textContent).toContain("Slack: catalog digest mismatch");
+    expect(document.body.textContent).toContain("1 other update succeeded.");
+    expect(document.body.textContent).toContain(
+      "po uses updated connection settings — sign in again to reconnect.",
+    );
+  });
+
+  test("single update tells the viewer when a connection needs signing in again", async () => {
+    plugins = [poUpdate];
+    updatePlugin.mockImplementation(async (address) => ({
+      ok: true,
+      address,
+      updated: true,
+      reconnectedConnectors: ["po"],
+    }));
+    mounted = await mount({ role: "admin" });
+
+    plugins = [{ ...poUpdate, updateAvailable: false }];
+    await click(
+      row(mounted.container, "workspace:plugin:po@nb")!.querySelector(
+        '[data-testid="plugin-row-update"]',
+      ),
+    );
+    expect(document.body.textContent).toContain("Precision Outbound is updated");
+    expect(document.body.textContent).toContain(
+      "po uses updated connection settings — sign in again to reconnect.",
+    );
+  });
+
+  test("a failed plugin with an actionable update surfaces its update cue, inline Update, and joins Update all", async () => {
+    const failedUpdatable = plugin({
+      id: "workspace:plugin:crm@nb",
+      displayName: "CRM",
+      address: "crm@nb",
+      updateAvailable: true,
+      owner: { kind: "workspace" },
+      servers: [{ serverName: "crm", status: "failed", account: null }],
+    });
+    plugins = [failedUpdatable, slackUpdate];
+    mounted = await mount({ role: "admin" });
+
+    const r = row(mounted.container, "workspace:plugin:crm@nb")!;
+    expect(r.querySelector('[data-testid="plugin-attention"]')?.textContent).toBe(
+      "Failed to start",
+    );
+    expect(r.querySelector('[data-testid="plugin-update-cue"]')?.textContent).toContain(
+      "Update available",
+    );
+    expect(r.querySelector('[data-testid="plugin-row-update"]')?.textContent).toBe("Update");
+    expect(button(r, "Open")).toBeDefined();
+
+    // Update all covers both Updates waiting and updatable Needs attention rows.
+    plugins = [
+      { ...failedUpdatable, updateAvailable: false },
+      { ...slackUpdate, updateAvailable: false },
+    ];
+    await click(mounted.container.querySelector('[data-testid="plugins-update-all"]'));
+    expect(updatePlugin).toHaveBeenCalledTimes(2);
+    expect(updatePlugin).toHaveBeenCalledWith("slack@nb", "workspace", WS_ID);
+    expect(updatePlugin).toHaveBeenCalledWith("crm@nb", "workspace", WS_ID);
+  });
+
+  test("UpdateRow preserves Off here and Connected just now states", async () => {
+    const granolaUpdate = plugin({
+      ...GRANOLA,
+      id: "person:plugin:granola@nb",
+      address: "granola@nb",
+      updateAvailable: true,
+    });
+    plugins = [granolaUpdate, gmailUpdate];
+    mounted = await mount({
+      role: "admin",
+      path: `/w/${SLUG}/plugins?connected=gmail&owner=person`,
+    });
+
+    const granolaRow = row(mounted.container, "person:plugin:granola@nb")!;
+    expect(granolaRow.querySelector('[data-testid="plugin-state"]')?.textContent).toBe("Off here");
+    expect(granolaRow.querySelector('[data-testid="plugin-row-update"]')).not.toBeNull();
+
+    const gmailRow = row(mounted.container, "person:plugin:gmail@nb")!;
+    expect(gmailRow.textContent).toContain("Connected just now");
+    expect(gmailRow.querySelector('[data-testid="plugin-row-update"]')).not.toBeNull();
   });
 });
 
@@ -650,16 +857,15 @@ describe("PluginsPage — a person's plugin", () => {
     expect(r.querySelector('[data-testid="plugin-state"]')?.textContent).toBe("Off here");
     expect(r.querySelectorAll("button")).toHaveLength(0);
     // Turning it on here is a choice, made on its page, not something that needs the viewer.
-    expect(needsYou(mounted.container)).toBeNull();
+    expect(attentionGroup(mounted.container)).toBeNull();
   });
 
-  test("on here, not connected: Connect on the Needs-you line, and the row says it once", async () => {
+  test("on here, not connected: surfaces under Needs attention with Connect", async () => {
     plugins = [notConnected(GMAIL)];
     personal = [connector({ serverName: "gmail", displayName: "Gmail" })];
     mounted = await mount();
-    expect(button(needsYou(mounted.container)!, "Connect")).toBeDefined();
     const r = row(mounted.container, "person:gmail")!;
-    expect(r.querySelector('[data-testid="plugin-action"]')).toBeNull();
+    expect(button(r, "Connect")).toBeDefined();
     expect(r.querySelector('[data-testid="plugin-attention"]')?.textContent).toBe("Not signed in");
   });
 
@@ -667,7 +873,7 @@ describe("PluginsPage — a person's plugin", () => {
     plugins = [notConnected(GMAIL)];
     personal = [connector({ serverName: "gmail", displayName: "Gmail" })];
     mounted = await mount();
-    await click(button(needsYou(mounted.container)!, "Connect"));
+    await click(button(row(mounted.container, "person:gmail")!, "Connect"));
     expect(initiateIdentityConnect).toHaveBeenCalledWith("gmail", WS_ID);
     expect(grantConnector).not.toHaveBeenCalled();
   });
@@ -723,6 +929,57 @@ describe("PluginsPage — a grant changed elsewhere", () => {
     expect(listPlugins.mock.calls.length).toBe(listings + 1);
     expect(listPersonalConnectors.mock.calls.length).toBe(records + 1);
     expect(state()).toBe("Pat · on here");
+  });
+
+  test("an older SSE-triggered listing resolving after an update refresh does not restore Update", async () => {
+    const poUpdate = plugin({
+      id: "workspace:plugin:po@nb",
+      displayName: "Precision Outbound",
+      address: "po@nb",
+      updateAvailable: true,
+      owner: { kind: "workspace" },
+    });
+    plugins = [poUpdate];
+    mounted = await mount({ role: "admin" });
+    expect(updatesGroup(mounted.container)?.textContent).toContain("Updates waiting (1)");
+
+    let resolveStale!: (v: { wsId: string; plugins: Plugin[] }) => void;
+    let calls = 0;
+    listPlugins.mockImplementation((wsId) => {
+      calls += 1;
+      if (calls === 1) {
+        // SSE refresh starts first and hangs with stale updateAvailable=true data.
+        return new Promise((r) => {
+          resolveStale = r;
+        });
+      }
+      // Post-update refresh starts second and resolves immediately with updated data.
+      return Promise.resolve({ wsId, plugins: [{ ...poUpdate, updateAvailable: false }] });
+    });
+
+    await act(async () => {
+      events?.onEvent("placements.changed", { wsId: WS_ID });
+    });
+
+    await click(
+      row(mounted.container, "workspace:plugin:po@nb")!.querySelector(
+        '[data-testid="plugin-row-update"]',
+      ),
+    );
+    expect(updatesGroup(mounted.container)).toBeNull();
+
+    // Now the older SSE response resolves late; it must be discarded.
+    await act(async () => {
+      resolveStale({ wsId: WS_ID, plugins: [poUpdate] });
+    });
+    await settle();
+
+    expect(updatesGroup(mounted.container)).toBeNull();
+    expect(
+      row(mounted.container, "workspace:plugin:po@nb")?.querySelector(
+        '[data-testid="plugin-row-update"]',
+      ),
+    ).toBeNull();
   });
 });
 

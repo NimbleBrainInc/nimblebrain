@@ -249,7 +249,7 @@ NimbleBrain-specific fields under `_meta["ai.nimblebrain/connector"]`:
 | `defaultScope` | recommended | `"workspace"` (shared identity) or `"user"` (per-user account). Defaults to `workspace`. `auth: composio` is workspace-scope only, and `auth: smithery` installs into a workspace only. |
 | `auth` | required for `remotes[]` | `"dcr"`, `"static"` or `"provider"` (the runtime-native kinds), or the id of a configured brokered provider — `"composio"` / `"smithery"` today. See [auth kinds](/using/connectors/#the-auth-kinds). Defaults to `dcr`. An entry that names `dcr` or `static` and binds no `secretHeaders` always signs in, even when the server answers discovery and tool listing without a token; one that leaves `auth` out may connect without signing in. A brokered entry carries that provider's config **under a key of the same name** (`composio:`, `smithery:`), which is how the platform hands a provider its own coordinates without knowing their shape. |
 | `requiredScopes` | no | OAuth scopes the connection requests. When set, they are exactly the scopes on the authorize request, even where the server advertises more — use it to hold a connector to a narrower grant (read-only, no deletes). Pinning `offline_access` also asks for consent. A `dcr` client is still registered with the scopes the server advertises, so pin only scopes from that set against a server that enforces registered scope. The pin also blocks step-up: a tool the server refuses for insufficient scope fails, and on a connection holding no refresh token it sends the connector to reauthorization, where reconnecting grants the same pin. Omit it to request the scopes the server names in its challenge or advertises; a server that names none gets no `scope` at all. |
-| `additionalAuthorizationParams` | no | Extra authorize-URL params (e.g. Google's `access_type: offline`). Reserved keys (`client_id`, `state`, `redirect_uri`, `response_type`, `code_challenge`, `code_challenge_method`, `scope`, etc.) are rejected. |
+| `additionalAuthorizationParams` | no | Extra authorize-URL params (e.g. Google's `access_type: offline`). Reserved keys (`client_id`, `state`, `redirect_uri`, `response_type`, `code_challenge`, `code_challenge_method`, `scope`, etc.) are rejected. A `prompt` set here keeps the automatic `login` off the request; see [Choosing the account at sign-in](#choosing-the-account-at-sign-in). |
 | `inBandAuthErrors` | no | Text the server puts in a tool error when it rejects the access token without a 401. A matching error is handled like a 401: refresh once and retry, else the connection asks to reconnect. See [Servers that reject a token without a 401](#servers-that-reject-a-token-without-a-401). |
 | `oauthClientSetup` | required when `auth: static` | `{ portalUrl, hint, clientSecretKey }`. |
 | `secretHeaders` | no, `auth: provider` only | Header name → `{ ref: credential, key, label?, help? }`, for a connection that must present the *workspace's* own secret as well as its own credential. Resolved on every request at that workspace's scope. Only references are accepted — a literal is refused at install, naming the header. The install dialog asks the user for each value, using `label` / `help` when the entry sets them and a label derived from the key's last segment otherwise; both are display-only and never reach the transport. Nothing carries the field on any other auth kind, where it is silently ignored. See [per-workspace credentials](/config/secrets/#when-the-connection-also-has-to-say-who-is-calling). |
@@ -357,6 +357,19 @@ The param is added to the authorize request only, so existing connections do **n
 <Aside type="tip">
   The runtime warns at connect time when a token exchange returns no refresh token: `[oauth] <connector> token exchange returned NO refresh_token …`. If you see that line — or a connector that repeatedly asks to reconnect — it's almost always a missing offline-access param.
 </Aside>
+
+### Choosing the account at sign-in
+
+A sign-in a person starts adds `login` to the authorize request's `prompt` when the request is an OpenID Connect one: `requiredScopes` includes `openid`, or, with no `requiredScopes`, the server advertises `openid`. The server then shows its sign-in instead of resuming the session the browser holds there, so signing out and connecting again can change the account. A server that answers `invalid_request` is retried once without it.
+
+Set `prompt` in `additionalAuthorizationParams` to decide this for one connector. No `login` is added to it. A `requiredScopes` that pins `offline_access` still joins `consent` to it, unless it is `consent` or `none`.
+
+| `prompt` | Effect |
+|----------|--------|
+| `select_account` | The vendor's account chooser, where it has one, in place of a full sign-in |
+| `consent` | Consent only: the vendor may resume the browser's session |
+
+A vendor that shows its own error page for `prompt=login`, instead of redirecting back, never reaches the retry. Give its entry a `prompt` it accepts. The [catalog probe](#catalog-rot-detection) reports how each vendor answers and fails an entry answered that way.
 
 ### Servers that reject a token without a 401
 
@@ -549,18 +562,30 @@ bun run scripts/check-catalog-dcr.ts <catalog-file-or-dir> <redirect-uri> [clien
 
 `<redirect-uri>` is the `https` MCP OAuth callback your deployment registers with vendors, such as `https://nb.example.com/v1/mcp-auth/callback`. It is required because vendors check it against their own redirect-host allowlists, so only the real callback gives a truthful result.
 
-`[client-metadata-url]` is your deployment's live [client metadata document](/using/connectors/#the-auth-kinds), such as `https://nb.example.com/v1/mcp-auth/client-metadata.json`. Given it, an entry whose authorization server advertises `client_id_metadata_document_supported` skips steps 4 and 5 and runs step 6 with that URL as the `client_id`, as sign-in on that deployment does; the vendor fetches the document, so it must be reachable and list the redirect URI. A vendor that takes a document and has closed its registration endpoint passes only this way. Leave it out for a deployment that offers no document: every entry then registers.
+`[client-metadata-url]` is your deployment's live [client metadata document](/using/connectors/#the-auth-kinds), such as `https://nb.example.com/v1/mcp-auth/client-metadata.json`. Given it, sign-in presents that URL as the `client_id` to an entry whose authorization server advertises `client_id_metadata_document_supported`, and registers with the rest, as sign-in on that deployment does; the vendor fetches the document, so it must be live and list the redirect URI. Without it every entry registers, as sign-in does on a deployment that offers no document.
 
-Steps 2–4 are the discovery a connector's sign-in runs (the MCP SDK's own, the same calls), and steps 5 and 6 then exercise the flow for real against the vendor, so the check fails only what a real connect would.
+The probe builds no request of its own. It installs each entry as install does and starts its sign-in as **Connect** does, in a throwaway work directory and as the client those two arguments name, then sends the link a person's browser would be sent to. Discovery, registration, the scope, the `prompt` and the identity scopes are the runtime's, so the check fails only what a real connect would.
 
 1. **Reachability** — `HEAD <remotes[0].url>`. A network error or 5xx fails it, and a 404 or 410 that a `GET` and an `initialize` `POST` both confirm: a vendor that retires an endpoint, such as an SSE URL moved to `/mcp`, answers 410 Gone.
-2. **RFC 9728** — the protected-resource metadata the server's 401 names in `resource_metadata`, or else its well-known locations, path-aware first. It names the authorization server.
-3. **RFC 8414 or OpenID Connect** — that authorization server's metadata, at its path-aware locations first. A vendor that publishes it under the server's path, or only as OpenID Connect discovery, passes as it does at sign-in.
-4. **RFC 7591** — that metadata must include `registration_endpoint`.
-5. **DCR registration** — POST a synthetic client to the `registration_endpoint` with that redirect URI. Catches vendors that advertise DCR but enforce a redirect-URI host allowlist (Intercom, Vercel).
-6. **Authorize** — `GET` the authorization request sign-in would send, built by the same SDK call: that `client_id`, the same redirect URI, PKCE, and the `resource` and scope discovery found. Catches vendors that accept the registration but reject the redirect URI one step later (Canva).
+2. **Sign-in starts** — the runtime discovers the authorization server (RFC 9728, then RFC 8414 or OpenID Connect) and registers a client (RFC 7591), or presents the client metadata document. A failure here is reported in the runtime's words, with what the vendor said. It catches vendors that advertise DCR but enforce a redirect-URI host allowlist at registration (Intercom, Vercel).
+3. **The link is sent** — a signed-out `GET` of the authorize URL sign-in hands out, without following its redirect. A redirect to the vendor's login or a login page passes. A 4xx fails, as when a vendor enforces its allowlist at this step (Canva), and so does a redirect that carries `error`: to a page of the vendor's own, where the person is left, or back to the callback, where sign-in ends with it. A redirect back that sign-in goes on from is followed as the callback follows it: the flow gives its next link, without the identity scopes on `invalid_scope` or without the [fresh login](#choosing-the-account-at-sign-in) on `invalid_request`, and the probe sends that one.
 
-An entry passes only if every step it runs succeeds; step 6 is skipped when the AS advertises no `authorization_endpoint`. When step 6 meets a bot challenge (Cloudflare's `cf-mitigated: challenge`) instead of the vendor's answer, the entry passes marked ⚠ unverified: a script cannot pass the challenge, a person's browser can. For a registered client, step 5 has already accepted the redirect URI. For a document client nothing has: the vendor reads the document and checks the redirect URI only at step 6, so both stay unverified. Steps 5 and 6 are what catch "DCR theater" — a vendor that ships the RFC 7591 endpoints but enforces a parallel host allowlist the spec is meant to make obsolete, which discovery alone reports as healthy.
+When step 3's answer is a failure and the link still asks for the fresh login sign-in adds, the probe sends the flow's link without it. A vendor that takes that one refuses only the `prompt`, so the entry fails with the fix named: a `prompt` the vendor accepts in its `additionalAuthorizationParams`. A vendor that refuses both refuses the sign-in itself.
+
+When step 3 meets a bot challenge (Cloudflare's `cf-mitigated: challenge`) instead of the vendor's answer, the entry passes marked ⚠ unverified: a script cannot pass the challenge, a person's browser can. For a registered client, step 2 has already accepted the redirect URI. For a document client nothing has, so read ⚠ as unchecked. An entry whose server refused the identity scopes passes, and its line says sign-in goes on without them, so the connection may name no account.
+
+After the pass/fail table the probe lists each entry's answer to the `prompt` on sign-in's link, worst first:
+
+| Answer | Meaning |
+|--------|---------|
+| `✗ the vendor's own error page` | Fails the entry: the link without `login` is taken. Set a `prompt` the vendor accepts in its `additionalAuthorizationParams` |
+| `✗ refused, and sign-in ends there` | Fails the entry: redirected back with an error sign-in has no link left for, which the link without `login` does not get. The same fix |
+| `↻ refused with invalid_request` | Sign-in goes on without `login`, and the vendor took that link, so the person connects, as the account the browser's session holds |
+| `⚠ unverified` | A bot challenge hid the vendor's answer |
+| `✓ accepted` | A redirect onward or a page. A vendor can serve an error page with a 200, or draw one with a script, so the probe also sends the link without `login` and shows both answers when they differ |
+| `· not asked` | The link carries no `login` from sign-in: it is not an OpenID Connect request, or the entry sets its own `prompt`, which is on the link |
+
+Each run leaves one registered client at every vendor that registers, as a sign-in nobody finishes does.
 
 In this repo it is a **manual CLI** — deliberately, since the catalog it needs to check is deployment config, the connector list a deployment converts into its path catalog, not in the image. The automated gate runs in the deploy repo alongside that real catalog, so a vendor going down or dropping DCR support breaks the catalog's own PR. It is not part of `bun run verify`, which stays offline.
 

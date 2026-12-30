@@ -22,9 +22,12 @@ The plugins installed in a workspace are on its **Plugins** page, in the sidebar
 - **Workspace**: the workspace's own plugins. Everyone's agent here uses them, signed in with the workspace's accounts.
 - **Personal**: your own plugins (see [Personal connectors](/using/personal-connectors)), those on in this workspace first, then those that are not (**Off here**). Only your agent uses them.
 
-The search beside it finds a plugin in the selected list by name or account. Each row opens the plugin's page, where every action is (connecting, disconnecting, removing it, its tool permissions). A row shows the plugin's name and, beneath it, what it does. On its right it says the plugin's state in words, never a button: what needs you (**Not signed in**, **Sign-in expired**, **Needs setup**, **Failed to start**), **Off here** for one of yours that is off in this workspace, or else the account it uses (with **on here** for one of yours), **Connected** when it records no account, or a status such as **Connecting…**. Connect, Use here and setup are on the plugin's page.
+The search beside it finds a plugin in the selected list by name or account. Each row opens the plugin's page, where its settings, skills, permissions, and sign-out or removal live. A row shows the plugin's name and, beneath it, what it does. On its right it says the plugin's state in words: **Off here** for one of yours that is off in this workspace, the account it uses (with **on here** for one of yours), **Connected** when it records no account, or a status such as **Connecting…**.
 
-When something in the selected list needs you, a line above it says so. With one, it names the plugin and what is wrong and carries its action (**Connect**, **Reconnect**, or **Open** for one that failed or needs setup). With more, it counts them, and **Show them** narrows the list to just those (**Show all** brings the rest back). A plugin settling, or a workspace sign-in only an admin can do, needs nothing from a member, so it shows its status on its row and adds nothing to that line.
+When anything in the selected list needs action, it groups above **Installed**:
+
+- **Updates waiting**: catalog updates you may apply (workspace plugins for a workspace admin, personal plugins for their owner; required plugins update with their catalog), with inline **Update** and batch **Update all** controls. The sidebar's **Plugins** item and the segment control also mark pending updates.
+- **Needs attention**: plugins that are **Not signed in**, have **Sign-in expired**, **Needs setup**, or **Failed to start**, with an inline **Connect**, **Reconnect**, or **Open** button (and **Update** when an update is also waiting). A plugin settling, or a workspace sign-in only an admin can do, needs nothing from a member, so it stays under **Installed** with its status words.
 
 **Browse plugins**, the page's one action, opens the full directory of available services. It lists what the workspace already has too, in an **Installed** section below the rest, each with a link to its page; **← Plugins** returns. On a narrow screen the action is a **+** button, and the controls and rows stack.
 
@@ -45,7 +48,7 @@ Installing or connecting a service for everyone requires the **admin** role in t
 
 A service that signs in only with one account the workspace or platform holds (a **static** client the workspace sets up, **provider**, **smithery**, a service needing a stored credential) can't be installed for one person. Its row says **Uses one account for the workspace**, and **Install** adds it for everyone. A member without the admin role sees **Workspace admin required** on it.
 
-On a workspace plugin's page, the header shows the connector's name and status ("Connected as …" when there is a sign-in), that it uses the workspace's account, and the apps it places, each a link to the app. Its **⋯** menu holds **Documentation**, **Sign out**, **Remove** (for a workspace admin) and the connector's version and tool count. Under the header come its connection settings, then the connector's own **Settings** section when it has one, then the **Skills** the plugin brings, then **Tool permissions**, collapsed to a summary until you choose **Show tools**. Any member can open the page; only a workspace admin can change it.
+On a workspace plugin's page, the header shows the connector's name and status ("Connected as …" when there is a sign-in), that it uses the workspace's account, and an **Open app** shortcut when it places a sidebar view. Its **⋮** menu holds **Documentation**, **Sign out**, **Remove** (for a workspace admin) and the connector's version and tool count. When the plugin's catalog has an update, an **Update available** notice sits above the tabs with **Update** for a workspace admin (updating a connector whose connection settings changed clears its tokens and asks you to sign in again). Below the header, tabs separate its **Settings** (OAuth client, stored credentials, and the connector's own settings view, when present), **Apps**, **Skills**, and **Permissions** (with a filter input when a connector exposes more than 8 tools). Any member can open the page; only a workspace admin can change it.
 
 ### Sign out and Remove
 
@@ -66,6 +69,10 @@ Sign out is shared: it signs the connector out for everyone in the workspace, an
 If a sealed OAuth credential can no longer be opened, Sign out still clears the local records so Connect can start fresh. The old token cannot be revoked upstream in that case; revoke it at the vendor if needed.
 
 If the workspace connector is already connected, sign out before connecting a different account. A Connect request made while it is still connected is refused without changing the existing connection.
+
+### Choosing the account
+
+The vendor keeps its own sign-in in your browser, which Sign out and Remove cannot end. So that the account is your choice and not the browser's, **Connect** asks a vendor that supports OpenID Connect to show its sign-in every time, including a reconnect after its access lapsed. A vendor that does not support the request ignores it and may sign you in as the account your browser already holds there; sign out on the vendor's own site first to change it. An operator can set a connector's own behavior with [`additionalAuthorizationParams`](/config/connectors-catalog/#choosing-the-account-at-sign-in).
 
 ## The auth kinds
 

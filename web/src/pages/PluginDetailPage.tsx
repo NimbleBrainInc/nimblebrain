@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { Menu } from "@base-ui/react/menu";
+import { Tabs } from "@base-ui/react/tabs";
+import { MoreVertical } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
-import type { Plugin, PluginServer } from "../_generated/platform-schemas/plugins";
+import type { Plugin, PluginApp, PluginServer } from "../_generated/platform-schemas/plugins";
 import {
   getInstalledConnector,
   grantConnector,
@@ -19,7 +22,6 @@ import { ConnectorSettingsSection } from "../components/connectors/ConnectorSett
 import { OAuthClientSection } from "../components/connectors/OAuthClientSection";
 import {
   PanelHeading,
-  PersonalToolPermissionsSection,
   personalConnectUrl,
   removeConsequence,
   signOutConsequence,
@@ -34,41 +36,33 @@ import { StopUsingDialog } from "../components/plugins/StopUsingDialog";
 import { UsePluginHereDialog } from "../components/plugins/UsePluginHereDialog";
 import { Button } from "../components/ui/button";
 import { ConfirmDialog } from "../components/ui/confirm-dialog";
+import { usePluginUpdates } from "../context/PluginUpdatesContext";
+import { useShellContext } from "../context/ShellContext";
 import { useWorkspaceContext } from "../context/WorkspaceContext";
 import { useEvents } from "../hooks/useEvents";
 import { useCanWriteActiveWorkspace } from "../hooks/useScopedRole";
 import {
   catalogLine,
+  isActionableUpdate,
   ownerLine,
   pluginAccount,
   pluginConnected,
   pluginPath,
+  reconnectedSignInNote,
   workspacePluginForServer,
 } from "../lib/plugins";
+import { secretHeaderFieldsFrom } from "../lib/secret-headers";
 import { cn } from "../lib/utils";
 import { toSlug, toWsId } from "../lib/workspace-slug";
 import { ConnectorSkillsSection } from "./settings/ConnectorSkillsSection";
 import { InlineError } from "./settings/components";
 
 /**
- * One plugin, at `/w/:slug/plugins/:pluginRef`: everything about it in this
- * workspace, by whose it is (ADR-0069).
- *
- * - **A workspace plugin** shows what configures its connection for every
- *   member: its OAuth client, secrets, its own settings, its skills, and the
- *   tools the agent may call. A workspace admin changes them and may sign it
- *   out or remove it (`canManage`, the server's write rule).
- * - **A person's plugin** shows the account it signs in as, Connect or
- *   Sign out, Remove, the owner's own tool permissions, whether it is used here, and
- *   every workspace the person belongs to, each on or off with the change that
- *   flips it. Use here signs in too when it is not connected, and every
- *   sign-in returns to this workspace's Plugins. Turning it on elsewhere only
- *   grants it: no workspace is on by default, and the owner decides each one.
- *
- * The ref is the listing's `id`, URL-encoded (`pluginPath`); the page finds the
- * plugin by comparing ids and never reads one's parts. A plugin has one server
- * until plugins install as plugins (ADR-0068), and the page renders each
- * server's parts in turn so it holds when one has more.
+ * One plugin, at `/w/:slug/plugins/:pluginRef`: editorial masthead, a prominent
+ * left-rule update notice above the tabs whenever a catalog update is waiting,
+ * and focused underline tabs separating incompatible lifecycles (connector
+ * settings iframe, workspace apps, read-only skills, and tool permissions — or
+ * workspace grants for a person's plugin).
  *
  * One column, because this renders in the main area beside the docked chat
  * (`web/DESIGN.md`).
@@ -77,12 +71,12 @@ export function PluginDetailPage() {
   const { slug = "", pluginRef = "" } = useParams<{ slug: string; pluginRef: string }>();
   return (
     <div className="h-full overflow-y-auto">
-      <div className="max-w-4xl mx-auto px-(--page-gutter) py-6 space-y-8">
+      <div className="max-w-4xl mx-auto px-(--page-gutter) py-6 space-y-6">
         {/* A block, not inline: the column's spacing is a margin on each child, which
             an inline element ignores. */}
         <Link
           to={`/w/${slug}/plugins`}
-          className="block w-fit py-1 text-xs text-muted-foreground hover:underline"
+          className="block w-fit py-1 text-xs text-muted-foreground hover:text-foreground hover:underline"
         >
           ← Plugins
         </Link>
@@ -94,20 +88,30 @@ export function PluginDetailPage() {
   );
 }
 
+type OrphanNotice = { text: string; tone: "error" | "info" };
+
 function PluginDetail({ slug, pluginRef }: { slug: string; pluginRef: string }) {
   const wsId = toWsId(slug);
+  const navigate = useNavigate();
   const [plugin, setPlugin] = useState<Plugin | null | undefined>(undefined);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Set only when an uninstall succeeded and a credential outlived it — either
+  // stranded by a failed delete or kept for a sibling that still resolves it.
+  // Held above the missing-plugin branch so a lifecycle refresh removing the
+  // plugin from the listing never unmounts this notice before the user sees it.
+  const [orphanNotice, setOrphanNotice] = useState<OrphanNotice | null>(null);
+  const reqRef = useRef(0);
 
   const refresh = useCallback(
     async (signal?: { cancelled: boolean }) => {
+      const seq = ++reqRef.current;
       try {
         const listing = await listPlugins(wsId);
-        if (signal?.cancelled) return;
+        if (signal?.cancelled || seq !== reqRef.current) return;
         setPlugin(listing.plugins.find((p) => p.id === pluginRef) ?? null);
         setLoadError(null);
       } catch (err) {
-        if (signal?.cancelled) return;
+        if (signal?.cancelled || seq !== reqRef.current) return;
         setLoadError(err instanceof Error ? err.message : String(err));
       }
     },
@@ -123,226 +127,17 @@ function PluginDetail({ slug, pluginRef }: { slug: string; pluginRef: string }) 
   }, [refresh]);
 
   // A sign-in finishing elsewhere changes the plugin's status and account; a
-  // grant changed from another tab or the chat changes whether it is on here.
+  // grant or lifecycle event changed from another tab or the chat changes what
+  // is on here.
   useEvents({
     onConnectionStateChanged: () => void refresh(),
     onConnectorGrantChanged: () => void refresh(),
+    onConnectorLifecycleChanged: () => void refresh(),
+    onPlacementsChanged: ({ wsId: changedWs }) => {
+      if (changedWs === wsId) void refresh();
+    },
   });
 
-  if (loadError && plugin === undefined) {
-    return <InlineError message={`Unable to load this plugin: ${loadError}. Reload to retry.`} />;
-  }
-  if (plugin === undefined) return <p className="text-sm text-muted-foreground">Loading…</p>;
-  if (plugin === null) {
-    return <p className="text-sm">This plugin is not installed in this workspace.</p>;
-  }
-  return plugin.owner.kind === "workspace" ? (
-    <WorkspacePlugin plugin={plugin} slug={slug} wsId={wsId} onChanged={() => void refresh()} />
-  ) : (
-    <PersonalPlugin plugin={plugin} slug={slug} wsId={wsId} onChanged={() => void refresh()} />
-  );
-}
-
-/** Whose account the plugin uses, and the apps it places, under its name. */
-function PluginMeta({
-  plugin,
-  slug,
-  update,
-}: {
-  plugin: Plugin;
-  slug: string;
-  /** Offered when the plugin has an update and the viewer may apply it. */
-  update?: { wsId: string; onUpdated: () => void };
-}) {
-  return (
-    <div className="mt-1 space-y-0.5 text-sm text-muted-foreground">
-      <p data-testid="plugin-owner">{ownerLine(plugin)}</p>
-      {catalogLine(plugin) && (
-        <p data-testid="plugin-catalog">
-          {catalogLine(plugin)}
-          {update && <UpdatePluginButton plugin={plugin} {...update} />}
-        </p>
-      )}
-      {plugin.apps.length > 0 && (
-        <p data-testid="plugin-apps">
-          {plugin.apps.length === 1 ? "App: " : "Apps: "}
-          {plugin.apps.map((app, i) => (
-            <span key={app.resourceUri}>
-              {i > 0 && " · "}
-              {app.route ? (
-                <Link
-                  to={`/w/${slug}/app/${app.route}`}
-                  className="text-foreground underline-offset-4 hover:underline"
-                >
-                  {app.label}
-                </Link>
-              ) : (
-                app.label
-              )}
-            </span>
-          ))}
-        </p>
-      )}
-    </div>
-  );
-}
-
-/**
- * Apply the plugin's catalog update (`update_plugin`), shown beside the line
- * saying there is one. The connection is reconfigured from the new record, so
- * the page re-reads the plugin once it lands.
- */
-function UpdatePluginButton({
-  plugin,
-  wsId,
-  onUpdated,
-}: {
-  plugin: Plugin;
-  wsId: string;
-  onUpdated: () => void;
-}) {
-  const notify = useNotice();
-  const [busy, setBusy] = useState(false);
-  const address = plugin.address;
-  if (!plugin.updateAvailable || plugin.required || !address) return null;
-  const apply = async () => {
-    setBusy(true);
-    try {
-      await updatePlugin(address, plugin.owner.kind, wsId);
-      notify({ level: "success", title: `${plugin.displayName} is updated` });
-      onUpdated();
-    } catch (err) {
-      notify({
-        level: "error",
-        title: `Couldn't update ${plugin.displayName}`,
-        description: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Button
-      type="button"
-      variant="link"
-      size="sm"
-      className="ml-2 h-auto p-0"
-      disabled={busy}
-      data-testid="plugin-update"
-      onClick={() => void apply()}
-    >
-      {busy ? "Updating…" : "Update"}
-    </Button>
-  );
-}
-
-// ── A workspace's plugin ────────────────────────────────────────────
-
-function WorkspacePlugin({
-  plugin,
-  slug,
-  wsId,
-  onChanged,
-}: {
-  plugin: Plugin;
-  slug: string;
-  wsId: string;
-  onChanged: () => void;
-}) {
-  // Edit gates ride on workspace-admin *membership*, matching the server's
-  // `canWriteWorkspaceScoped`.
-  const canManage = useCanWriteActiveWorkspace();
-  // An update reconfigures the connection, so each connector reads itself again.
-  const [generation, setGeneration] = useState(0);
-  const update = canManage
-    ? {
-        wsId,
-        onUpdated: () => {
-          setGeneration((g) => g + 1);
-          onChanged();
-        },
-      }
-    : undefined;
-  return (
-    <div className="space-y-12">
-      {plugin.servers.map((server, i) => (
-        <WorkspaceConnector
-          key={`${server.serverName}:${generation}`}
-          serverName={server.serverName}
-          canManage={canManage}
-          wsId={wsId}
-          listPath={`/w/${slug}/plugins`}
-          hasSkills={plugin.skills.some((s) => s.serverName === server.serverName)}
-          removable={plugin.required !== true}
-          meta={i === 0 ? <PluginMeta plugin={plugin} slug={slug} update={update} /> : undefined}
-        />
-      ))}
-    </div>
-  );
-}
-
-/**
- * One workspace connector's configuration. The header (`ConnectorHeader`) carries
- * identity, status and the ⋯ menu (docs, sign out, remove, details), with a
- * status banner and its primary action only when something needs doing. Then
- * the sections in one order, one rule between each: how the connector is
- * reached (OAuth client, secrets), how it behaves (its own settings), the
- * guidance it brings (skills), and what the agent may call (tool permissions,
- * the longest and least often changed, so last and collapsed).
- */
-function WorkspaceConnector({
-  serverName,
-  canManage,
-  wsId,
-  listPath,
-  hasSkills,
-  removable,
-  meta,
-}: {
-  serverName: string;
-  canManage: boolean;
-  wsId: string;
-  listPath: string;
-  hasSkills: boolean;
-  /** False for a required plugin's connector, which no one removes here. */
-  removable: boolean;
-  meta?: React.ReactNode;
-}) {
-  const navigate = useNavigate();
-  const [installed, setInstalled] = useState<InstalledConnector | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [confirmingUninstall, setConfirmingUninstall] = useState(false);
-  // Set only when an uninstall succeeded and a credential outlived it — either
-  // stranded by a failed delete or kept for a sibling that still resolves it.
-  // The connector is gone, so the notice takes its place rather than following
-  // a navigation that would lose it.
-  const [orphanNotice, setOrphanNotice] = useState<{
-    text: string;
-    tone: "error" | "info";
-  } | null>(null);
-  // `installed.allowedTools` is decided for the viewer's role, so a role change
-  // re-reads the entry.
-  const viewerRole = useWorkspaceContext().activeWorkspace?.userRole;
-
-  const refresh = useCallback(async () => {
-    setError(null);
-    try {
-      const res = await getInstalledConnector(serverName);
-      setInstalled(res.installed);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [serverName]);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `viewerRole` is the trigger, not an input — the server reads the role itself
-  useEffect(() => {
-    void refresh();
-  }, [refresh, viewerRole]);
-
-  if (loading) return <div className="text-sm text-muted-foreground">Loading…</div>;
   if (orphanNotice) {
     return (
       <p
@@ -356,58 +151,517 @@ function WorkspaceConnector({
       </p>
     );
   }
-  if (!installed) {
-    return error ? (
-      <InlineError message={error} />
-    ) : (
-      <p className="text-sm">Connector "{serverName}" is not installed.</p>
-    );
+  if (loadError && plugin === undefined) {
+    return <InlineError message={`Unable to load this plugin: ${loadError}. Reload to retry.`} />;
   }
+  if (plugin === undefined) return <p className="text-sm text-muted-foreground">Loading…</p>;
+  if (plugin === null) {
+    return <p className="text-sm">This plugin is not installed in this workspace.</p>;
+  }
+  return plugin.owner.kind === "workspace" ? (
+    <WorkspacePlugin
+      plugin={plugin}
+      slug={slug}
+      wsId={wsId}
+      onChanged={() => void refresh()}
+      onRemoved={(notice) => {
+        // A clean uninstall leaves nothing to configure, so the page goes with
+        // it. A key that outlived the connector is the one thing left to say,
+        // so that case stays put and says so.
+        if (notice) setOrphanNotice(notice);
+        else navigate(`/w/${slug}/plugins`);
+      }}
+    />
+  ) : (
+    <PersonalPlugin plugin={plugin} slug={slug} wsId={wsId} onChanged={() => void refresh()} />
+  );
+}
+
+// ── Shared detail primitives ────────────────────────────────────────
+
+interface TabDef<T extends string> {
+  id: T;
+  label: string;
+  count?: number;
+}
+
+/** Clean underline tabs — hairline bottom border with a 2px primary active rule. */
+function PluginTabList<T extends string>({
+  tabs,
+  ariaLabel,
+}: {
+  tabs: readonly TabDef<T>[];
+  ariaLabel: string;
+}) {
+  if (tabs.length === 0) return null;
+  return (
+    <Tabs.List
+      aria-label={ariaLabel}
+      className="flex items-center gap-6 overflow-x-auto border-b border-border/60"
+      data-testid="plugin-tabs"
+    >
+      {tabs.map((tab) => (
+        <Tabs.Tab
+          key={tab.id}
+          value={tab.id}
+          data-tab={tab.id}
+          className={cn(
+            "-mb-px inline-flex shrink-0 items-center gap-1.5 border-b-2 border-transparent pb-2.5 text-sm font-medium text-muted-foreground transition-colors whitespace-nowrap hover:text-foreground",
+            "aria-selected:border-primary aria-selected:text-foreground",
+          )}
+        >
+          <span>{tab.label}</span>
+          {tab.count !== undefined && (
+            <span className="text-xs font-normal text-muted-foreground tabular-nums">
+              {tab.count}
+            </span>
+          )}
+        </Tabs.Tab>
+      ))}
+    </Tabs.List>
+  );
+}
+
+/**
+ * Prominent editorial left-rule notice sitting above the tabs whenever a
+ * catalog update is waiting. Never renders for `required` plugins.
+ */
+function UpdateNoticeBand({
+  plugin,
+  workspaceName,
+  wsId,
+  canManage,
+  onUpdated,
+}: {
+  plugin: Plugin;
+  workspaceName: string;
+  wsId: string;
+  canManage: boolean;
+  onUpdated: () => void;
+}) {
+  const notify = useNotice();
+  const { refresh: refreshSidebarUpdates } = usePluginUpdates();
+  const [busy, setBusy] = useState(false);
+
+  if (!plugin.updateAvailable || plugin.required || !plugin.address) return null;
+  const address = plugin.address;
+  const canApply = isActionableUpdate(plugin, canManage);
+
+  const apply = async () => {
+    setBusy(true);
+    try {
+      const res = await updatePlugin(address, plugin.owner.kind, wsId);
+      notify({
+        level: "success",
+        title: `${plugin.displayName} is updated`,
+        description: reconnectedSignInNote(res.reconnectedConnectors),
+      });
+      onUpdated();
+      refreshSidebarUpdates();
+    } catch (err) {
+      notify({
+        level: "error",
+        title: `Couldn't update ${plugin.displayName}`,
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
-    <div className="space-y-8">
+    <section
+      aria-label="Update available"
+      data-testid="plugin-update-banner"
+      className="border-l-2 border-primary pl-4 py-0.5 space-y-2.5"
+    >
+      <div className="space-y-1">
+        <h2 className="text-sm font-semibold text-foreground">Update available</h2>
+        <p
+          className="max-w-[60ch] text-xs leading-relaxed text-muted-foreground"
+          data-testid="plugin-catalog"
+        >
+          {plugin.owner.kind === "workspace"
+            ? `Its catalog has an update for everyone in ${workspaceName}. It runs as installed until updated; if connection settings change, you may need to sign in again.`
+            : `Its catalog has an update for your ${plugin.displayName} plugin. It runs as installed until updated; if connection settings change, you may need to sign in again.`}
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        {canApply ? (
+          <Button
+            type="button"
+            size="sm"
+            disabled={busy}
+            data-testid="plugin-update"
+            onClick={() => void apply()}
+          >
+            {busy ? "Updating…" : "Update"}
+          </Button>
+        ) : (
+          <span className="text-xs text-muted-foreground">
+            Ask a workspace admin to apply this update.
+          </span>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Clean two-column hairline grid of sidebar destinations placed by a plugin. */
+function PluginAppsTab({
+  apps,
+  pluginName,
+  workspaceName,
+  slug,
+}: {
+  apps: readonly PluginApp[];
+  pluginName: string;
+  workspaceName: string;
+  slug: string;
+}) {
+  return (
+    <section className="space-y-3" data-testid="plugin-apps">
+      <p className="text-xs text-muted-foreground">
+        Sidebar destinations placed by {pluginName} in {workspaceName}.
+      </p>
+      <div className="grid grid-cols-1 border-t border-border/60 @min-[34rem]/main:grid-cols-2 @min-[34rem]/main:gap-x-7">
+        {apps.map((app) => (
+          <div
+            key={app.resourceUri}
+            className="flex items-center justify-between gap-3 border-b border-border/60 py-2.5 text-sm"
+          >
+            {app.route ? (
+              <Link
+                to={`/w/${slug}/app/${app.route}`}
+                className="group flex min-w-0 flex-1 items-center justify-between gap-3"
+              >
+                <span className="min-w-0 truncate text-foreground transition-colors group-hover:text-primary">
+                  {app.label}
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="shrink-0 text-xs text-muted-foreground group-hover:text-foreground"
+                >
+                  Open
+                </span>
+              </Link>
+            ) : (
+              <>
+                <span className="min-w-0 truncate text-foreground">{app.label}</span>
+                <span className="shrink-0 text-xs text-muted-foreground">In chat</span>
+              </>
+            )}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/** Quiet bottom provenance line for address and required / retired catalog flags. */
+function PluginColophon({ plugin }: { plugin: Plugin }) {
+  const statusLine = plugin.required || plugin.noLongerOffered ? catalogLine(plugin) : null;
+  if (!plugin.address && !statusLine) return null;
+  return (
+    <footer className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-t border-border/60 pt-4 text-xs text-muted-foreground">
+      {plugin.address && <span className="font-mono text-2xs">{plugin.address}</span>}
+      {statusLine && <span data-testid="plugin-catalog">{statusLine}</span>}
+    </footer>
+  );
+}
+
+// ── A workspace's plugin ────────────────────────────────────────────
+
+type WorkspaceTab = "settings" | "apps" | "skills" | "permissions";
+
+function WorkspacePlugin({
+  plugin,
+  slug,
+  wsId,
+  onChanged,
+  onRemoved,
+}: {
+  plugin: Plugin;
+  slug: string;
+  wsId: string;
+  onChanged: () => void;
+  onRemoved: (notice?: OrphanNotice) => void;
+}) {
+  // Edit gates ride on workspace-admin *membership*, matching the server's
+  // `canWriteWorkspaceScoped`.
+  const canManage = useCanWriteActiveWorkspace();
+  const { workspaces } = useWorkspaceContext();
+  const workspaceName = workspaces.find((w) => w.id === wsId)?.name ?? "this workspace";
+  // An update reconfigures the connection, so each connector reads itself again.
+  const [generation, setGeneration] = useState(0);
+
+  const handleUpdated = () => {
+    setGeneration((g) => g + 1);
+    onChanged();
+  };
+
+  return (
+    <div className="space-y-12">
+      {plugin.servers.map((server, i) => (
+        <WorkspaceConnector
+          key={`${server.serverName}:${generation}`}
+          plugin={plugin}
+          serverName={server.serverName}
+          isPrimary={i === 0}
+          canManage={canManage}
+          wsId={wsId}
+          slug={slug}
+          workspaceName={workspaceName}
+          hasSkills={plugin.skills.some((s) => s.serverName === server.serverName)}
+          removable={plugin.required !== true}
+          onUpdated={handleUpdated}
+          onRemoved={onRemoved}
+        />
+      ))}
+    </div>
+  );
+}
+
+function hasOAuthClientConfig(installed: InstalledConnector): boolean {
+  const cat = installed.catalog;
+  return Boolean(cat?.auth === "static" && installed.workspaceOAuthClient && cat.oauthClientSetup);
+}
+
+function hasWorkspaceSecretConfig(installed: InstalledConnector): boolean {
+  const cat = installed.catalog;
+  return cat?.auth === "provider" && secretHeaderFieldsFrom(cat.secretHeaders).length > 0;
+}
+
+function buildWorkspaceTabs(opts: {
+  hasSettingsTab: boolean;
+  appCount: number;
+  skillCount: number;
+  toolCount: number;
+}): TabDef<WorkspaceTab>[] {
+  return [
+    ...(opts.hasSettingsTab ? [{ id: "settings" as const, label: "Settings" }] : []),
+    ...(opts.appCount > 0 ? [{ id: "apps" as const, label: "Apps", count: opts.appCount }] : []),
+    ...(opts.skillCount > 0
+      ? [{ id: "skills" as const, label: "Skills", count: opts.skillCount }]
+      : []),
+    {
+      id: "permissions" as const,
+      label: "Permissions",
+      ...(opts.toolCount > 0 ? { count: opts.toolCount } : {}),
+    },
+  ];
+}
+
+function WorkspaceTabPanels({
+  hasSettingsTab,
+  installed,
+  canManage,
+  onRefresh,
+  apps,
+  pluginName,
+  workspaceName,
+  wsId,
+  slug,
+  hasSkills,
+  keepPermissionsMounted,
+}: {
+  hasSettingsTab: boolean;
+  installed: InstalledConnector;
+  canManage: boolean;
+  onRefresh: () => void;
+  apps: readonly PluginApp[];
+  pluginName: string;
+  workspaceName: string;
+  wsId: string;
+  slug: string;
+  hasSkills: boolean;
+  keepPermissionsMounted: boolean;
+}) {
+  return (
+    <>
+      {hasSettingsTab && (
+        // Keep the settings panel mounted while another tab is active so a
+        // settings app iframe never loses unsaved input or re-handshakes on return.
+        <Tabs.Panel value="settings" keepMounted className="focus-visible:outline-none">
+          <div className="space-y-6 divide-y divide-border/60 [&>*]:pt-6 [&>*:first-child]:pt-0">
+            <OAuthClientSection installed={installed} canManage={canManage} onChanged={onRefresh} />
+            <WorkspaceSecretsSection installed={installed} canManage={canManage} />
+            <ConnectorSettingsSection
+              serverName={installed.serverName}
+              canManage={canManage}
+              allowedTools={installed.allowedTools}
+              hideVisualHeading
+            />
+          </div>
+        </Tabs.Panel>
+      )}
+      {apps.length > 0 && (
+        <Tabs.Panel value="apps" className="focus-visible:outline-none">
+          <PluginAppsTab
+            apps={apps}
+            pluginName={pluginName}
+            workspaceName={workspaceName}
+            slug={slug}
+          />
+        </Tabs.Panel>
+      )}
+      {hasSkills && (
+        <Tabs.Panel value="skills" className="focus-visible:outline-none">
+          <ConnectorSkillsSection workspaceId={wsId} servers={[installed.serverName]} hideHeading />
+        </Tabs.Panel>
+      )}
+      {/* Keep mounted once activated so an in-flight permission write or error
+          survives switching away and back, without fetching tools before the
+          tab is first opened. */}
+      <Tabs.Panel
+        value="permissions"
+        keepMounted={keepPermissionsMounted}
+        className="focus-visible:outline-none"
+      >
+        {installed.status === "ready" || installed.toolCount > 0 ? (
+          <ToolPermissionsTable
+            serverName={installed.serverName}
+            scope="workspace"
+            canManage={canManage}
+          />
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            Tools appear here once {installed.displayName} is connected.
+          </p>
+        )}
+      </Tabs.Panel>
+    </>
+  );
+}
+
+function WorkspaceConnectorView({
+  plugin,
+  installed,
+  isPrimary,
+  canManage,
+  wsId,
+  slug,
+  workspaceName,
+  hasSkills,
+  hasSettingsPlacement,
+  removable,
+  error,
+  onRefresh,
+  onUpdated,
+  onRemoved,
+}: {
+  plugin: Plugin;
+  installed: InstalledConnector;
+  isPrimary: boolean;
+  canManage: boolean;
+  wsId: string;
+  slug: string;
+  workspaceName: string;
+  hasSkills: boolean;
+  hasSettingsPlacement: boolean;
+  removable: boolean;
+  error: string | null;
+  onRefresh: () => void;
+  onUpdated: () => void;
+  onRemoved: (notice?: OrphanNotice) => void;
+}) {
+  const [confirmingUninstall, setConfirmingUninstall] = useState(false);
+  const [chosenTab, setChosenTab] = useState<WorkspaceTab | null>(null);
+  const [permissionsOpened, setPermissionsOpened] = useState(false);
+
+  const apps = isPrimary
+    ? plugin.apps
+    : plugin.apps.filter((a) => a.serverName === installed.serverName);
+  const skillCount = hasSkills
+    ? plugin.skills.filter((s) => s.serverName === installed.serverName).length
+    : 0;
+  const hasSettingsTab =
+    hasSettingsPlacement || hasOAuthClientConfig(installed) || hasWorkspaceSecretConfig(installed);
+  const tabs = buildWorkspaceTabs({
+    hasSettingsTab,
+    appCount: apps.length,
+    skillCount,
+    toolCount: installed.toolCount,
+  });
+  const activeTab: WorkspaceTab =
+    chosenTab && tabs.some((t) => t.id === chosenTab) ? chosenTab : (tabs[0]?.id ?? "permissions");
+  const keepPermissionsMounted = permissionsOpened || activeTab === "permissions";
+  const firstRoutableApp = isPrimary ? apps.find((a) => a.route) : undefined;
+
+  useEffect(() => {
+    if (activeTab === "permissions") setPermissionsOpened(true);
+  }, [activeTab]);
+
+  return (
+    <div className="space-y-6">
       <ConnectorHeader
         installed={installed}
         canManage={canManage}
-        onChanged={refresh}
+        onChanged={onRefresh}
         onUninstall={() => setConfirmingUninstall(true)}
         removable={removable}
-        meta={meta}
+        meta={
+          isPrimary ? (
+            <p className="mt-1 text-xs text-muted-foreground" data-testid="plugin-owner">
+              {ownerLine(plugin)}
+            </p>
+          ) : undefined
+        }
+        actions={
+          firstRoutableApp?.route ? (
+            <Link
+              to={`/w/${slug}/app/${firstRoutableApp.route}`}
+              className="inline-flex h-8 items-center rounded-sm border border-border px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-foreground/5"
+            >
+              Open app
+            </Link>
+          ) : undefined
+        }
       />
+
+      {isPrimary && (
+        <UpdateNoticeBand
+          plugin={plugin}
+          workspaceName={workspaceName}
+          wsId={wsId}
+          canManage={canManage}
+          onUpdated={onUpdated}
+        />
+      )}
 
       {error && <p className="text-xs text-destructive">{error}</p>}
 
-      {/* Each renders only when its content is present, and one rule separates
-          each from the next. */}
-      <div className="divide-y divide-border/60 [&>*]:py-6 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">
-        <OAuthClientSection installed={installed} canManage={canManage} onChanged={refresh} />
-        <WorkspaceSecretsSection installed={installed} canManage={canManage} />
-        <ConnectorSettingsSection
-          serverName={installed.serverName}
+      <Tabs.Root
+        value={activeTab}
+        onValueChange={(value) => setChosenTab(value as WorkspaceTab)}
+        className="space-y-5"
+      >
+        <PluginTabList tabs={tabs} ariaLabel={`${installed.displayName} sections`} />
+        <WorkspaceTabPanels
+          hasSettingsTab={hasSettingsTab}
+          installed={installed}
           canManage={canManage}
-          allowedTools={installed.allowedTools}
+          onRefresh={onRefresh}
+          apps={apps}
+          pluginName={plugin.displayName}
+          workspaceName={workspaceName}
+          wsId={wsId}
+          slug={slug}
+          hasSkills={hasSkills}
+          keepPermissionsMounted={keepPermissionsMounted}
         />
-        {hasSkills && <ConnectorSkillsSection workspaceId={wsId} servers={[serverName]} />}
-        <ToolPermissionsTable
-          serverName={installed.serverName}
-          scope="workspace"
-          canManage={canManage}
-          collapsible
-        />
-      </div>
+      </Tabs.Root>
+
+      {isPrimary && <PluginColophon plugin={plugin} />}
 
       {canManage && (
         <UninstallConnectorDialog
           installed={installed}
           open={confirmingUninstall}
           onOpenChange={setConfirmingUninstall}
-          // A clean uninstall leaves nothing to configure, so the page goes with
-          // it. A key that outlived the connector is the one thing left to say,
-          // so that case stays put and says so.
           onUninstalled={(notice) => {
             setConfirmingUninstall(false);
-            if (notice) setOrphanNotice(notice);
-            else navigate(listPath);
+            onRemoved(notice);
           }}
         />
       )}
@@ -415,7 +669,109 @@ function WorkspaceConnector({
   );
 }
 
+function WorkspaceConnector({
+  plugin,
+  serverName,
+  isPrimary,
+  canManage,
+  wsId,
+  slug,
+  workspaceName,
+  hasSkills,
+  removable,
+  onUpdated,
+  onRemoved,
+}: {
+  plugin: Plugin;
+  serverName: string;
+  isPrimary: boolean;
+  canManage: boolean;
+  wsId: string;
+  slug: string;
+  workspaceName: string;
+  hasSkills: boolean;
+  removable: boolean;
+  onUpdated: () => void;
+  onRemoved: (notice?: OrphanNotice) => void;
+}) {
+  const shell = useShellContext();
+  const [installed, setInstalled] = useState<InstalledConnector | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  // `installed.allowedTools` is decided for the viewer's role, so a role change
+  // re-reads the entry.
+  const viewerRole = useWorkspaceContext().activeWorkspace?.userRole;
+  // A sign-in or lifecycle event refreshes the plugin listing without remounting
+  // this connector, so a status transition re-reads the installed entry in place.
+  const listingStatus = plugin.servers.find((s) => s.serverName === serverName)?.status;
+  const reqRef = useRef(0);
+
+  const refresh = useCallback(
+    async (signal?: { cancelled: boolean }) => {
+      const seq = ++reqRef.current;
+      setError(null);
+      try {
+        const res = await getInstalledConnector(serverName);
+        if (signal?.cancelled || seq !== reqRef.current) return;
+        setInstalled(res.installed);
+        setLoading(false);
+      } catch (err) {
+        if (signal?.cancelled || seq !== reqRef.current) return;
+        setError(err instanceof Error ? err.message : String(err));
+        setLoading(false);
+      }
+    },
+    [serverName],
+  );
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `viewerRole` and `listingStatus` are triggers, not inputs — the server reads both itself
+  useEffect(() => {
+    const signal = { cancelled: false };
+    void refresh(signal);
+    return () => {
+      signal.cancelled = true;
+    };
+  }, [refresh, viewerRole, listingStatus]);
+
+  const hasSettingsPlacement = useMemo(() => {
+    if (!shell || shell.shellWorkspaceId !== wsId) return false;
+    return shell
+      .forSlot("settings")
+      .some((p) => p.slot === "settings" && p.serverName === serverName);
+  }, [shell, wsId, serverName]);
+
+  if (loading) return <div className="text-sm text-muted-foreground">Loading…</div>;
+  if (!installed) {
+    return error ? (
+      <InlineError message={error} />
+    ) : (
+      <p className="text-sm">Connector &ldquo;{serverName}&rdquo; is not installed.</p>
+    );
+  }
+
+  return (
+    <WorkspaceConnectorView
+      plugin={plugin}
+      installed={installed}
+      isPrimary={isPrimary}
+      canManage={canManage}
+      wsId={wsId}
+      slug={slug}
+      workspaceName={workspaceName}
+      hasSkills={hasSkills}
+      hasSettingsPlacement={hasSettingsPlacement}
+      removable={removable}
+      error={error}
+      onRefresh={() => void refresh()}
+      onUpdated={onUpdated}
+      onRemoved={onRemoved}
+    />
+  );
+}
+
 // ── A person's plugin ───────────────────────────────────────────────
+
+type PersonalTab = "workspaces" | "apps" | "permissions";
 
 function PersonalPlugin({
   plugin,
@@ -430,6 +786,7 @@ function PersonalPlugin({
 }) {
   const navigate = useNavigate();
   const { workspaces } = useWorkspaceContext();
+  const { refresh: refreshSidebarUpdates } = usePluginUpdates();
   const [connectors, setConnectors] = useState<PersonalConnector[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const notify = useNotice();
@@ -443,6 +800,8 @@ function PersonalPlugin({
   const [stopping, setStopping] = useState<WorkspaceRef | null>(null);
   const [confirmingSignOut, setConfirmingSignOut] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
+  const [chosenTab, setChosenTab] = useState<PersonalTab | null>(null);
+  const [permissionsOpened, setPermissionsOpened] = useState(false);
 
   const loadConnectors = useCallback(async () => {
     try {
@@ -546,33 +905,52 @@ function PersonalPlugin({
     }
   };
 
+  const tabs: TabDef<PersonalTab>[] = [
+    { id: "workspaces", label: "Workspaces", count: rows.length },
+    ...(plugin.apps.length > 0
+      ? [{ id: "apps" as const, label: "Apps", count: plugin.apps.length }]
+      : []),
+    { id: "permissions", label: "Permissions" },
+  ];
+  const activeTab: PersonalTab =
+    chosenTab && tabs.some((t) => t.id === chosenTab) ? chosenTab : "workspaces";
+  const keepPermissionsMounted = permissionsOpened || activeTab === "permissions";
+
+  useEffect(() => {
+    if (activeTab === "permissions") setPermissionsOpened(true);
+  }, [activeTab]);
+
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
       <section className="space-y-5">
-        <div className="flex items-center gap-4">
+        <div className="flex items-start gap-4">
           <ConnectorIcon
             name={name}
             iconUrl={plugin.iconUrl}
-            className="h-12 w-12 rounded-sm text-base"
+            className="mt-0.5 h-11 w-11 rounded-sm text-base"
           />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-3">
-              <h1 className="text-xl font-semibold tracking-tight">{name}</h1>
+              <h1 className="text-2xl font-semibold tracking-tight leading-tight">{name}</h1>
               <PersonalStatus plugin={plugin} />
             </div>
-            <PluginMeta
-              plugin={plugin}
-              slug={slug}
-              update={{
-                wsId,
-                onUpdated: () => {
-                  void loadConnectors();
-                  onChanged();
-                },
-              }}
-            />
+            <p className="mt-1 text-xs text-muted-foreground" data-testid="plugin-owner">
+              {ownerLine(plugin)}
+            </p>
+            {plugin.description && (
+              <p className="mt-2 max-w-[58ch] text-sm text-muted-foreground leading-relaxed">
+                {plugin.description}
+              </p>
+            )}
           </div>
+          <PersonalMenu
+            name={name}
+            signedIn={signedIn}
+            onSignOut={() => setConfirmingSignOut(true)}
+            onRemove={() => setConfirmingRemove(true)}
+          />
         </div>
+
         {plugin.servers
           .filter((s) => s.status !== "ready")
           .map((server) => {
@@ -607,94 +985,113 @@ function PersonalPlugin({
           })}
       </section>
 
+      <UpdateNoticeBand
+        plugin={plugin}
+        workspaceName={workspaceName}
+        wsId={wsId}
+        canManage
+        onUpdated={() => {
+          void loadConnectors();
+          onChanged();
+        }}
+      />
+
       {error && <InlineError message={error} />}
 
-      <div className="divide-y divide-border/60 [&>*]:py-6 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">
-        <HereSection
-          name={name}
-          workspaceName={workspaceName}
-          on={isOn(wsId)}
-          changing={wsId in pending}
-          connected={connected}
-          // Signing in follows the connector's record, so Use here waits for it.
-          ready={connected || connectors !== null}
-          onUse={() => {
-            setError(null);
-            setUsing(here);
-          }}
-          onStop={() => setStopping(here)}
-        />
+      <Tabs.Root
+        value={activeTab}
+        onValueChange={(value) => setChosenTab(value as PersonalTab)}
+        className="space-y-5"
+      >
+        <PluginTabList tabs={tabs} ariaLabel={`${name} sections`} />
 
-        <section className="space-y-3" data-testid="plugin-workspaces">
-          <PanelHeading
-            title="Workspaces"
-            hint={`Your agent can use ${name} only in workspaces where you turn it on.`}
-          />
-          {connectors === null ? (
-            <p className="text-xs text-muted-foreground">Loading…</p>
-          ) : (
-            <ul className="border-t border-border/60">
-              {rows.map((ws) => (
-                <WorkspaceRow
-                  key={ws.id}
-                  pluginName={name}
-                  workspace={ws}
-                  current={ws.id === wsId}
-                  on={isOn(ws.id)}
-                  changing={ws.id in pending}
-                  connected={connected}
-                  onUse={() => {
-                    setError(null);
-                    setUsing(ws);
-                  }}
-                  onStop={() => setStopping(ws)}
-                />
-              ))}
-            </ul>
-          )}
-        </section>
+        <Tabs.Panel value="workspaces" className="focus-visible:outline-none">
+          <div className="space-y-6">
+            <HereSection
+              name={name}
+              workspaceName={workspaceName}
+              on={isOn(wsId)}
+              changing={wsId in pending}
+              connected={connected}
+              // Signing in follows the connector's record, so Use here waits for it.
+              ready={connected || connectors !== null}
+              onUse={() => {
+                setError(null);
+                setUsing(here);
+              }}
+              onStop={() => setStopping(here)}
+            />
 
-        {plugin.servers.map((server) => (
-          <PersonalToolPermissionsSection
-            key={server.serverName}
-            serverName={server.serverName}
-            name={name}
-            connected={server.status === "ready"}
-          />
-        ))}
+            <section className="space-y-3" data-testid="plugin-workspaces">
+              <PanelHeading
+                title="Workspaces"
+                hint={`Your agent can use ${name} only in workspaces where you turn it on.`}
+              />
+              {connectors === null ? (
+                <p className="text-xs text-muted-foreground">Loading…</p>
+              ) : (
+                <ul className="border-t border-border/60">
+                  {rows.map((ws) => (
+                    <WorkspaceRow
+                      key={ws.id}
+                      pluginName={name}
+                      workspace={ws}
+                      current={ws.id === wsId}
+                      on={isOn(ws.id)}
+                      changing={ws.id in pending}
+                      connected={connected}
+                      onUse={() => {
+                        setError(null);
+                        setUsing(ws);
+                      }}
+                      onStop={() => setStopping(ws)}
+                    />
+                  ))}
+                </ul>
+              )}
+            </section>
+          </div>
+        </Tabs.Panel>
 
-        {signedIn && (
-          <section className={cn(SECTION_ROW, "@min-[40rem]/main:items-center")}>
-            <p className="text-xs text-muted-foreground">
-              Sign out of {name} to use another account. It stays on where it is on.
-            </p>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className={SECTION_ACTION}
-              onClick={() => setConfirmingSignOut(true)}
-            >
-              Sign out
-            </Button>
-          </section>
+        {plugin.apps.length > 0 && (
+          <Tabs.Panel value="apps" className="focus-visible:outline-none">
+            <PluginAppsTab
+              apps={plugin.apps}
+              pluginName={name}
+              workspaceName={workspaceName}
+              slug={slug}
+            />
+          </Tabs.Panel>
         )}
 
-        <section className={cn(SECTION_ROW, "@min-[40rem]/main:items-center")}>
-          <p className="text-xs text-muted-foreground">
-            Remove {name} from your account and turn it off everywhere.
-          </p>
-          <Button
-            type="button"
-            variant="destructive"
-            size="sm"
-            className={SECTION_ACTION}
-            onClick={() => setConfirmingRemove(true)}
-          >
-            Remove
-          </Button>
-        </section>
-      </div>
+        {/* Keep mounted once activated so an in-flight permission write or error
+            survives switching away and back, without fetching tools before the
+            tab is first opened. */}
+        <Tabs.Panel
+          value="permissions"
+          keepMounted={keepPermissionsMounted}
+          className="focus-visible:outline-none"
+        >
+          <div className="space-y-6">
+            {plugin.servers.map((server) =>
+              server.status === "ready" ? (
+                <ToolPermissionsTable
+                  key={server.serverName}
+                  serverName={server.serverName}
+                  scope="identity"
+                  canManage
+                />
+              ) : (
+                <p key={server.serverName} className="text-sm text-muted-foreground">
+                  Connect {name} to see its tools.
+                </p>
+              ),
+            )}
+          </div>
+        </Tabs.Panel>
+      </Tabs.Root>
+
+      <PluginColophon plugin={plugin} />
 
       <UsePluginHereDialog
         plugin={using ? plugin : null}
@@ -756,11 +1153,57 @@ function PersonalPlugin({
         onConfirm={async () => {
           for (const server of serverNames) await removePersonalConnector(server);
           setConfirmingRemove(false);
+          // Removing an ungranted personal plugin emits no workspace grant or
+          // lifecycle event, so refresh the sidebar update count before leaving.
+          refreshSidebarUpdates();
           // It is gone from the account, so there is nothing left to show here.
           navigate(`/w/${slug}/plugins`);
         }}
       />
     </div>
+  );
+}
+
+/** The ⋯ menu for a person's plugin: Sign out (when signed in) and Remove. */
+function PersonalMenu({
+  name,
+  signedIn,
+  onSignOut,
+  onRemove,
+}: {
+  name: string;
+  signedIn: boolean;
+  onSignOut: () => void;
+  onRemove: () => void;
+}) {
+  const itemClass =
+    "flex w-full cursor-default items-center px-3 py-1.5 text-sm outline-none data-[highlighted]:bg-foreground/10";
+  return (
+    <Menu.Root>
+      <Menu.Trigger
+        aria-label={`${name} options`}
+        className="shrink-0 rounded-sm p-1.5 text-muted-foreground hover:bg-foreground/5 hover:text-foreground data-[popup-open]:bg-foreground/10"
+      >
+        <MoreVertical className="h-4 w-4" aria-hidden />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner align="end" sideOffset={4} className="z-50">
+          <Menu.Popup className="min-w-44 rounded-sm border bg-popover py-1 text-popover-foreground shadow-md outline-none">
+            {signedIn && (
+              <>
+                <Menu.Item className={itemClass} onClick={onSignOut}>
+                  Sign out
+                </Menu.Item>
+                <Menu.Separator className="my-1 h-px bg-border/60" />
+              </>
+            )}
+            <Menu.Item className={`${itemClass} text-destructive`} onClick={onRemove}>
+              Remove…
+            </Menu.Item>
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
   );
 }
 
@@ -838,8 +1281,7 @@ interface WorkspaceRef {
 
 /**
  * One workspace on a person's plugin's page: whether the plugin is on there,
- * and the change that flips it, each confirmed first. A row wraps its action
- * beneath its name on a narrow column, where the action is 44px tall.
+ * and the change that flips it, each confirmed first.
  */
 function WorkspaceRow({
   pluginName,

@@ -317,6 +317,42 @@ whose result does not match the published one.
 domain type the schemas tree cannot import, hold the two together with a
 drift guard (`src/api/schemas/responses-drift-guard.ts` is the pattern).
 
+### A tool call reaches a source only where the access decision is asked
+
+Whether a person may call a tool is decided in one place
+(`Runtime.toolCallDenial`, ADR-0092), and a door asks it before it hands the
+call to a source. `source.execute(...)` and `source.startToolAsTask(...)` are
+called only from the files listed in `scripts/check-tool-dispatch.ts`, each
+with how many such calls it makes and what kind they are.
+
+```ts
+// BAD — a new route runs the tool for whoever reached it.
+app.post("/v1/workspaces/:wsId/quick-run", requireAuth, requireWorkspace, async (c) => {
+  const source = runtime.getRegistryForWorkspace(wsId).findSource(server);
+  return json(await source.execute(tool, args));
+});
+```
+
+```ts
+// GOOD — the call goes through a door that asks.
+const result = await workspaceRegistry.execute({ id: callId, name: toolName, input: args });
+```
+
+**Rationale.** A dispatch that skips the decision fails nothing: the tool
+runs, for everyone, and no test goes red. Each handler holds its own line
+today, so the gap would show only for a tool whose handler relies on the door.
+A list of the places that hand a call to a source is short enough to read in
+review, and a new entry is a decision someone makes on purpose.
+
+**Detection.** `check:tool-dispatch` (in `verify:static`) counts every
+`.execute(...)` and `.startToolAsTask(...)` call under `src/` and fails when a
+file not in its table makes one or a listed file's count moves. Matching is
+syntactic, so a call of the same spelling that is not a tool call (a run on an
+agent runtime) is listed with that as its kind.
+
+**Override.** Add the file to `DISPATCHERS` with its kind and reason, or raise
+its count, in the PR that adds the call. For a door, ask the decision first.
+
 ---
 
 ## Lint suppressions
