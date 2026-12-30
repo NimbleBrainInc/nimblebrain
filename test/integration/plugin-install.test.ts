@@ -7,7 +7,7 @@
  * the record lists.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +21,7 @@ import type { ToolResult } from "../../src/run/types.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { createManageConnectorsTool } from "../../src/tools/connector-tools.ts";
 import { McpOAuthRecords } from "../../src/tools/mcp-oauth-records.ts";
+import * as authz from "../../src/workspace/authz.ts";
 import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { listingBytes } from "../helpers/ai-catalog.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
@@ -535,14 +536,23 @@ describe("plugin install", () => {
       getIdentity: () => MEMBER,
       getWorkspaceId: () => wsId,
     });
-    for (const input of [
-      { action: "install", address: "glossary@test" },
-      { action: "update_plugin", address: "style@test" },
-      { action: "uninstall", address: "style@test" },
-    ]) {
-      const refused = await asMember.handler(input);
-      expect(refused.isError).toBe(true);
-      expect(refused.structuredContent).toMatchObject({ error: "permission_denied" });
+    // A member holds neither permission the gate asks, so the refusals read
+    // alike; what each act asked for is seen where the gate asks it.
+    const asked = spyOn(authz, "can");
+    try {
+      for (const [input, permission] of [
+        [{ action: "install", address: "glossary@test" }, "workspace:install"],
+        [{ action: "update_plugin", address: "style@test" }, "workspace:manage"],
+        [{ action: "uninstall", address: "style@test" }, "workspace:manage"],
+      ] as const) {
+        asked.mockClear();
+        const refused = await asMember.handler(input);
+        expect(refused.isError).toBe(true);
+        expect(refused.structuredContent).toMatchObject({ error: "permission_denied" });
+        expect(asked.mock.calls.map(([, , p]) => p)).toEqual([permission]);
+      }
+    } finally {
+      asked.mockRestore();
     }
     // Nothing the workspace holds moved: the same plugin, record for record,
     // its skill as installed, and no skill from the plugin that was refused.

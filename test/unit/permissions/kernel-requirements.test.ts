@@ -21,6 +21,7 @@ import {
   type KernelRequirement,
   meets,
   requirementRows,
+  type ToolRequirements,
 } from "../../../src/permissions/kernel-requirement.ts";
 import { createPlatformSources } from "../../../src/platform/index.ts";
 import type { Runtime } from "../../../src/runtime/runtime.ts";
@@ -164,6 +165,20 @@ const EXPECTED: Record<string, string> = {
   compose__assembled_context: "seat",
 };
 
+/**
+ * The places in `requires` that hold a table with no answer in it, each by its
+ * action and case; `""` is the tool's whole statement. An empty table gives no
+ * row, so nothing else here would see an action or a case left undecided.
+ */
+function emptyTables(requires: ToolRequirements, path = ""): string[] {
+  if (typeof requires === "string") return [];
+  const entries = Object.entries(requires);
+  if (entries.length === 0) return [path];
+  return entries.flatMap(([key, value]) =>
+    emptyTables(value, path === "" ? key : `${path}/${key}`),
+  );
+}
+
 // Each factory touches a different part of the runtime while it builds its
 // source. No handler runs here, so every method answers with nothing.
 function runtimeStub(workDir: string): Runtime {
@@ -219,6 +234,9 @@ describe("what every kernel tool needs", () => {
       const requirements = kernelToolRequirements(source);
       expect(requirements, `${source.name} states what its tools need`).toBeDefined();
       for (const [tool, requires] of requirements ?? []) {
+        expect(emptyTables(requires), `${source.name}__${tool} answers under every key`).toEqual(
+          [],
+        );
         for (const row of requirementRows(requires)) {
           const key = `${source.name}__${tool}${row.path === "" ? "" : ` ${row.path}`}`;
           declared[key] = row.requirement;
@@ -246,8 +264,12 @@ describe("what every kernel tool needs", () => {
         const properties = tool.inputSchema.properties as
           | Record<string, { enum?: string[] }>
           | undefined;
-        const actions = properties?.action?.enum;
-        if (!actions) continue;
+        const action = properties?.action;
+        if (!action) continue;
+        // An action argument that lists no values would leave every answer
+        // under it unchecked against what the tool takes.
+        const actions = action.enum ?? [];
+        expect(actions.length, `${tool.name} lists its actions`).toBeGreaterThan(0);
         withActions.push(tool.name);
         const requires = requirements?.get(tool.name.slice(source.name.length + 2));
         // One answer for the whole tool would cover an action nobody decided.

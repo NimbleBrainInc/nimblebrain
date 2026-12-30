@@ -404,7 +404,7 @@ export function createManageConnectorsTool(ctx: ManageConnectorsContext): Kernel
         wsId: {
           type: "string",
           description:
-            'Target workspace. For `install`: defaults to the workspace this call is made in (the one its URL names), so omit it to install there; supply it only to install elsewhere. With `scope: "identity"`, an explicit `wsId` also grants the new personal connector into that workspace (any the caller belongs to); omitted, nothing is granted. For `grant_connector` / `revoke_connector`: the workspace to grant/revoke the caller\'s personal connector to (any workspace the caller belongs to) — REQUIRED and explicit (never defaulted).',
+            "Target workspace. For `install`: defaults to the workspace this call is made in (the one its URL names), so omit it to install there; supply it only to install elsewhere. With `scope: \"identity\"`, an explicit `wsId` also grants the new personal connector into that workspace (one where the caller's role holds `workspace:own-connectors`); omitted, nothing is granted. For `grant_connector`: the workspace to grant the caller's personal connector into (one where the caller's role holds `workspace:own-connectors`). For `revoke_connector`: the workspace to revoke the caller's own grant from (any workspace). REQUIRED and explicit for both (never defaulted).",
         },
         clientId: {
           type: "string",
@@ -4446,11 +4446,13 @@ function recordSourcesSummary(
 // ── personal-connector grants ─────────────────────────────────────
 //
 // A personal connector is installed on the caller's identity (their
-// `connectors.json`). A grant lets the caller USE it inside a workspace they
-// belong to; reaching it there fails closed at dispatch without an active
-// grant. The grant is the caller's own (`grantedBy = callerId`) and is
-// per-granter: it only widens the granter's OWN reach, never another member's,
-// so no admin gate is needed — any member may grant their own connector.
+// `connectors.json`). A grant lets the caller USE it inside a workspace, and
+// is written only where their role holds `workspace:own-connectors`; reaching
+// the connector there fails closed at dispatch without an active grant. The
+// grant is the caller's own (`grantedBy = callerId`) and is per-granter: it
+// only widens the granter's OWN reach, never another member's, so granting
+// asks that permission and never `workspace:manage`. Revoking asks nothing of
+// the workspace: the grant is the caller's own to withdraw.
 //
 // Only the owner grants (ADR-0069): a grant is written from the person's answer
 // in a first-party client, never on a model's say. `manage_connectors` is
@@ -4714,10 +4716,11 @@ function personalPlacements(
 /**
  * `grant_connector` — grant the caller's personal connector `serverName` for use
  * inside the workspace `targetWsId`. Validates the connector is one the caller
- * installed on their identity, and the target is a workspace the caller belongs
- * to. The grant is required in every workspace the connector is used in, one
- * the caller alone belongs to included. Reached only from a first-party client,
- * never an agent (see the section note above).
+ * installed on their identity, and the target is a workspace where the caller's
+ * role holds `workspace:own-connectors`. The grant is required in every
+ * workspace the connector is used in, one the caller alone belongs to included.
+ * Reached only from a first-party client, never an agent (see the section note
+ * above).
  */
 async function handleGrantConnector(
   ctx: ManageConnectorsContext,
@@ -4777,8 +4780,9 @@ async function setPersonalGrant(
 }
 
 /**
- * The workspace a caller may grant their personal connector into — any one they
- * belong to — or the refusal naming it.
+ * The workspace a caller may grant their personal connector into, or the
+ * refusal naming it: one they have a seat in, where their role holds
+ * `permission`.
  */
 async function personalGrantTarget(
   ctx: ManageConnectorsContext,
@@ -4790,9 +4794,13 @@ async function personalGrantTarget(
   const target = memberships.find((w) => w.id === wsId);
   if (!target) return errResult(`You are not a member of workspace "${wsId}".`);
   if (!can({ id: callerId }, target, permission).allowed) {
-    return errResult(
-      `Your role in workspace "${wsId}" does not let you use your own connectors there.`,
-    );
+    return {
+      content: textContent(
+        `Your role in workspace "${wsId}" does not let you use your own connectors there.`,
+      ),
+      structuredContent: { error: "permission_denied" },
+      isError: true,
+    };
   }
   return { id: target.id, name: target.name };
 }

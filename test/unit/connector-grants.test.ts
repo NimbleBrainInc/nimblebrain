@@ -272,6 +272,7 @@ describe("manage_connectors — personal-connector grants", () => {
       wsId: SHARED_WS,
     });
     expect(res.isError).toBe(true);
+    expect(res.structuredContent).toEqual({ error: "permission_denied" });
     expect(await h.store.getConnectorGrants(ALICE.id, "granola")).toEqual([]);
   });
 

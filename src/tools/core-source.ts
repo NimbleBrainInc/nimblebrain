@@ -505,7 +505,7 @@ function workspaceMcpSource(runtime: Runtime, wsId: string, serverName: string):
  * Factory that creates core platform management tool definitions.
  * Each tool is a thin wrapper delegating to Runtime methods.
  * Returns raw KernelTool[] — caller (the `nb` system source factory)
- * passes them to `defineInProcessApp` to build the in-process MCP server.
+ * passes them to `defineKernelApp` to build the in-process MCP server.
  */
 export function createCoreToolDefs(runtime: Runtime): KernelTool[] {
   // One collector per runtime: its listing and count caches are keyed by
