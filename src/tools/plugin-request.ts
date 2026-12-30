@@ -9,7 +9,7 @@ import {
   type UngrantedPersonalPlugin,
 } from "./connector-tools.ts";
 import { isPersonalConnectorName, personalConnectorServerName } from "./identity-sources.ts";
-import { type InProcessTool, typedTool } from "./in-process-app.ts";
+import { type KernelTool, typedTool } from "./in-process-app.ts";
 
 /**
  * How a model learns of, and asks for, the caller's own plugins that are not
@@ -199,9 +199,10 @@ export async function requestPlugin(
 }
 
 /** The `nb__request_plugin` tool, asking for the caller's plugins through `ctx`. */
-export function createRequestPluginToolDef(ctx: ManageConnectorsContext): InProcessTool {
+export function createRequestPluginToolDef(ctx: ManageConnectorsContext): KernelTool {
   return typedTool({
     name: "request_plugin",
+    requires: "seat",
     description:
       "Ask the person to turn on one of their own plugins in this workspace. Call it whenever nb__search lists one of their plugins as not turned on here and the task needs it, instead of sending them to the Plugins page: it shows them a one-click **Use here** in the chat. It turns nothing on, so end your turn after it: their answer arrives as their next message.",
     inputSchema: RequestPluginInput,

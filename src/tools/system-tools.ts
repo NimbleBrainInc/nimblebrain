@@ -19,7 +19,7 @@ import type { Skill } from "../skills/types.ts";
 import { createManageConnectorsTool, type ManageConnectorsContext } from "./connector-tools.ts";
 import { createCoreToolDefs } from "./core-source.ts";
 import { isHostDocumentSource } from "./host-document-sources.ts";
-import { defineInProcessApp, type InProcessTool, READ_ONLY } from "./in-process-app.ts";
+import { defineKernelApp, type KernelTool, READ_ONLY } from "./in-process-app.ts";
 import { McpSource } from "./mcp-source.ts";
 import {
   createRequestPluginToolDef,
@@ -76,7 +76,7 @@ export async function createSystemTools(
     toolEligibilityCtx,
   } = opts;
   // Core tools (always available, not feature-gated)
-  const coreToolDefs: InProcessTool[] = runtime ? createCoreToolDefs(runtime) : [];
+  const coreToolDefs: KernelTool[] = runtime ? createCoreToolDefs(runtime) : [];
   // The caller and workspace of the call in flight: a plugin request and its
   // discovery are always the caller's own, in the run's workspace.
   const pluginCtx: ManageConnectorsContext | undefined = runtime
@@ -86,9 +86,10 @@ export async function createSystemTools(
         getWorkspaceId: () => getRequestContext()?.workspaceId ?? null,
       }
     : undefined;
-  const systemToolDefs: InProcessTool[] = [
+  const systemToolDefs: KernelTool[] = [
     {
       name: "search",
+      requires: "seat",
       annotations: READ_ONLY,
       description:
         "Search installed tools by keyword (scope: tools) or the connector catalog for servers to install (scope: catalog). Returns matches as a list; call a match by its name.",
@@ -170,7 +171,7 @@ export async function createSystemTools(
     ? systemToolDefs.filter((t) => isToolEnabled(t.name, features))
     : systemToolDefs;
 
-  const source = defineInProcessApp(
+  const source = defineKernelApp(
     {
       name: "nb",
       version: "1.0.0",
@@ -232,9 +233,10 @@ function readLimitFor(uri: string): number {
  * `McpSource` with a uniform `readResource(uri): Promise<ResourceData|null>`
  * — no shape divergence, no type-guard duck-typing.
  */
-function createReadResourceTool(getRegistry: () => ToolRegistry): InProcessTool {
+function createReadResourceTool(getRegistry: () => ToolRegistry): KernelTool {
   return {
     name: "read_resource",
+    requires: "seat",
     annotations: READ_ONLY,
     description:
       "Read a resource published by an installed app or by the platform. Use this when an app's instructions tell you to load a specific resource, when you need to inspect platform-published context, or to read one of an app's records whole: the URI shapes an app serves arrive in an `app-resource-templates` block with that app's instructions, and its tool results often carry a record's `uri`. Supported URI schemes include " +
@@ -328,9 +330,10 @@ function createStatusTool(
   getSkills?: GetSkillsFn,
   runtime?: Runtime,
   pluginCtx?: ManageConnectorsContext,
-): InProcessTool {
+): KernelTool {
   return {
     name: "status",
+    requires: { jobs: "org-admin", other: "seat" },
     annotations: READ_ONLY,
     description:
       "Get platform status, by `scope`: 'overview' (default), 'connectors' for each connector's health, 'skills' for loaded skills, 'config' for models and limits, or 'jobs' (org admins only) for the runtime's periodic jobs. Pass `name` for one connector or skill.",
