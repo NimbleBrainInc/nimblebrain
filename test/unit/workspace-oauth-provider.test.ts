@@ -15,6 +15,7 @@ import {
   hasMcpOAuthAuthLost,
   mcpOAuthKey,
 } from "../../src/tools/mcp-oauth-records.ts";
+import { takeFallback } from "../../src/tools/oauth-flow-registry.ts";
 import { WorkspaceOAuthProvider } from "../../src/tools/workspace-oauth-provider.ts";
 import { WorkspaceContext } from "../../src/workspace/context.ts";
 import {
@@ -389,7 +390,7 @@ describe("WorkspaceOAuthProvider — Track A: pre-registered client + scopes + e
       serverName: "granola",
       callbackUrl: CALLBACK,
     });
-    expect(p.clientMetadata.client_name).toBe("NimbleBrain (Engineering Team)");
+    expect(p.clientMetadata.client_name).toBe("NimbleBrain - Engineering Team");
   });
 
   it("clientMetadata.client_name falls back to the raw wsId when no ownerDisplayName", () => {
@@ -398,7 +399,7 @@ describe("WorkspaceOAuthProvider — Track A: pre-registered client + scopes + e
       serverName: "granola",
       callbackUrl: CALLBACK,
     });
-    expect(p.clientMetadata.client_name).toBe("NimbleBrain (ws_007f28a694754d35)");
+    expect(p.clientMetadata.client_name).toBe("NimbleBrain - ws 007f28a694754d35");
   });
 
   it("clientMetadata.client_name uses ownerDisplayName for user-scoped owners too", () => {
@@ -408,7 +409,41 @@ describe("WorkspaceOAuthProvider — Track A: pre-registered client + scopes + e
       serverName: "granola",
       callbackUrl: CALLBACK,
     });
-    expect(p.clientMetadata.client_name).toBe("NimbleBrain (Mat's Workspace)");
+    expect(p.clientMetadata.client_name).toBe("NimbleBrain - Mat s Workspace");
+  });
+
+  it("clientMetadata.client_name holds only letters, digits, spaces and hyphens, which a vendor's registration may require", () => {
+    const named = (ownerDisplayName: string | undefined, brand = "NimbleBrain") =>
+      new WorkspaceOAuthProvider({
+        owner: { type: "user", userId: "user_01ABCDEF" },
+        ...(ownerDisplayName ? { ownerDisplayName } : {}),
+        clientIdentity: { name: brand },
+        serverName: "granola",
+        callbackUrl: CALLBACK,
+      }).clientMetadata.client_name ?? "";
+    for (const name of [
+      named("R&D (EMEA) / Sales_Ops: Q4!"),
+      named(undefined),
+      named("Team", "Acme, Inc."),
+      named("Café Zürich"),
+      named("Studio ½"),
+      named("Team Ⅲ"),
+      named("🚀", "✨"),
+    ]) {
+      expect(name).toMatch(/^[\p{L}\p{Nd} -]+$/u);
+    }
+    expect(named("R&D (EMEA) / Sales_Ops: Q4!")).toBe("NimbleBrain - R D EMEA Sales Ops Q4");
+    expect(named(undefined)).toBe("NimbleBrain - user user 01ABCDEF");
+    expect(named("Team", "Acme, Inc.")).toBe("Acme Inc - Team");
+    // Letters of any script stay: the name is for a person to read.
+    expect(named("Café Zürich")).toBe("NimbleBrain - Café Zürich");
+    // A name that is all punctuation leaves the brand alone, with no dangling separator.
+    expect(named("***")).toBe("NimbleBrain");
+    // A number that is not a decimal digit is not one a registration is sure to take.
+    expect(named("Studio ½")).toBe("NimbleBrain - Studio");
+    expect(named("Team Ⅲ")).toBe("NimbleBrain - Team");
+    // Nothing left of either part: an empty name is refused too.
+    expect(named("🚀", "✨")).toBe("MCP client");
   });
 
   it("clientMetadata carries NimbleBrain client_uri + logo_uri for consent-screen branding", () => {
@@ -435,7 +470,7 @@ describe("WorkspaceOAuthProvider — Track A: pre-registered client + scopes + e
       serverName: "granola",
       callbackUrl: CALLBACK,
     });
-    expect(p.clientMetadata.client_name).toBe("ACME (Engineering Team)");
+    expect(p.clientMetadata.client_name).toBe("ACME - Engineering Team");
     expect(p.clientMetadata.client_uri).toBe("https://acme.example");
     expect(p.clientMetadata.logo_uri).toBe("https://static.example.com/brands/acme/mark-128.png");
   });
@@ -447,7 +482,7 @@ describe("WorkspaceOAuthProvider — Track A: pre-registered client + scopes + e
       serverName: "granola",
       callbackUrl: CALLBACK,
     });
-    expect(p.clientMetadata.client_name).toBe("ACME (ws_test)");
+    expect(p.clientMetadata.client_name).toBe("ACME - ws test");
     expect("client_uri" in p.clientMetadata).toBe(false);
     expect("logo_uri" in p.clientMetadata).toBe(false);
   });
@@ -623,6 +658,7 @@ describe("WorkspaceOAuthProvider — Track A: pre-registered client + scopes + e
     scopes: string[] | undefined,
     sdkScope = "mcp.read mcp.write mcp.delete offline_access",
     additionalAuthorizationParams?: Record<string, string>,
+    personStarted = false,
   ): Promise<URLSearchParams> {
     const calls: string[] = [];
     const realFetch = globalThis.fetch;
@@ -640,6 +676,7 @@ describe("WorkspaceOAuthProvider — Track A: pre-registered client + scopes + e
         ...(scopes ? { scopes } : {}),
         ...(additionalAuthorizationParams ? { additionalAuthorizationParams } : {}),
       });
+      p.setInteractiveAuthAllowed(personStarted);
       const authUrl = new URL("http://localhost:39991/oauth/authorize");
       authUrl.searchParams.set("state", p.state());
       authUrl.searchParams.set("scope", sdkScope);
@@ -649,6 +686,9 @@ describe("WorkspaceOAuthProvider — Track A: pre-registered client + scopes + e
         await p.redirectToAuthorization(authUrl);
       } catch {
         // expected — see the additionalAuthorizationParams test above.
+      } finally {
+        // A probe that found no redirect leaves a person-started sign-in waiting.
+        p.abandonPendingFlow();
       }
       return new URL(calls[0] ?? "http://missing.invalid/").searchParams;
     } finally {
@@ -683,6 +723,100 @@ describe("WorkspaceOAuthProvider — Track A: pre-registered client + scopes + e
       prompt: "none",
     });
     expect(params.getAll("prompt")).toEqual(["none"]);
+  });
+
+  // A sign-in a person started (interactive auth armed, no headless probe),
+  // left waiting on the browser: `offered` is every URL the provider reported
+  // (`onInteractiveAuthRequired`), `state` the flow's, and `end` abandons it.
+  async function startSignIn(
+    scopes: string[],
+    additionalAuthorizationParams?: Record<string, string>,
+  ): Promise<{ offered: string[]; state: string; end: () => void }> {
+    const offered: string[] = [];
+    const p = new WorkspaceOAuthProvider({
+      owner: { type: "workspace", wsId: "ws_0076759dbbe19fcc" },
+      serverName: "crm",
+      callbackUrl: CALLBACK,
+      allowInsecureRemotes: true,
+      scopes,
+      ...(additionalAuthorizationParams ? { additionalAuthorizationParams } : {}),
+      onInteractiveAuthRequired: (url) => offered.push(url),
+    });
+    p.setInteractiveAuthAllowed(true);
+    const state = p.state();
+    const authUrl = new URL("http://localhost:39991/oauth/authorize");
+    authUrl.searchParams.set("state", state);
+    authUrl.searchParams.set("scope", scopes.join(" "));
+    // The SDK's own offline_access → consent pairing (startAuthorization).
+    if (scopes.includes("offline_access")) authUrl.searchParams.append("prompt", "consent");
+    try {
+      await p.redirectToAuthorization(authUrl);
+    } catch {
+      // expected: the SDK's UnauthorizedError, once the flow is registered.
+    }
+    return { offered, state, end: () => p.abandonPendingFlow() };
+  }
+
+  /** The request a person is sent to: the first URL Connect hands out. */
+  async function signInParams(
+    scopes: string[],
+    additionalAuthorizationParams?: Record<string, string>,
+  ): Promise<URLSearchParams> {
+    const { offered, end } = await startSignIn(scopes, additionalAuthorizationParams);
+    end();
+    return new URL(offered[0] ?? "http://missing.invalid/").searchParams;
+  }
+
+  it("a sign-in a person starts asks an OpenID Connect server for a fresh login", async () => {
+    const params = await signInParams(["mcp.read", "openid"]);
+    expect(params.getAll("prompt")).toEqual(["login"]);
+  });
+
+  it("the fresh login joins the consent an offline_access request carries", async () => {
+    const params = await signInParams(["mcp.read", "openid", "offline_access"]);
+    expect(params.getAll("prompt")).toEqual(["login consent"]);
+  });
+
+  it("configured scopes without openid are not an OpenID Connect request, so no fresh login is asked", async () => {
+    const params = await signInParams(["mcp.read", "offline_access"]);
+    expect(params.getAll("prompt")).toEqual(["consent"]);
+  });
+
+  it("an operator's own prompt gets no fresh login", async () => {
+    const chosen = await signInParams(["mcp.read", "openid"], { prompt: "select_account" });
+    expect(chosen.getAll("prompt")).toEqual(["select_account"]);
+    const none = await signInParams(["mcp.read", "openid"], { prompt: "none" });
+    expect(none.getAll("prompt")).toEqual(["none"]);
+  });
+
+  it("a server that refuses the fresh login is retried once without it, keeping the consent it joined", async () => {
+    const { offered, state, end } = await startSignIn(["mcp.read", "openid", "offline_access"]);
+    try {
+      const retry = takeFallback(state, "invalid_request");
+      expect(new URL(retry ?? "http://missing.invalid/").searchParams.getAll("prompt")).toEqual([
+        "consent",
+      ]);
+      // The provider reports the retry as the request to hand out.
+      expect(offered.at(-1)).toBe(retry as string);
+      // The fresh login is left out once, and configured scopes added no identity scopes to leave out.
+      expect(takeFallback(state, "invalid_request")).toBeNull();
+      expect(takeFallback(state, "invalid_scope")).toBeNull();
+    } finally {
+      end();
+    }
+  });
+
+  it("the headless probe asks for no fresh login, whether or not a person started the sign-in", async () => {
+    for (const personStarted of [false, true]) {
+      const params = await authorizeParams(
+        ["mcp.read", "openid"],
+        "mcp.read openid",
+        undefined,
+        personStarted,
+      );
+      expect(params.get("scope")).toBe("mcp.read openid");
+      expect(params.getAll("prompt")).toEqual([]);
+    }
   });
 });
 
@@ -1680,7 +1814,13 @@ describe("WorkspaceOAuthProvider — identity from an OIDC server's userinfo", (
   });
 
   /** A provider that has been told its issuer, as the SDK does on every auth(). */
-  async function providerFor(opts: { scopes?: string[] } = {}): Promise<WorkspaceOAuthProvider> {
+  async function providerFor(
+    opts: {
+      scopes?: string[];
+      headlessAuthProbe?: boolean;
+      onInteractiveAuthRequired?: (url: string) => void;
+    } = {},
+  ): Promise<WorkspaceOAuthProvider> {
     const p = new WorkspaceOAuthProvider({
       owner: { type: "workspace", wsId: "ws_0076759dbbe19fcc" },
       serverName: "oidc-no-id-token",
@@ -1826,4 +1966,47 @@ describe("WorkspaceOAuthProvider — identity from an OIDC server's userinfo", (
     const p = await providerFor({ scopes: ["mcp"] });
     expect(await authorizeScope(p, "mcp openid")).toBe("mcp");
   });
+
+  // A person's sign-in to this server carries both of the provider's additions,
+  // so its fallback has two parts to leave out: `[scope, prompt]` of each request.
+  for (const [first, second] of [
+    ["invalid_request", "invalid_scope"],
+    ["invalid_scope", "invalid_request"],
+  ] as const) {
+    it(`leaves out the fresh login and the identity scopes once each, ${first} first`, async () => {
+      const asked = (url: string | null | undefined) => {
+        const params = new URL(url ?? "http://missing.invalid/").searchParams;
+        return [params.get("scope"), params.get("prompt")];
+      };
+      const offered: string[] = [];
+      const p = await providerFor({
+        headlessAuthProbe: false,
+        onInteractiveAuthRequired: (url) => offered.push(url),
+      });
+      p.setInteractiveAuthAllowed(true);
+      const state = p.state();
+      const authUrl = new URL("http://localhost:39991/oauth/authorize");
+      authUrl.searchParams.set("state", state);
+      authUrl.searchParams.set("scope", "mcp");
+      try {
+        await p.redirectToAuthorization(authUrl);
+      } catch {
+        // expected: the SDK's UnauthorizedError, once the flow is registered.
+      }
+      try {
+        expect(asked(offered[0])).toEqual(["mcp openid email", "login"]);
+        expect(asked(takeFallback(state, first))).toEqual(
+          first === "invalid_request" ? ["mcp openid email", null] : ["mcp", "login"],
+        );
+        expect(takeFallback(state, first)).toBeNull();
+        // The other addition is still there to leave out, once.
+        const last = takeFallback(state, second);
+        expect(asked(last)).toEqual(["mcp", null]);
+        expect(takeFallback(state, second)).toBeNull();
+        expect(offered.at(-1)).toBe(last as string);
+      } finally {
+        p.abandonPendingFlow();
+      }
+    });
+  }
 });

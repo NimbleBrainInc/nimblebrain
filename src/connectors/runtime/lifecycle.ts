@@ -204,6 +204,21 @@ function logDisconnect(
 // described in PRODUCT_SPEC ss3.2-3.4.
 // ---------------------------------------------------------------------------
 
+/** Where a workspace connector's sign-in runs, and the OAuth client it signs in as. */
+export interface StartAuthOptions {
+  workDir: string;
+  /** The redirect URI the client presents: this instance's callback. */
+  callbackUrl: string;
+  allowInsecureRemotes?: boolean;
+  /**
+   * The Client ID Metadata Document the client presents to a server that takes
+   * one. Omitted: this instance's own (`mcpClientMetadataUrl`). `null`: none,
+   * so every server is registered with. A caller that signs in as another
+   * client names its document here, as it names that client's `callbackUrl`.
+   */
+  clientMetadataUrl?: string | null;
+}
+
 export class ConnectorLifecycleManager {
   private instances = new Map<string, ConnectorInstance>();
   private placementRegistry: PlacementRegistry | null = null;
@@ -918,7 +933,7 @@ export class ConnectorLifecycleManager {
     serverName: string,
     wsId: string,
     principalId: string,
-    opts: { workDir: string; callbackUrl: string; allowInsecureRemotes?: boolean },
+    opts: StartAuthOptions,
   ): Promise<{ authorizationUrl: string | null }> {
     // In-flight coalesce: if a startAuth for this key is mid-flight, return
     // its promise. See `authFlowsInFlight` field comment for the race this
@@ -953,7 +968,7 @@ export class ConnectorLifecycleManager {
     serverName: string,
     wsId: string,
     principalId: string,
-    opts: { workDir: string; callbackUrl: string; allowInsecureRemotes?: boolean },
+    opts: StartAuthOptions,
   ): Promise<{ authorizationUrl: string | null }> {
     const instance = this.instances.get(`${serverName}|${wsId}`);
     if (!instance) {
@@ -1166,7 +1181,7 @@ export class ConnectorLifecycleManager {
     serverName: string;
     wsId: string;
     principalId: string;
-    opts: { workDir: string; callbackUrl: string; allowInsecureRemotes?: boolean };
+    opts: StartAuthOptions;
     ref: ConnectorRef;
     ownerDisplayName: string | undefined;
     staticClient: StaticOAuthClient | undefined;
@@ -1193,7 +1208,10 @@ export class ConnectorLifecycleManager {
       // the typed handle.
       workspaceContext: new WorkspaceContext({ wsId, workDir: opts.workDir }),
       callbackUrl: opts.callbackUrl,
-      clientMetadataUrl: mcpClientMetadataUrl(),
+      clientMetadataUrl:
+        opts.clientMetadataUrl === undefined
+          ? mcpClientMetadataUrl()
+          : (opts.clientMetadataUrl ?? undefined),
       allowInsecureRemotes: opts.allowInsecureRemotes === true,
       headlessAuthProbe: ref.headlessAuthProbe === true,
       onInteractiveAuthRequired,

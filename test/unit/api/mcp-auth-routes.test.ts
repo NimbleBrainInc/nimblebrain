@@ -576,9 +576,10 @@ describe("GET /v1/mcp-auth/callback — invalid_scope falls back to the connecto
   beforeEach(() => {
     app = makeApp(makeStubLifecycle());
     used = 0;
-    flow = registerFlow(state, WS_OWNER, "granola", DEFAULT_FLOW_TTL_MS, {
-      url: fallbackUrl,
-      onUse: () => used++,
+    flow = registerFlow(state, WS_OWNER, "granola", DEFAULT_FLOW_TTL_MS, (error) => {
+      if (error !== "invalid_scope" || used > 0) return null;
+      used++;
+      return fallbackUrl;
     });
     flow.catch(() => {});
     cookie = boundCookie(state);
@@ -612,6 +613,62 @@ describe("GET /v1/mcp-auth/callback — invalid_scope falls back to the connecto
     );
     expect(res.status).toBe(400);
     expect(used).toBe(0);
+  });
+});
+
+describe("GET /v1/mcp-auth/callback — invalid_request falls back to a sign-in without the fresh login", () => {
+  let app: Hono<AppEnv>;
+  const state = "login-fallback-state";
+  const withoutLogin = `https://vendor.test/authorize?state=${state}&scope=mcp+openid&client_id=cid`;
+  const refused = `http://localhost/v1/mcp-auth/callback?error=invalid_request&state=${state}`;
+  let asked: string[];
+  let flow: Promise<AuthorizationResponse>;
+  let cookie: string;
+
+  beforeEach(() => {
+    app = makeApp(makeStubLifecycle());
+    asked = [];
+    flow = registerFlow(state, WS_OWNER, "granola", DEFAULT_FLOW_TTL_MS, (error) => {
+      asked.push(error);
+      return error === "invalid_request" && asked.length === 1 ? withoutLogin : null;
+    });
+    flow.catch(() => {});
+    cookie = boundCookie(state);
+  });
+
+  afterEach(() => {
+    _clearAll();
+  });
+
+  test("sends the browser to the request without it, and the same flow still completes", async () => {
+    const res = await app.request(refused, { headers: { cookie } });
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe(withoutLogin);
+    expect(asked).toEqual(["invalid_request"]);
+
+    expect(resolveWithCode(state, "auth-code-1")).toBe(true);
+    await expect(flow).resolves.toEqual({ code: "auth-code-1" });
+  });
+
+  test("a second invalid_request ends the flow", async () => {
+    expect((await app.request(refused, { headers: { cookie } })).status).toBe(302);
+    expect((await app.request(refused, { headers: { cookie } })).status).toBe(400);
+    await expect(flow).rejects.toBeInstanceOf(OAuthFlowRefusedError);
+  });
+
+  test("asks the flow nothing without the session's state cookie", async () => {
+    const res = await app.request(refused);
+    expect(res.status).toBe(400);
+    expect(asked).toEqual([]);
+  });
+
+  test("a refusal no fallback covers is never put to the flow", async () => {
+    const res = await app.request(
+      `http://localhost/v1/mcp-auth/callback?error=access_denied&state=${state}`,
+      { headers: { cookie } },
+    );
+    expect(res.status).toBe(400);
+    expect(asked).toEqual([]);
   });
 });
 
@@ -679,9 +736,10 @@ describe("GET /v1/mcp-auth/callback — a refusal ends the flow (#1433)", () => 
 
   test("invalid_scope ends the flow once no fallback is left", async () => {
     let used = 0;
-    const flow = registerFlow(state, WS_OWNER, "granola", DEFAULT_FLOW_TTL_MS, {
-      url: `https://vendor.test/authorize?state=${state}&scope=mcp`,
-      onUse: () => used++,
+    const flow = registerFlow(state, WS_OWNER, "granola", DEFAULT_FLOW_TTL_MS, (error) => {
+      if (error !== "invalid_scope" || used > 0) return null;
+      used++;
+      return `https://vendor.test/authorize?state=${state}&scope=mcp`;
     });
     flow.catch(() => {});
     const cookie = boundCookie(state);
@@ -795,6 +853,26 @@ describe("GET /v1/mcp-auth/callback — outcome logging (#1244)", () => {
     warn.mockClear();
     await app.request(refusal, { headers });
     expect(loggedFields()).toMatchObject({ outcome: "provider_error", flowEnded: false });
+  });
+
+  test("a refusal retried on the flow's fallback logs its outcome at info, with the flow id", async () => {
+    const state = "fallback-state-abcdef";
+    const retry = `https://vendor.test/authorize?state=${state}&scope=mcp+openid&client_id=cid`;
+    registerFlow(state, WS_OWNER, "granola", DEFAULT_FLOW_TTL_MS, (error) =>
+      error === "invalid_request" ? retry : null,
+    ).catch(() => {});
+
+    await app.request(
+      `http://localhost/v1/mcp-auth/callback?error=invalid_request&state=${state}`,
+      { headers: { cookie: boundCookie(state) } },
+    );
+
+    expect(warn).not.toHaveBeenCalled();
+    expect(loggedFields()).toMatchObject({
+      event: "mcp_auth.callback",
+      outcome: "login_fallback",
+      flow: state.slice(0, 8),
+    });
   });
 
   test("a hostile error param cannot write an unbounded log field", async () => {
