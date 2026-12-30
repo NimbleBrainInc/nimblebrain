@@ -29,6 +29,7 @@
  * surfacing as a thrown engine error rather than masking as a tool error.
  */
 
+import { gateRefusal } from "../run/gate-refusal.ts";
 import type { ToolResult } from "../run/types.ts";
 import {
   ConnectorGrantDenied,
@@ -39,6 +40,15 @@ import {
 } from "./route.ts";
 
 export function mapOrchestratorErrorToToolResult(
+  err: unknown,
+  namespacedName: string,
+  pluginGuidance?: string | null,
+): ToolResult {
+  // The wall's refusal ran no tool, and is marked so (`src/run/gate-refusal.ts`).
+  return gateRefusal(orchestratorRefusal(err, namespacedName, pluginGuidance));
+}
+
+function orchestratorRefusal(
   err: unknown,
   namespacedName: string,
   pluginGuidance?: string | null,

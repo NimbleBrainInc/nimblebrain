@@ -1,5 +1,6 @@
 import { LIFECYCLE_EVENTS, type LifecycleBinding } from "../lifecycle/types.ts";
 import { textContent } from "../run/content-helpers.ts";
+import { gateRefusal } from "../run/gate-refusal.ts";
 import type { ToolResult } from "../run/types.ts";
 
 /**
@@ -37,7 +38,7 @@ export function isHostOnlyTool(lifecycle: LifecycleBinding | undefined, toolName
  * none and a model reading it should not go looking.
  */
 export function hostOnlyToolDenial(serverName: string, toolName: string): ToolResult {
-  return {
+  return gateRefusal({
     content: textContent(
       `"${serverName}__${toolName}" is called by the host when the connector is installed or removed. It cannot be called directly.`,
     ),
@@ -47,5 +48,5 @@ export function hostOnlyToolDenial(serverName: string, toolName: string): ToolRe
       connector: serverName,
       tool: toolName,
     },
-  };
+  });
 }

@@ -44,15 +44,73 @@ describe("findDispatches", () => {
     });
   }
 
+  // A reference handed on is called somewhere, so it counts where it is taken.
+  for (const reference of [
+    "const run = source.execute;",
+    "const run = source.execute.bind(source);",
+    "pool.map(source.execute);",
+    "(source.execute as Run)(name, input);",
+    "source.execute!(name, input);",
+    '(0, source.execute)("t", {});',
+    'source["execute"]("t", {});',
+    "const { execute } = source;",
+    "const { execute: run } = source;",
+    "const { startToolAsTask } = taskAware;",
+    'const { "execute": run } = source;',
+    'const { ["execute"]: run } = source;',
+    "({ execute } = source);",
+    "({ execute: run } = source);",
+    "({ callTool } = client);",
+    "({ wire: { callTool } } = clients);",
+    "for ({ execute } of sources) {}",
+    "[{ execute }] = sources;",
+  ]) {
+    test(`finds \`${reference}\``, () => {
+      expect(lines(reference)).toEqual([1]);
+    });
+  }
+
+  test("finds a call sent to a server on the wire", () => {
+    const text = [
+      "const a = await client.callTool({ name, arguments: input });",
+      "const b = taskClient.callToolStream({ name, arguments: input });",
+    ].join("\n");
+    expect(lines(text)).toEqual([1, 2]);
+  });
+
+  // Text between tags is not code. Read as plain TypeScript, line 1 would count.
+  test("reads a .tsx file as one", () => {
+    const text = ["export const Run = () => <p>source.execute()", "  {other.callTool()}</p>;"].join(
+      "\n",
+    );
+    expect(findDispatches("src/x.tsx", text).map((site) => site.line)).toEqual([2]);
+  });
+
   test("ignores a mention in a comment, a method's own definition and another method", () => {
     const text = [
       "// `source.execute(...)` runs the tool.",
       "class S { async execute(name: string) { return name; } }",
       "const tools = await source.tools();",
       "const run = execute(call);",
+      "const source = { execute: run, callTool: run };",
+      "const { tools: listed } = source;",
     ].join("\n");
     expect(lines(text)).toEqual([]);
   });
+
+  // The name written is a local one, or the key is another's.
+  for (const other of [
+    "const { ...execute } = source;",
+    "({ ...execute } = source);",
+    "const { run: execute } = source;",
+    "({ run: execute } = source);",
+    "const [execute] = sources;",
+    "source = { execute: run };",
+  ]) {
+    test(`ignores \`${other}\``, () => {
+      expect(lines(other)).toEqual([]);
+    });
+  }
 });
 
 describe("scan", () => {
@@ -73,6 +131,8 @@ describe("scan", () => {
     );
     plant("src/new-door.ts", "export const a = (s) => s.startToolAsTask('t', {}, {});\n");
     plant("src/quiet.ts", "export const a = 1;\n");
+    plant("src/view.tsx", "export const a = (s) => s.execute('t', {});\n");
+    plant("src/wire.mts", "export const a = (c) => c.callTool({ name: 't' });\n");
 
     const { violations } = await scan(root, {
       "src/door.ts": { calls: 1 },
@@ -83,6 +143,8 @@ describe("scan", () => {
       ["src/gone.ts", 0, 2],
       ["src/grew.ts", 2, 1],
       ["src/new-door.ts", 1, 0],
+      ["src/view.tsx", 1, 0],
+      ["src/wire.mts", 1, 0],
     ]);
   });
 

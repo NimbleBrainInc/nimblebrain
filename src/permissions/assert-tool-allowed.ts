@@ -1,4 +1,5 @@
 import { textContent } from "../run/content-helpers.ts";
+import { gateRefusal } from "../run/gate-refusal.ts";
 import type { ToolResult } from "../run/types.ts";
 import { isDisallowed, type PermissionOwner, type PermissionStore } from "./permission-store.ts";
 
@@ -32,7 +33,7 @@ export async function assertToolAllowed(
 ): Promise<ToolResult | null> {
   const policy = await permissionStore.get(owner, serverName, toolName);
   if (!isDisallowed(policy)) return null;
-  return {
+  return gateRefusal({
     content: textContent(
       `Tool "${serverName}__${toolName}" is disabled by policy. Adjust it on the plugin's page under Plugins.`,
     ),
@@ -43,5 +44,5 @@ export async function assertToolAllowed(
       tool: toolName,
       scope: owner.scope,
     },
-  };
+  });
 }

@@ -48,6 +48,7 @@
 
 import type { UserIdentity } from "../identity/provider.ts";
 import type { UnattendedDispatchClassification } from "../run/event-fields.ts";
+import { isGateRefusal } from "../run/gate-refusal.ts";
 import type { EventSink, ToolResult } from "../run/types.ts";
 import { IdentityToolRouter } from "../runtime/identity-tool-router.ts";
 import { runWithRequestContext } from "../runtime/request-context.ts";
@@ -283,15 +284,19 @@ export async function dispatchUnattended(
 }
 
 /**
- * Turn what came back into an outcome, reading the door's OWN structured
- * errors — `mapOrchestratorErrorToToolResult`'s `reason` discriminator,
+ * Turn what came back into an outcome, reading the gates' OWN refusals — the
+ * objects they built (`isGateRefusal`), by their codes:
+ * `mapOrchestratorErrorToToolResult`'s `reason` discriminator,
  * `assertToolAllowed`'s `tool_permission_denied`, the connector gate's
- * `workspace_admin_required` and `host_only_tool`, and `permission_denied`,
- * which a kernel tool's stated requirement and its handler both answer —
- * never the message text.
+ * `workspace_admin_required` and `host_only_tool`, and the `permission_denied`
+ * of a kernel tool's stated requirement. Never the message text, and never a
+ * code in a tool's own answer.
  */
 function classify(result: ToolResult): UnattendedDispatchResult {
   if (!result.isError) return { outcome: "ok", result };
+  // Only a result a gate built is read as a refusal. A tool's answer can carry
+  // any code, a gate's included, and a tool that answered did run.
+  if (!isGateRefusal(result)) return toolError(result);
 
   const mapped = CLASSIFICATION_BY_REASON[refusalReason(result) ?? ""];
   if (mapped) {
@@ -305,8 +310,8 @@ function classify(result: ToolResult): UnattendedDispatchResult {
   ) {
     return { outcome: "denied", classification: refusal, error: resultText(result) };
   }
-  // The principal lacks a permission the tool needs. Retrying changes nothing
-  // until their role does, so it is a gate's refusal and not a tool failure.
+  // The principal lacks a permission a kernel tool states it needs. Retrying
+  // changes nothing until their role does.
   if (refusal === "permission_denied") {
     return {
       outcome: "denied",
@@ -314,8 +319,14 @@ function classify(result: ToolResult): UnattendedDispatchResult {
       error: resultText(result),
     };
   }
-  // The tool ran and reported failure. The result rides along: a caller
-  // deciding whether to retry needs what the tool actually said.
+  return toolError(result);
+}
+
+/**
+ * The tool ran and reported failure. The result rides along: a caller deciding
+ * whether to retry needs what the tool actually said.
+ */
+function toolError(result: ToolResult): UnattendedDispatchResult {
   return { outcome: "error", classification: "tool_error", error: resultText(result), result };
 }
 

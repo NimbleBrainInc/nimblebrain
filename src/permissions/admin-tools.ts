@@ -5,6 +5,7 @@ import type { UserIdentity } from "../identity/provider.ts";
 import { LIFECYCLE_EVENTS, type LifecycleBinding } from "../lifecycle/types.ts";
 import { log } from "../observability/log.ts";
 import { textContent } from "../run/content-helpers.ts";
+import { gateRefusal } from "../run/gate-refusal.ts";
 import type { ToolResult } from "../run/types.ts";
 import { summarizeToolNames } from "../tools/connector-surface.ts";
 import type { Tool } from "../tools/types.ts";
@@ -243,7 +244,7 @@ function resolveLocalRef(root: unknown, ref: string): unknown {
  * tool, because there is none and a model reading it should not go looking.
  */
 export function adminToolDenial(serverName: string, toolName: string): ToolResult {
-  return {
+  return gateRefusal({
     content: textContent(
       `Only a workspace admin can use "${serverName}__${toolName}". Ask a workspace admin to make this change.`,
     ),
@@ -253,7 +254,7 @@ export function adminToolDenial(serverName: string, toolName: string): ToolResul
       connector: serverName,
       tool: toolName,
     },
-  };
+  });
 }
 
 /**

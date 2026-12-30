@@ -442,6 +442,54 @@ describe("what a door refuses before the handler runs", () => {
     }
   });
 
+  // One answer is asked in the workspace the call is made in, so a tool that
+  // states one must act there and nowhere else: it takes no workspace to act on.
+  test("a tool with one answer about a workspace takes no workspace argument", async () => {
+    let checked = 0;
+    for (const source of sources) {
+      for (const tool of await source.tools()) {
+        const requires = declared(tool.name);
+        if (typeof requires !== "string") continue;
+        if (["caller", "org-admin", "nobody"].includes(requires)) continue;
+        const properties = (tool.inputSchema.properties ?? {}) as Record<string, unknown>;
+        expect(Object.keys(properties), tool.name).not.toContain("workspaceId");
+        expect(Object.keys(properties), tool.name).not.toContain("wsId");
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+  });
+
+  // No kernel tool states these as its one answer, so they are asked here.
+  test("one answer no caller meets, and one an org admin meets with no seat", () => {
+    const member = { id: "member", orgRole: "member" } as const;
+    const orgAdmin = { id: "outsider", orgRole: "admin" } as const;
+    expect(refusedAtDoor("nobody", orgAdmin, DOOR_WS)).toEqual(["nobody"]);
+    expect(refusedAtDoor("nobody", null, DOOR_WS)).toEqual(["nobody"]);
+
+    for (const requirement of ["org-admin-or-manage", "org-admin-or-seat"] as const) {
+      // Known to be an org admin: met with no seat.
+      expect(refusedAtDoor(requirement, orgAdmin, DOOR_WS), requirement).toBeNull();
+      // Known by id alone: an org admin cannot be ruled out, so the handler asks.
+      expect(refusedAtDoor(requirement, { id: "outsider" }, DOOR_WS), requirement).toBeNull();
+    }
+    // Known not to be an org admin, and no role here that manages.
+    expect(refusedAtDoor("org-admin-or-manage", member, DOOR_WS)).toEqual(["org-admin-or-manage"]);
+    expect(refusedAtDoor("org-admin-or-seat", member, DOOR_WS)).toBeNull();
+    expect(
+      refusedAtDoor("org-admin-or-seat", { id: "outsider", orgRole: "member" }, DOOR_WS),
+    ).toEqual(["org-admin-or-seat"]);
+  });
+
+  test("an action named for something every object has picks no row", () => {
+    const requires = declared("nb__manage_workspaces");
+    const member = { id: "member", orgRole: "member" } as const;
+    for (const action of ["constructor", "toString", "__proto__", "hasOwnProperty", "valueOf"]) {
+      // Read as an action the table lacks: the whole table is asked.
+      expect(refusedAtDoor(requires, member, DOOR_WS, action), action).toBeNull();
+    }
+  });
+
   test("the refusal says what the permission allows and names no role", () => {
     const refusal = kernelToolDenial("hooks", "list_webhooks", ["workspace:manage"]);
     expect(refusal.isError).toBe(true);

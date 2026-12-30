@@ -344,11 +344,16 @@ today, so the gap would show only for a tool whose handler relies on the door.
 A list of the places that hand a call to a source is short enough to read in
 review, and a new entry is a decision someone makes on purpose.
 
-**Detection.** `check:tool-dispatch` (in `verify:static`) counts every
-`.execute(...)` and `.startToolAsTask(...)` call under `src/` and fails when a
-file not in its table makes one or a listed file's count moves. Matching is
-syntactic, so a call of the same spelling that is not a tool call (a run on an
-agent runtime) is listed with that as its kind.
+**Detection.** `check:tool-dispatch` (in `verify:static`) counts, under `src/`,
+every place the code reaches `execute`, `startToolAsTask`, or the wire-level
+`callTool` and `callToolStream`: `x.execute`, `x["execute"]` and
+`const { execute } = x`, called on the spot or not. It fails when a file not
+in its table reaches one or a listed file's count moves. Matching is
+syntactic, so a place of the same spelling that is not a tool call (a run on an
+agent runtime) is listed with that as its kind. It cannot see a method reached
+by a computed name, the callers of a wrapper, or one dispatch swapped for
+another in a listed file; the count prompts a reviewer to look and proves
+nothing by itself.
 
 **Override.** Add the file to `DISPATCHERS` with its kind and reason, or raise
 its count, in the PR that adds the call. For a door, ask the decision first.
