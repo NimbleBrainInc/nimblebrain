@@ -5,6 +5,7 @@
 ### Fixed
 
 - Creating a user under WorkOS adds them to the organization in the role picked and lists them at once, so they can sign in and be added to a workspace; a refusal shows WorkOS's reason ([docs](https://docs.nimblebrain.ai/using/users/#managing-users)).
+- Updating, reinstalling, or uninstalling a workspace plugin immediately reconciles its connectors' live host UI placements and refreshes open web shells without a restart ([#2603](https://github.com/NimbleBrainInc/nimblebrain/issues/2603)).
 
 ## [0.105.0] - 2026-12-30
 

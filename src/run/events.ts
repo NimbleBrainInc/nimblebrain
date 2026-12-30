@@ -525,7 +525,7 @@ export const ConnectorUninstalledPayload = Type.Object({
 });
 export type ConnectorUninstalledPayload = Static<typeof ConnectorUninstalledPayload>;
 
-/** A workspace's UI placements changed outside an install or uninstall (a catalog refresh). */
+/** A workspace's UI placements changed outside a connector install or uninstall (a catalog refresh or an installed plugin's record change). */
 export const PlacementsChangedPayload = Type.Object({
   wsId: Type.String(),
 });
