@@ -19,6 +19,8 @@
 //   8. The list is newest first in pages: "Load older" continues below the
 //      oldest row, a link to an older item pages down to it, and the count of
 //      unread items needing attention covers the whole inbox.
+//      "Mark all" covers every match on every page, up to the newest item
+//      read, and asks first when that reaches past the rows on screen.
 //   9. A level is urgency, not tone: only an urgent row is marked on screen,
 //      and a screen reader is told the level of every other row.
 //
@@ -63,6 +65,7 @@ mock.module("../api/client", () => ({
     const out = {
       notifications: matching.slice(0, limit),
       unread: 0,
+      unreadMatching: matching.filter((n) => !n.readAt).length,
       hasMore: matching.length > limit,
     };
     return { content: [{ type: "text", text: JSON.stringify(out) }] };
@@ -138,6 +141,12 @@ function LiveNotifications({ children }: { children: React.ReactNode }) {
       );
       setRevision((r) => r + 1);
     },
+    markMatchingRead: async ({ through }) => {
+      listed = listed.map((n) =>
+        n.seq <= through ? { ...n, readAt: "2026-09-01T19:00:00.000Z" } : n,
+      );
+      setRevision((r) => r + 1);
+    },
   };
   return React.createElement(NotificationsContext.Provider, { value }, children);
 }
@@ -173,6 +182,7 @@ async function mount(
     revision: 0,
     refresh: () => {},
     markRead,
+    markMatchingRead: async () => {},
     ...over,
   };
   const routes = React.createElement(
@@ -638,12 +648,90 @@ describe("a row read under the Unread filter", () => {
 });
 
 describe("mark all read", () => {
-  test("says it marks only what is shown when the inbox holds more unread", async () => {
-    const { container } = await mount({ items: [item()], unread: 140 });
-    const button = Array.from(container.querySelectorAll("button")).find((b) =>
-      (b.textContent ?? "").startsWith("Mark"),
+  const unreadItems = (n: number) =>
+    Array.from({ length: n }, (_, i) =>
+      item({ id: `a:${i + 1}`, seq: i + 1, level: "attention", title: `item ${i + 1}` }),
     );
-    expect(button?.textContent).toBe("Mark shown read");
+  // The dialog renders in a portal, so buttons are looked up in the document.
+  const button = (label: string) =>
+    Array.from(document.querySelectorAll("button")).find((b) => b.textContent === label);
+  const click = (label: string) =>
+    act(async () => {
+      const found = button(label);
+      if (!found) throw new Error(`no button "${label}"`);
+      found.click();
+    });
+  const dialog = () => document.querySelector('[role="dialog"]');
+  const marker = () => mock<NotificationsValue["markMatchingRead"]>(async (_matching) => undefined);
+
+  test("marks without asking when every match is on screen", async () => {
+    const markMatchingRead = marker();
+    await mount({ items: unreadItems(3), markMatchingRead });
+    await click("Mark all 3 read");
+    expect(dialog()).toBeNull();
+    expect(markMatchingRead.mock.calls).toEqual([[{ through: 3 }]]);
+  });
+
+  test("asks first when matches are not loaded, and Cancel marks nothing", async () => {
+    const markMatchingRead = marker();
+    await mount({ items: unreadItems(140), markMatchingRead });
+    await click("Mark all 140 read");
+    expect(dialog()?.textContent).toContain("Mark 140 notifications read?");
+    expect(dialog()?.textContent).toContain("everyone in this workspace");
+    await click("Cancel");
+    expect(markMatchingRead).not.toHaveBeenCalled();
+  });
+
+  test("confirming sends the filters and the newest item read as the cutoff", async () => {
+    const markMatchingRead = marker();
+    const { container } = await mount(
+      { items: unreadItems(140), unread: 200, markMatchingRead },
+      [],
+      "/w/ws-outbound/notifications?status=unread&level=attention&app=acme&q=item",
+    );
+    expect(container.textContent).toContain("140 unread matching · 200 in total");
+    await click("Mark all 140 read");
+    expect(dialog()?.textContent).toContain("matching your filters");
+    await click("Mark 140 read");
+    expect(markMatchingRead.mock.calls).toEqual([
+      [{ through: 140, level: "attention", source: "acme", query: "item" }],
+    ]);
+  });
+
+  test("empties the Unread view, past the rows that were loaded", async () => {
+    const { container } = await mount(
+      { items: unreadItems(140) },
+      [],
+      "/w/ws-outbound/notifications?status=unread",
+      { live: true },
+    );
+    await click("Mark all 140 read");
+    await click("Mark 140 read");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(rows(container)).toHaveLength(0);
+    expect(container.textContent).toContain("Nothing matches these filters.");
+  });
+
+  test("a failure is shown and leaves the rows unread", async () => {
+    const markMatchingRead = mock(async () => {
+      throw new Error("the inbox is unavailable");
+    });
+    const { container } = await mount({ items: unreadItems(3), markMatchingRead });
+    await click("Mark all 3 read");
+    expect(container.textContent).toContain("the inbox is unavailable");
+    expect(button("Mark all 3 read")).toBeDefined();
+  });
+
+  test("a failure behind the dialog is shown in it", async () => {
+    const markMatchingRead = mock(async () => {
+      throw new Error("the inbox is unavailable");
+    });
+    await mount({ items: unreadItems(140), markMatchingRead });
+    await click("Mark all 140 read");
+    await click("Mark 140 read");
+    expect(dialog()?.textContent).toContain("the inbox is unavailable");
   });
 });
 

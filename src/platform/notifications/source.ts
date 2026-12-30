@@ -82,8 +82,11 @@ const LIST_DESCRIPTION =
   "and no cross-workspace listing.";
 
 const MARK_READ_DESCRIPTION =
-  "Mark notifications read by id, as returned by `notifications__list`. Ids that name nothing " +
-  "in the current workspace are reported as skipped rather than failing the call.";
+  "Mark notifications read, for everyone in the current workspace. Pass `ids` for particular " +
+  "items, as returned by `notifications__list`; ids that name nothing in the current workspace " +
+  "are reported as skipped rather than failing the call. Pass `matching` to mark every unread " +
+  "item a list's filters cover, however many pages, up to the `cursor` that list returned; it " +
+  "answers with a count.";
 
 /**
  * Why the three settings tools are app-only (`ui.visibility: ["app"]`).
@@ -120,6 +123,13 @@ const SET_ROUTES_DESCRIPTION =
   "and minimum level, and delivers to a tool installed in this workspace or to one of your " +
   "tasks. The route's author is stamped from the authenticated identity — it is the " +
   "principal the route dispatches under and cannot be supplied. Workspace admin only.";
+
+/** Refuse a `since` that is not an instant, rather than read it as no filter. */
+function assertInstant(since: string | undefined): void {
+  if (since !== undefined && Number.isNaN(Date.parse(since))) {
+    throw new Error(`"since" is not an ISO 8601 instant: ${since}`);
+  }
+}
 
 /** The tool's arguments as store filters, leaving out what the caller left out. */
 function listOptionsFrom(args: NotificationsListInput): NotificationListOptions {
@@ -363,15 +373,16 @@ export function createNotificationsSource(runtime: Runtime, eventSink: EventSink
       inputSchema: NotificationsListInput,
       outputSchema: NotificationsListOutput,
       handler: withErrorHandling((args: NotificationsListInput): NotificationsListOutput => {
-        if (args.since !== undefined && Number.isNaN(Date.parse(args.since))) {
-          throw new Error(`"since" is not an ISO 8601 instant: ${args.since}`);
-        }
+        assertInstant(args.since);
         const store = currentStore();
-        const { items, unread, hasMore } = store.listWithUnread(listOptionsFrom(args));
+        const { items, unread, unreadMatching, hasMore } = store.listWithUnread(
+          listOptionsFrom(args),
+        );
         const notifications = items.map(toNotificationView);
         return {
           notifications,
           unread,
+          unreadMatching,
           hasMore,
           ...(notifications.length > 0
             ? { cursor: Math.max(...notifications.map((n) => n.seq)) }
@@ -387,29 +398,32 @@ export function createNotificationsSource(runtime: Runtime, eventSink: EventSink
       outputSchema: NotificationsMarkReadOutput,
       handler: withErrorHandling(
         (input: NotificationsMarkReadInput): NotificationsMarkReadOutput => {
-          const { ids } = input;
-          const refs: NotificationRef[] = [];
-          for (const id of ids) {
-            const ref = parseNotificationId(id);
-            if (ref) refs.push(ref);
+          const { ids, matching } = input;
+          if ((ids === undefined) === (matching === undefined)) {
+            throw new Error('Pass exactly one of "ids" and "matching".');
           }
           // Read state is shared across the workspace, so the caller's identity
           // is recorded rather than used as a partition key: the row says who
           // cleared it, and a second member marking it again changes nothing.
-          const marked = new Set(
-            currentStore()
-              .markRead(
-                refs,
-                runtime.resolveRequestUserId(runtime.getCurrentIdentity() ?? undefined),
-              )
-              .map(notificationId),
-          );
+          const readBy = runtime.resolveRequestUserId(runtime.getCurrentIdentity() ?? undefined);
+          if (matching) {
+            assertInstant(matching.since);
+            return { markedCount: currentStore().markMatchingRead(matching, readBy).length };
+          }
+          const named = ids ?? [];
+          const refs: NotificationRef[] = [];
+          for (const id of named) {
+            const ref = parseNotificationId(id);
+            if (ref) refs.push(ref);
+          }
+          const marked = new Set(currentStore().markRead(refs, readBy).map(notificationId));
           return {
+            markedCount: marked.size,
             // A malformed id never became a ref, so it is already in the
             // complement — `skipped` is every id the store did not just change,
             // whatever the reason.
             marked: [...marked],
-            skipped: ids.filter((id) => !marked.has(id)),
+            skipped: named.filter((id) => !marked.has(id)),
           };
         },
       ),

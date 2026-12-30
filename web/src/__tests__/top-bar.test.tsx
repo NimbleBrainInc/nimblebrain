@@ -107,7 +107,13 @@ const ACME: WorkspaceInfo = {
 };
 
 function inbox(unread: number): NotificationsValue {
-  return { unread, revision: 0, refresh: () => {}, markRead: async () => {} };
+  return {
+    unread,
+    revision: 0,
+    refresh: () => {},
+    markRead: async () => {},
+    markMatchingRead: async () => {},
+  };
 }
 
 async function mountBar(

@@ -82,6 +82,7 @@ async function openPreview(
     revision: 0,
     refresh: () => {},
     markRead,
+    markMatchingRead: async () => {},
   };
   container = document.createElement("div");
   document.body.appendChild(container);

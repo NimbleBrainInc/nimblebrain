@@ -231,6 +231,40 @@ describe("markRead", () => {
   });
 });
 
+describe("markMatchingRead", () => {
+  test("marks every match past a page, and announces once", () => {
+    const sink = new CapturingSink();
+    const store = storeFor(WS_A, sink);
+    for (let i = 0; i < 130; i++) store.append("acme", envelope({ eventId: `a${i}` }));
+    store.append("beta", envelope({ eventId: "b1" }));
+
+    expect(store.markMatchingRead({ through: 1000, source: "acme" }, "usr_1").length).toBe(130);
+    expect(store.unreadCount()).toBe(1);
+    expect(store.get("acme", "a0")?.readBy).toBe("usr_1");
+    expect(sink.events.filter((e) => e.type === "notification.read").length).toBe(1);
+  });
+
+  test("leaves what arrived after the cutoff unread", () => {
+    const store = storeFor(WS_A);
+    for (const id of ["e1", "e2", "e3"]) store.append("acme", envelope({ eventId: id }));
+    store.markMatchingRead({ through: 2 });
+    expect(store.list({ unreadOnly: true }).map((i) => i.envelope.eventId)).toEqual(["e3"]);
+  });
+
+  test("marks exactly what a list with the same filters counts", () => {
+    const store = storeFor(WS_A);
+    store.append("acme", envelope({ eventId: "e1" }));
+    store.append("acme", envelope({ eventId: "e2", ...URGENT }));
+    store.append("acme", envelope({ eventId: "e3", ...URGENT }));
+    store.markRead([{ source: "acme", eventId: "e3" }]);
+    // The page window narrows the page, never the count.
+    const listed = store.listWithUnread({ level: "attention", before: 2, limit: 1 });
+    expect(listed).toMatchObject({ items: [], unread: 2, unreadMatching: 1, hasMore: false });
+    const changed = store.markMatchingRead({ through: 3, level: "attention" });
+    expect(changed.map((i) => i.envelope.eventId)).toEqual(["e2"]);
+  });
+});
+
 /** An envelope's presentation block at the top of the level vocabulary. */
 const URGENT = { _meta: { "ai.nimblebrain/notification": { level: "urgent", title: "A reply" } } };
 

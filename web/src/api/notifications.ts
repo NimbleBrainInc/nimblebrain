@@ -14,6 +14,7 @@
 import type {
   NotificationsListInput,
   NotificationsListOutput,
+  NotificationsMarkReadMatching,
   NotificationsMarkReadOutput,
   NotificationsSendTestInput,
   NotificationsSendTestOutput,
@@ -38,6 +39,7 @@ export type {
   NotificationRouteView,
   NotificationSourceView,
   NotificationsListInput,
+  NotificationsMarkReadMatching,
   NotificationsSendTestOutput,
   NotificationsSettingsOutput,
   NotificationView,
@@ -58,6 +60,16 @@ export async function markNotificationsRead(
 ): Promise<NotificationsMarkReadOutput> {
   return parseToolResult<NotificationsMarkReadOutput>(
     await callTool("notifications", "mark_read", { ids }, { workspaceId }),
+  );
+}
+
+/** Mark every unread item these filters match, on any page, up to `through`. */
+export async function markMatchingNotificationsRead(
+  matching: NotificationsMarkReadMatching,
+  workspaceId?: string,
+): Promise<NotificationsMarkReadOutput> {
+  return parseToolResult<NotificationsMarkReadOutput>(
+    await callTool("notifications", "mark_read", { matching }, { workspaceId }),
   );
 }
 

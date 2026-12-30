@@ -93,16 +93,41 @@ export const NotificationsListInput = Type.Object({
 });
 export type NotificationsListInput = Static<typeof NotificationsListInput>;
 
-export const NotificationsMarkReadInput = Type.Object(
-  {
-    ids: Type.Array(Type.String({ minLength: 3, maxLength: 512 }), {
+/**
+ * Every unread item a list's filters cover, however many pages that is. The
+ * filters are `NotificationsListInput`'s own, so the two cannot come to mean
+ * different things.
+ */
+export const NotificationsMarkReadMatching = Type.Object({
+  /**
+   * Required: read state is shared, so a mark by filter stops at what the
+   * caller has seen rather than clearing an item that arrived a moment before.
+   */
+  through: Type.Number({
+    minimum: 0,
+    description:
+      "Only items with a `seq` at or below this. Pass the `cursor` from a newest-first " +
+      "`notifications__list` with the same filters, so nothing that arrived since is marked.",
+  }),
+  level: NotificationsListInput.properties.level,
+  source: NotificationsListInput.properties.source,
+  since: NotificationsListInput.properties.since,
+  query: NotificationsListInput.properties.query,
+});
+export type NotificationsMarkReadMatching = Static<typeof NotificationsMarkReadMatching>;
+
+export const NotificationsMarkReadInput = Type.Object({
+  ids: Type.Optional(
+    Type.Array(Type.String({ minLength: 3, maxLength: 512 }), {
       minItems: 1,
       maxItems: NOTIFICATION_LIST_MAX_LIMIT,
-      description: "Notification ids, exactly as `notifications__list` returned them.",
+      description:
+        "Notification ids, exactly as `notifications__list` returned them. Pass this or " +
+        "`matching`, not both.",
     }),
-  },
-  { required: ["ids"] },
-);
+  ),
+  matching: Type.Optional(NotificationsMarkReadMatching),
+});
 export type NotificationsMarkReadInput = Static<typeof NotificationsMarkReadInput>;
 
 // -- Output schemas (AGENTS.md 2.1) ---------------------------------------
@@ -269,6 +294,12 @@ export const NotificationsListOutput = Type.Object({
    */
   unread: Type.Number(),
   /**
+   * Unread items these filters match across the whole inbox, not just this
+   * page: `before`, `after` and `limit` do not narrow it. What
+   * `notifications__mark_read` with the same filters would mark.
+   */
+  unreadMatching: Type.Number(),
+  /**
    * Whether more items match these filters beyond this page, in the direction
    * it was read. Newest first, that means a `before` read would return more.
    */
@@ -284,13 +315,19 @@ export const NotificationsListOutput = Type.Object({
 export type NotificationsListOutput = Static<typeof NotificationsListOutput>;
 
 export const NotificationsMarkReadOutput = Type.Object({
-  /** Ids that were unread in this workspace and are now read. */
-  marked: Type.Array(Type.String()),
+  /** How many items were unread in this workspace and are now read. */
+  markedCount: Type.Number(),
+  /**
+   * Which ones, when the call named `ids`. A mark by filter answers with the
+   * count alone: it can cover thousands of items, and the caller named none.
+   */
+  marked: Type.Optional(Type.Array(Type.String())),
   /**
    * Ids that named nothing markable here — unknown, already read, malformed,
-   * or belonging to another workspace, which this session cannot reach.
+   * or belonging to another workspace, which this session cannot reach. Absent
+   * for a mark by filter.
    */
-  skipped: Type.Array(Type.String()),
+  skipped: Type.Optional(Type.Array(Type.String())),
 });
 export type NotificationsMarkReadOutput = Static<typeof NotificationsMarkReadOutput>;
 
