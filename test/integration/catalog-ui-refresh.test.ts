@@ -1087,6 +1087,7 @@ ${lines}`;
     });
     const wsB = await store.create("Unrelated Retry Workspace");
     const wsC = await store.create("Unrelated Idle Workspace");
+    const wsD = await store.create("Second Unrelated Idle Workspace");
     await store.update(wsB.id, {
       connectors: [
         {
@@ -1099,6 +1100,9 @@ ${lines}`;
       ],
     });
     await store.update(wsC.id, {
+      connectors: [connectorRef([mainPlacement])],
+    });
+    await store.update(wsD.id, {
       connectors: [connectorRef([mainPlacement])],
     });
 
@@ -1171,34 +1175,58 @@ ${lines}`;
         const readWsIds = getSpy.mock.calls.map(([id]) => id);
         expect(readWsIds).not.toContain(wsB.id);
         expect(readWsIds).not.toContain(wsC.id);
+        expect(readWsIds).not.toContain(wsD.id);
         expect(plainFetches).toBe(plainFetchesBefore);
         expect(Reflect.get(runtime, "_uiReconcileRetryAt")).toBe(retryBeforeUpdate);
 
-        // Queueing a scoped reconcile while a global refresh is in flight serializes behind it
-        // and runs only the queued workspace on the follow-up pass.
-        getSpy.mockClear();
         const origGet = WorkspaceStore.prototype.get.bind(runtime.getWorkspaceStore());
-        const pausedOnWsB = Promise.withResolvers<void>();
-        const releaseWsB = Promise.withResolvers<void>();
-        let heldOnce = false;
-        getSpy.mockImplementation(async (id: string) => {
-          if (id === wsB.id && !heldOnce) {
-            heldOnce = true;
-            pausedOnWsB.resolve();
-            await releaseWsB.promise;
-          }
-          return origGet(id);
-        });
-        const globalPass = runtime.reconcileCatalogUi();
-        await pausedOnWsB.promise;
-        const queuedScoped = runtime.reconcileCatalogUi(wsA.id);
-        expect(queuedScoped).toBe(globalPass);
-        releaseWsB.resolve();
-        await queuedScoped;
         const countReads = (id: string) => getSpy.mock.calls.filter(([ws]) => ws === id).length;
+        const holdFirstRead = (targetWsId: string) => {
+          const paused = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
+          let held = false;
+          getSpy.mockImplementation(async (id: string) => {
+            if (id === targetWsId && !held) {
+              held = true;
+              paused.resolve();
+              await release.promise;
+            }
+            return origGet(id);
+          });
+          return { paused: paused.promise, release: () => release.resolve() };
+        };
+
+        // Queueing multiple distinct scoped workspaces (plus a duplicate) behind an in-flight
+        // global pass retains every distinct workspace and coalesces duplicates into one pass.
+        getSpy.mockClear();
+        const holdB = holdFirstRead(wsB.id);
+        const globalPass = runtime.reconcileCatalogUi();
+        await holdB.paused;
+        expect(runtime.reconcileCatalogUi(wsA.id)).toBe(globalPass);
+        expect(runtime.reconcileCatalogUi(wsC.id)).toBe(globalPass);
+        expect(runtime.reconcileCatalogUi(wsA.id)).toBe(globalPass);
+        holdB.release();
+        await globalPass;
+        expect(countReads(wsA.id)).toBe(4);
+        expect(countReads(wsB.id)).toBe(2);
+        expect(countReads(wsC.id)).toBe(4);
+        expect(countReads(wsD.id)).toBe(2);
+
+        // Queueing a global refresh behind an in-flight scoped pass supersedes previously
+        // queued workspaces and is not downgraded by later scoped requests, so idle wsD runs.
+        getSpy.mockClear();
+        const holdA = holdFirstRead(wsA.id);
+        const scopedPass = runtime.reconcileCatalogUi(wsA.id);
+        await holdA.paused;
+        expect(runtime.reconcileCatalogUi(wsB.id)).toBe(scopedPass);
+        expect(runtime.reconcileCatalogUi()).toBe(scopedPass);
+        expect(runtime.reconcileCatalogUi(wsC.id)).toBe(scopedPass);
+        holdA.release();
+        await scopedPass;
         expect(countReads(wsA.id)).toBe(4);
         expect(countReads(wsB.id)).toBe(2);
         expect(countReads(wsC.id)).toBe(2);
+        expect(countReads(wsD.id)).toBe(2);
         getSpy.mockImplementation(origGet);
 
         // Uninstalling wsA's only connector leaves wsA with zero instances; the scoped pass
@@ -1209,8 +1237,10 @@ ${lines}`;
           address: "scoped-owned@test",
         });
         expect(removed.isError).toBe(false);
-        expect(getSpy.mock.calls.map(([id]) => id)).not.toContain(wsB.id);
-        expect(getSpy.mock.calls.map(([id]) => id)).not.toContain(wsC.id);
+        const uninstallReadWsIds = getSpy.mock.calls.map(([id]) => id);
+        expect(uninstallReadWsIds).not.toContain(wsB.id);
+        expect(uninstallReadWsIds).not.toContain(wsC.id);
+        expect(uninstallReadWsIds).not.toContain(wsD.id);
         expect(Reflect.get(runtime, "_uiReconcileRetryAt")).toBe(retryBeforeUpdate);
       } finally {
         getSpy.mockRestore();
