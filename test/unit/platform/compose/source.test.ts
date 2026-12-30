@@ -122,7 +122,7 @@ function makeRuntime(live: LiveWorkspace = EMPTY_WORKSPACE): Runtime {
     },
     getWorkspaceStore: () => stub<WorkspaceStore>({ get: async () => null }),
     loadConversationSkills: () => live.skills,
-    loadConnectorSkillCandidates: () => [],
+    loadConnectorSkillCandidates: async () => [],
     buildAppsList: async () => live.apps,
     promptPrefsFor: async () => ({ displayName: "", timezone: "UTC", locale: "en-US" }),
   });

@@ -326,11 +326,12 @@ describe("projectPlugins", () => {
     expect(skillsOf("workspace:plugin:other@test")).toEqual([]);
   });
 
-  test("a person's plugin lists its unbound skills, granted here or not, and never a bound one", () => {
-    const mine: InstalledPluginRecord = {
-      ...record("suite@test", ["com.notion/mcp"]),
+  test("a person's plugin lists its unbound skills wherever its owner is, and a bound one where its connection is granted", () => {
+    const suite: InstalledPluginRecord = {
+      ...record("suite@test", ["com.notion/mcp", "app.linear/mcp"]),
       skills: [
         { name: "notion", server: "com.notion/mcp", sha: "1".repeat(64) },
+        { name: "linear", server: "app.linear/mcp", sha: "3".repeat(64) },
         { name: "writing", sha: "2".repeat(64) },
       ],
     };
@@ -338,24 +339,50 @@ describe("projectPlugins", () => {
       ...record("notes@test", []),
       skills: [{ name: "notes", sha: "0".repeat(64) }],
     };
-    const out = projectPlugins(
-      facts({
-        personal: [{ ...ready("com-notion-mcp"), grantedWorkspaces: [OTHER_WS] }],
-        personalRecords: [mine, notes],
-        // The workspace's own bound skill for a connection of the same name.
-        overlays: [{ server: "com-notion-mcp", name: "notion" }],
-        personalPool: [{ name: "plugin:suite@test:writing", description: "Write well" }],
-      }),
-    );
-    expectValid(out);
-    expect(out.plugins.map((p) => [p.id, p.granted, p.skills])).toEqual([
+    const listed = (notionGrants: string[]): unknown => {
+      const out = projectPlugins(
+        facts({
+          personal: [
+            { ...ready("com-notion-mcp"), grantedWorkspaces: notionGrants },
+            { ...ready("app-linear-mcp"), grantedWorkspaces: [OTHER_WS] },
+          ],
+          personalRecords: [suite, notes],
+          // The workspace's own bound skill for a connection of the same name
+          // is the workspace's: the person's is described from their store.
+          overlays: [{ server: "com-notion-mcp", name: "notion", description: "The team's" }],
+          personalOverlays: [
+            { server: "com-notion-mcp", name: "notion", description: "How to use Notion" },
+            { server: "app-linear-mcp", name: "linear", description: "How to use Linear" },
+          ],
+          personalPool: [{ name: "plugin:suite@test:writing", description: "Write well" }],
+        }),
+      );
+      expectValid(out);
+      return out.plugins.map((p) => [p.id, p.granted, p.skills]);
+    };
+    const writing = { name: "writing", description: "Write well", kind: "unbound" };
+    // Nothing of it needs a grant, so it acts here.
+    const skillOnly = ["person:plugin:notes@test", true, [{ name: "notes", kind: "unbound" }]];
+
+    // Neither connection is granted here: no bound skill reaches this workspace.
+    expect(listed([OTHER_WS])).toEqual([["person:plugin:suite@test", false, [writing]], skillOnly]);
+
+    // One is: its bound skill does, in the record's order, and the other's does not.
+    expect(listed([WS])).toEqual([
       [
         "person:plugin:suite@test",
         false,
-        [{ name: "writing", description: "Write well", kind: "unbound" }],
+        [
+          {
+            name: "notion",
+            description: "How to use Notion",
+            kind: "overlay",
+            serverName: "com-notion-mcp",
+          },
+          writing,
+        ],
       ],
-      // Nothing of it needs a grant, so it acts here.
-      ["person:plugin:notes@test", true, [{ name: "notes", kind: "unbound" }]],
+      skillOnly,
     ]);
   });
 

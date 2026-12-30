@@ -533,7 +533,8 @@ export interface RunConfig {
 /**
  * A connector-skill overlay considered for surface-once-into-history during a
  * run. The runtime loads these from the workspace's `connector-skills/`
- * candidate store (NOT `/skills`) and hands them to the run via
+ * candidate store (NOT `/skills`), and from the run's own principal's for the
+ * personal connections granted to the workspace, and hands them to the run via
  * {@link RunConfig.connectorSkillCandidates}. They are NEVER composed into
  * the system prompt — the run surfaces a matched candidate into the
  * conversation history exactly once.

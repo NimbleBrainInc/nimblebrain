@@ -57,10 +57,14 @@ export interface SkillRef {
  *
  * A published skill is identified by its server and name together, because
  * connectors conventionally name guidance for its job (`usage`) and collide.
- * A bare name with no server can only be a curated overlay, which the catalog
- * names plainly.
+ * A bare name with no server can only be a curated overlay. The catalog names
+ * a workspace plugin's plainly and the caller's own plugin's under the `my_`
+ * marker its connection's tools carry, so the owner kind is part of the match,
+ * as it is for a tool.
  */
 export function pluginForSkill(ref: SkillRef, plugins: readonly Plugin[]): Plugin | undefined {
+  const personal = ref.name.startsWith(PERSONAL_CONNECTOR_PREFIX);
+  const overlay = personal ? ref.name.slice(PERSONAL_CONNECTOR_PREFIX.length) : ref.name;
   return plugins.find((p) =>
     p.skills.some((s) => {
       if (ref.connector) return s.serverName === ref.connector && s.name === ref.name;
@@ -70,7 +74,7 @@ export function pluginForSkill(ref: SkillRef, plugins: readonly Plugin[]): Plugi
           ref.name === `${CONNECTOR_SKILL_NAME_PREFIX}${s.serverName}:${s.name}`
         );
       }
-      return s.kind === "overlay" && s.name === ref.name;
+      return s.kind === "overlay" && s.name === overlay && (p.owner.kind === "person") === personal;
     }),
   );
 }

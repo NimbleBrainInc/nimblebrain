@@ -50,9 +50,15 @@ function plugin(kind: "workspace" | "person", serverName: string, displayName: s
 
 const WORKSPACE_GMAIL: Plugin = {
   ...plugin("workspace", "gmail", "Team Gmail"),
-  skills: [{ name: "drafting", kind: "published", serverName: "gmail" }],
+  skills: [
+    { name: "drafting", kind: "published", serverName: "gmail" },
+    { name: "gmail", kind: "overlay", serverName: "gmail" },
+  ],
 };
-const PERSONAL_GMAIL = plugin("person", "gmail", "My Gmail");
+const PERSONAL_GMAIL: Plugin = {
+  ...plugin("person", "gmail", "My Gmail"),
+  skills: [{ name: "gmail", kind: "overlay", serverName: "gmail" }],
+};
 const PLUGINS: Plugin[] = [WORKSPACE_GMAIL, PERSONAL_GMAIL];
 
 function byClass(root: Element, cls: string): Element[] {
@@ -207,6 +213,13 @@ describe("plugin labels on tool calls", () => {
     expect(
       await labelsIn(timeline([call("t1", "nb__use_skill", { name: "connector:gmail:drafting" })])),
     ).toEqual([{ name: "Team Gmail", owner: "workspace", yoursTitle: null }]);
+  });
+
+  test("a bound skill is the workspace plugin's by its plain name and the caller's own under my_", async () => {
+    const [shared] = await labelsIn(timeline([call("t1", "nb__use_skill", { name: "gmail" })]));
+    expect(shared).toMatchObject({ name: "Team Gmail", owner: "workspace" });
+    const [own] = await labelsIn(timeline([call("t1", "nb__use_skill", { name: "my_gmail" })]));
+    expect(own).toMatchObject({ name: "My Gmail", owner: "person" });
   });
 });
 

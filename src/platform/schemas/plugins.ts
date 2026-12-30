@@ -96,9 +96,11 @@ export const Plugin = Type.Object({
   /** Its connections here. None for a plugin that brings only skills. */
   servers: Type.Array(PluginServer),
   /**
-   * For a person's plugin, the unbound skills only: they load in every
-   * workspace their owner is in, granted here or not, and a bound one is
-   * delivered only to a workspace's own connection.
+   * The skills that reach the requested workspace. For a person's plugin: an
+   * unbound one loads in every workspace its owner is in, granted here or not,
+   * and a bound (`overlay`) one is delivered by its connection's tools, so it
+   * is listed only where that connection is granted. A person's skills reach
+   * their owner's runs alone.
    */
   skills: Type.Array(PluginSkill),
   apps: Type.Array(PluginApp),

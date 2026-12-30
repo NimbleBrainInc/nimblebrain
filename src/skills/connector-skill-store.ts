@@ -20,7 +20,7 @@ import type { ConnectorSkillCandidate } from "../run/types.ts";
 import { connectorToolAffinity } from "./connector-skills.ts";
 import { parseFrontmatter } from "./frontmatter.ts";
 import { parseSkillFile, parseSkillParts } from "./loader.ts";
-import type { SkillManifest } from "./types.ts";
+import type { Skill, SkillManifest } from "./types.ts";
 import { writeSkill } from "./writer.ts";
 
 /** Workspace subdirectory (sibling of `skills/`) holding materialized overlays. */
@@ -153,17 +153,54 @@ export function readConnectorSkillCandidates(
     // would never dedup (the store drops the empty event). Defense for any
     // empty file that predates the materialize-time guard.
     if (!skill.body.trim()) continue;
-    const affinity = boundAffinity(serverName, skill.manifest.toolAffinity);
-    out.push({
-      name: skill.manifest.name,
-      ...(skill.manifest.description ? { description: skill.manifest.description } : {}),
-      body: skill.body,
-      scope: CONNECTOR_SKILL_SCOPE,
-      toolAffinity: affinity,
-      priority: skill.manifest.priority,
-    });
+    out.push(candidateOf(skill, boundAffinity(serverName, skill.manifest.toolAffinity)));
   }
   return out;
+}
+
+/**
+ * A person's materialized overlays as candidates for one of that person's
+ * runs: those of `granted` alone (the person's connections the run's workspace
+ * is granted), each in the wire form its connection's tools carry in a run.
+ *
+ * A bound skill is guidance for one connection's tools, so it goes where those
+ * tools go. A person's connection reaches a run only as a personal connector,
+ * under a marker that sets its tools apart from a workspace connection of the
+ * same server name; `wire` puts a bare name in that form. It is applied to
+ * each pattern of the skill's tool-affinity, so only the person's own
+ * connection's tools deliver the skill, and to the skill's name, so it shares
+ * none with the workspace's overlay of the same skill: one name is one
+ * delivery, and each of the two governs different tools. A pattern outside its
+ * server's namespace binds nothing here.
+ */
+export function readPersonalConnectorSkillCandidates(
+  connectorSkillsDir: string,
+  granted: readonly string[],
+  wire: (name: string) => string,
+): ConnectorSkillCandidate[] {
+  if (granted.length === 0 || !existsSync(connectorSkillsDir)) return [];
+  const servers = new Set(granted);
+  const out: ConnectorSkillCandidate[] = [];
+  for (const { serverName, skill } of iterConnectorOverlays(connectorSkillsDir)) {
+    if (!servers.has(serverName) || !skill.body.trim()) continue;
+    const affinity = boundAffinity(serverName, skill.manifest.toolAffinity)
+      .filter((pattern) => pattern.startsWith(`${serverName}__`))
+      .map(wire);
+    out.push({ ...candidateOf(skill, affinity), name: wire(skill.manifest.name) });
+  }
+  return out;
+}
+
+/** One materialized overlay as a candidate bound to `toolAffinity`. */
+function candidateOf(skill: Skill, toolAffinity: string[]): ConnectorSkillCandidate {
+  return {
+    name: skill.manifest.name,
+    ...(skill.manifest.description ? { description: skill.manifest.description } : {}),
+    body: skill.body,
+    scope: CONNECTOR_SKILL_SCOPE,
+    toolAffinity,
+    priority: skill.manifest.priority,
+  };
 }
 
 /**
