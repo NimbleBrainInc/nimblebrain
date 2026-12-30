@@ -239,7 +239,7 @@
 [data-streamdown="ordered-list"],
 [data-streamdown="unordered-list"] {
   list-style-position: outside;
-  padding-inline-start: 2em;
+  padding-inline-start: 2.25em;
 }
 [data-streamdown="ordered-list"] {
   list-style-type: decimal;
