@@ -538,8 +538,32 @@ describe("PluginDetailPage — a workspace plugin", () => {
     plugins = [barePlugin];
     mounted = await mount(pagePath(GITHUB.id), "admin");
 
-    expect(mounted.container.textContent).toContain("Connect GitHub to see its tools.");
+    expect(mounted.container.textContent).toContain("Tools appear here once GitHub is connected.");
     expect(listConnectorToolsWithPermissions).not.toHaveBeenCalled();
+    mounted.unmount();
+
+    // A connector that needs reconnecting but still lists cached tools keeps its
+    // tool permissions table accessible.
+    getInstalledConnector.mockImplementation(async () => ({
+      installed: {
+        ...installed(),
+        status: "needs_auth",
+        state: "reauth_required",
+        toolCount: 1,
+      },
+    }));
+    plugins = [
+      {
+        ...GITHUB,
+        servers: [{ serverName: "github", status: "needs_auth", account: null }],
+        skills: [],
+        apps: [],
+      },
+    ];
+    mounted = await mount(pagePath(GITHUB.id), "admin");
+    expect(mounted.container.textContent).toContain("Tool permissions");
+    expect(mounted.container.textContent).toContain("search");
+    expect(listConnectorToolsWithPermissions).toHaveBeenCalledTimes(1);
     mounted.unmount();
 
     // Ready connector exposing zero tools still renders an explicit empty state.
@@ -1210,6 +1234,58 @@ describe("PluginDetailPage — a grant changed elsewhere", () => {
     });
     await settle();
     expect(testId(mounted.container, "plugin-update")).toBeNull();
+  });
+
+  test("connection.state_changed refreshes a workspace connector in place so Permissions shows tools", async () => {
+    const disconnected: Plugin = {
+      ...GITHUB,
+      servers: [{ serverName: "github", status: "not_connected", account: null }],
+    };
+    plugins = [disconnected];
+    getInstalledConnector.mockImplementation(async () => ({
+      installed: {
+        ...installed(),
+        status: "not_connected",
+        state: "not_authenticated",
+        toolCount: 0,
+      },
+    }));
+    mounted = await mount(pagePath(GITHUB.id), "admin");
+    await click(mounted.container.querySelector('[data-tab="skills"]'));
+    expect(
+      mounted.container.querySelector('[data-tab="skills"]')?.getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(listPlugins).toHaveBeenCalledTimes(1);
+    expect(getInstalledConnector).toHaveBeenCalledTimes(1);
+    expect(listConnectorToolsWithPermissions).not.toHaveBeenCalled();
+
+    // Sign-in completes elsewhere: listing status flips to ready.
+    plugins = [GITHUB];
+    getInstalledConnector.mockImplementation(async () => ({
+      installed: installed(),
+    }));
+    await act(async () => {
+      events?.onEvent("connection.state_changed", {
+        serverName: "github",
+        connectorName: "github",
+        principalId: "workspace",
+        wsId: WS_ID,
+        state: "running",
+      });
+    });
+    await settle();
+
+    // Re-read in place without remounting the connector view (Skills stays active).
+    expect(listPlugins).toHaveBeenCalledTimes(2);
+    expect(getInstalledConnector).toHaveBeenCalledTimes(2);
+    expect(
+      mounted.container.querySelector('[data-tab="skills"]')?.getAttribute("aria-selected"),
+    ).toBe("true");
+
+    await click(mounted.container.querySelector('[data-tab="permissions"]'));
+    expect(listConnectorToolsWithPermissions).toHaveBeenCalledTimes(1);
+    expect(mounted.container.textContent).toContain("Tool permissions");
+    expect(mounted.container.textContent).toContain("search");
   });
 });
 

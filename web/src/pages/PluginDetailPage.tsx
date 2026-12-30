@@ -518,7 +518,7 @@ function WorkspaceTabPanels({
         keepMounted={keepPermissionsMounted}
         className="focus-visible:outline-none"
       >
-        {installed.status === "ready" ? (
+        {installed.status === "ready" || installed.toolCount > 0 ? (
           <ToolPermissionsTable
             serverName={installed.serverName}
             scope="workspace"
@@ -526,7 +526,7 @@ function WorkspaceTabPanels({
           />
         ) : (
           <p className="text-sm text-muted-foreground">
-            Connect {installed.displayName} to see its tools.
+            Tools appear here once {installed.displayName} is connected.
           </p>
         )}
       </Tabs.Panel>
@@ -633,11 +633,7 @@ function WorkspaceConnectorView({
 
       <Tabs.Root
         value={activeTab}
-        onValueChange={(value) => {
-          const next = value as WorkspaceTab;
-          setChosenTab(next);
-          if (next === "permissions") setPermissionsOpened(true);
-        }}
+        onValueChange={(value) => setChosenTab(value as WorkspaceTab)}
         className="space-y-5"
       >
         <PluginTabList tabs={tabs} ariaLabel={`${installed.displayName} sections`} />
@@ -705,23 +701,37 @@ function WorkspaceConnector({
   // `installed.allowedTools` is decided for the viewer's role, so a role change
   // re-reads the entry.
   const viewerRole = useWorkspaceContext().activeWorkspace?.userRole;
+  // A sign-in or lifecycle event refreshes the plugin listing without remounting
+  // this connector, so a status transition re-reads the installed entry in place.
+  const listingStatus = plugin.servers.find((s) => s.serverName === serverName)?.status;
+  const reqRef = useRef(0);
 
-  const refresh = useCallback(async () => {
-    setError(null);
-    try {
-      const res = await getInstalledConnector(serverName);
-      setInstalled(res.installed);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [serverName]);
+  const refresh = useCallback(
+    async (signal?: { cancelled: boolean }) => {
+      const seq = ++reqRef.current;
+      setError(null);
+      try {
+        const res = await getInstalledConnector(serverName);
+        if (signal?.cancelled || seq !== reqRef.current) return;
+        setInstalled(res.installed);
+        setLoading(false);
+      } catch (err) {
+        if (signal?.cancelled || seq !== reqRef.current) return;
+        setError(err instanceof Error ? err.message : String(err));
+        setLoading(false);
+      }
+    },
+    [serverName],
+  );
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `viewerRole` is the trigger, not an input — the server reads the role itself
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `viewerRole` and `listingStatus` are triggers, not inputs — the server reads both itself
   useEffect(() => {
-    void refresh();
-  }, [refresh, viewerRole]);
+    const signal = { cancelled: false };
+    void refresh(signal);
+    return () => {
+      signal.cancelled = true;
+    };
+  }, [refresh, viewerRole, listingStatus]);
 
   const hasSettingsPlacement = useMemo(() => {
     if (!shell || shell.shellWorkspaceId !== wsId) return false;
@@ -752,7 +762,7 @@ function WorkspaceConnector({
       hasSettingsPlacement={hasSettingsPlacement}
       removable={removable}
       error={error}
-      onRefresh={refresh}
+      onRefresh={() => void refresh()}
       onUpdated={onUpdated}
       onRemoved={onRemoved}
     />
@@ -990,11 +1000,7 @@ function PersonalPlugin({
 
       <Tabs.Root
         value={activeTab}
-        onValueChange={(value) => {
-          const next = value as PersonalTab;
-          setChosenTab(next);
-          if (next === "permissions") setPermissionsOpened(true);
-        }}
+        onValueChange={(value) => setChosenTab(value as PersonalTab)}
         className="space-y-5"
       >
         <PluginTabList tabs={tabs} ariaLabel={`${name} sections`} />
