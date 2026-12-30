@@ -79,7 +79,9 @@ function alertText(): string | null {
 
 describe("MessageInput attachment limits", () => {
   test("the attach button states the limits", () => {
-    expect(button("Attach files").title).toBe("Attach files (up to 2, 25.0 MB each)");
+    expect(button("Attach files").getAttribute("aria-label")).toBe(
+      "Attach files (up to 2, 25.0 MB each)",
+    );
   });
 
   test("a set past the per-message count says so and cannot be sent", async () => {

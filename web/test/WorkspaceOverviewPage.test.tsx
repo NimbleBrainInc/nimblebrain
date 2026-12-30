@@ -439,7 +439,7 @@ describe("WorkspaceOverviewPage — the composer", () => {
     expect(probe.panelState).toBe("fullscreen");
   });
 
-  test("a model chosen from a bound conversation's menu starts a new conversation on it", async () => {
+  test("owns an isolated fresh draft and starts a brand-new conversation even when another thread is active", async () => {
     answer();
     const answerReads = callToolImpl;
     callToolImpl = (server, tool) =>
@@ -469,9 +469,10 @@ describe("WorkspaceOverviewPage — the composer", () => {
     expect(probe.conversationId).toBe("c1");
 
     const box = findByTestId(mounted.container, "workspace-overview-ask") as HTMLElement;
-    const pickerButton = Array.from(box.getElementsByTagName("button")).find((b) =>
-      /Haiku 4\.5/.test(b.textContent ?? ""),
-    );
+    // Overview's composer is always unbound for starting a new conversation
+    // rather than reflecting c1's Haiku 4.5 binding.
+    const pickerButton = box.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]');
+    expect(pickerButton).not.toBeNull();
     await act(async () => {
       pickerButton?.click();
     });
@@ -482,7 +483,6 @@ describe("WorkspaceOverviewPage — the composer", () => {
     await act(async () => {
       option?.click();
     });
-    expect(probe.conversationId).toBeNull();
 
     const textarea = box.getElementsByTagName("textarea")[0] as HTMLTextAreaElement;
     const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;

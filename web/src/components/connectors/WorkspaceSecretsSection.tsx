@@ -98,7 +98,7 @@ export function WorkspaceSecretsSection({
             );
           })}
           {anyMissing && (
-            <div className="text-amber-600">
+            <div className="text-warning">
               This connector can't connect until every value is set.
             </div>
           )}

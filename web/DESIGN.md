@@ -12,13 +12,12 @@ file, and never edit a token value anywhere downstream.
 
 `check:theme` runs in `verify:static`, and it is worth knowing exactly what it
 does: it regenerates the CSS and fails if the committed output differs. It is a
-**freshness guard on the generation step**. It does not scan components, so
-nothing mechanically stops a hardcoded colour from entering a `.tsx` file.
-
-That gap is currently occupied. `components/UserMenu.tsx` carries a six-colour
-avatar palette as hex pairs, outside the token system and governed by nothing. It
-is the standing example of what this rule is trying to prevent, not a precedent to
-follow.
+**freshness guard on the generation step**. Component-level colour discipline is
+enforced separately in `src/theme/__tests__/contrast.test.ts`, which scans
+`components/` and `pages/` and fails the build if raw Tailwind colour hues
+(`text-amber-600`, `bg-emerald-500`, etc.) or undeclared `text-<token>/N` ramps
+enter the tree, and verifies that every shared avatar swatch clears 4.5:1
+against white text.
 
 ## Type
 
@@ -68,6 +67,40 @@ The bar is stricter than it sounds. Consolidating six status surfaces into a
 single activity pill was still judged too loud at rest — one well-designed element
 was too visually present. If you are adding chrome so the user knows a thing
 exists, that is the signal to make it quieter, not louder.
+
+## Chat and composer UX invariants
+
+Hard rules for the chat shell, workspace overview, and composer surfaces. Breaking
+any of these is a UX regression, not a variation.
+
+- **One composer per viewport.** Never render two visible chat input boxes on
+  screen at the same time, and never bind two mounted composers to the same draft
+  key. On workspace overview (`/w/:slug`), the docked side drawer is suppressed
+  (opening chat goes fullscreen over overview), and the overview composer always
+  owns an isolated fresh draft that starts a new conversation on send.
+- **Zero inline shortcut noise.** Do not render persistent `<kbd>` hint strips
+  beneath composers or controls. Keyboard shortcuts live in button tooltips, the
+  command palette (`⌘K`), and the `?` shortcuts modal.
+- **Web-safe global chords across shell and iframes.** Never rely on
+  browser-reserved chords (`⌘N`, `⌘T`, `⌘W`, `⌘⇧N`) as the only binding for a
+  core shell action. Primary chords (such as `⇧⌘O` for new chat) must work in
+  standard browser tabs and relay from embedded Synapse app iframes via
+  `ai.nimblebrain/keydown`.
+- **Composer controls separate configure from execute.** Attachments and the
+  model selector sit on the left of the composer action row; the sole primary
+  action (Send / Stop) sits on the right. Provider marks in the model selector
+  print in one monochrome ink (`currentColor`), never multi-colour vendor badges,
+  and all control chevrons/checkmarks use Lucide icons rather than Unicode glyphs.
+- **One live indicator per work phase.** An in-flight assistant phase renders at
+  most one active status row with stable vertical height — never two simultaneous
+  active indicators and never a `1 → 2 → 1` row jump between tool calls and
+  post-tool analysis. Active status labels use foreground text (never action-blue
+  body text); the brand accent lives on the pulsing leading dot (`.live-dot`),
+  which transitions seamlessly into the static `.disclosure__dot` once settled.
+- **Dark surfaces earn their boundaries.** Text contrast alone (4.5:1) is not
+  enough in dark mode: interactive inputs (especially the resting composer) carry
+  an explicit `border-input` boundary on `bg-card` rather than `border-transparent`
+  on a near-identical ground.
 
 ## Main-area views are not viewport-width
 

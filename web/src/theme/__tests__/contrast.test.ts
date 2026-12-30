@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { AVATAR_SWATCHES } from "../../lib/workspace-avatar.ts";
 import { contrastRatio, deltaEOk, JND_OK } from "../contrast.ts";
 import {
   ALPHA_TEXT,
@@ -228,5 +229,46 @@ describe("foreground alpha — text-<token>/N", () => {
       }
     }
     expect([...undeclared].sort().join("\n")).toBe("");
+  });
+});
+
+/**
+ * Mechanical guard against raw Tailwind palette hues bypassing `palette.ts`
+ * (`web/DESIGN.md`). Every status, surface, and role colour in `components/`
+ * and `pages/` must come from semantic tokens (`text-warning`, `bg-success`,
+ * `bg-destructive`, `bg-muted`, etc.) so contrast stays checked across both
+ * modes.
+ */
+describe("semantic token discipline — no raw Tailwind hues or low-contrast avatars", () => {
+  const RAW_TAILWIND_HUE =
+    /\b(?:bg|text|border)-(?:red|blue|green|yellow|amber|emerald|slate|zinc|gray|neutral|stone|indigo|violet|purple|pink|rose|cyan|sky|teal|orange|fuchsia)(?:-\d{2,3})?(?:\/\d{1,3})?\b/g;
+
+  test("components/ and pages/ use semantic tokens rather than raw Tailwind colour hues", () => {
+    const srcRoot = join(import.meta.dir, "..", "..");
+    const walk = (dir: string): string[] =>
+      readdirSync(dir).flatMap((e) => {
+        const p = join(dir, e);
+        if (statSync(p).isDirectory()) return e === "__tests__" ? [] : walk(p);
+        return /\.tsx?$/.test(e) && !/\.test\.tsx?$/.test(e) ? [p] : [];
+      });
+
+    const violations: string[] = [];
+    for (const subdir of ["components", "pages"]) {
+      for (const file of walk(join(srcRoot, subdir))) {
+        const source = readFileSync(file, "utf8");
+        for (const [cls] of source.matchAll(RAW_TAILWIND_HUE)) {
+          violations.push(`${cls} — ${file.slice(srcRoot.length + 1)}`);
+        }
+      }
+    }
+    expect(violations.sort().join("\n")).toBe("");
+  });
+
+  test("every shared avatar swatch clears 4.5:1 against white text", () => {
+    for (const hex of AVATAR_SWATCHES) {
+      expect(contrastRatio("#ffffff", hex), `white on avatar swatch ${hex}`).toBeGreaterThanOrEqual(
+        4.5,
+      );
+    }
   });
 });

@@ -47,13 +47,21 @@ const ChatConfigContext = createContext<ChatConfigContextValue | null>(null);
 // ChatContext — streaming/conversation state that changes per-tick
 // ---------------------------------------------------------------------------
 
-export interface ChatContextValue extends Omit<UseChatReturn, "sendMessage"> {
+export interface ChatContextValue
+  extends Omit<UseChatReturn, "sendMessage" | "startNewConversation"> {
   sendMessage: (
     text: string,
     appContext?: AppContext,
     files?: File[],
     model?: string,
     pluginRequestAnswer?: PluginRequestAnswer,
+  ) => Promise<void>;
+  startNewConversation: (
+    text: string,
+    appContext?: AppContext,
+    files?: File[],
+    model?: string,
+    draftKey?: string,
   ) => Promise<void>;
 }
 
@@ -295,6 +303,13 @@ export function ChatProvider({
     [chat.sendMessage],
   );
 
+  const wrappedStartNewConversation = useCallback(
+    (text: string, appContext?: AppContext, files?: File[], model?: string, draftKey?: string) => {
+      return chat.startNewConversation(text, appContext, model, files, draftKey);
+    },
+    [chat.startNewConversation],
+  );
+
   // -- Config context value (changes rarely) --
   const configValue = useMemo<ChatConfigContextValue>(
     () => ({
@@ -326,8 +341,9 @@ export function ChatProvider({
     () => ({
       ...chat,
       sendMessage: wrappedSendMessage,
+      startNewConversation: wrappedStartNewConversation,
     }),
-    [chat, wrappedSendMessage],
+    [chat, wrappedSendMessage, wrappedStartNewConversation],
   );
 
   return (

@@ -150,14 +150,14 @@ function RequestCard({
   return (
     <fieldset
       data-testid="plugin-request"
-      className="min-w-0 rounded-sm border border-border bg-muted/40 px-3 py-2.5 text-sm"
+      className="min-w-0 rounded-sm border border-border bg-muted/50 px-3 py-2.5 text-sm"
     >
       <legend className="sr-only">Plugin request</legend>
       <div className="flex items-center gap-2">
         <ConnectorIcon
           name={plugin.displayName}
           iconUrl={plugin.iconUrl}
-          className="h-5 w-5 rounded text-[10px]"
+          className="h-5 w-5 rounded text-3xs"
         />
         <p className="font-medium">{question}</p>
       </div>

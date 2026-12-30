@@ -20,21 +20,22 @@ export interface WorkspaceAvatar {
 }
 
 /**
- * Curated palette of background colors. Tuned for ~AAA contrast against
- * white foreground letters (each entry is dark enough for white text to
- * read clearly). Order is arbitrary; the hash selects deterministically.
+ * Curated avatar backgrounds, shared by workspaces and user chips.
+ * Every swatch clears WCAG AA (≥ 4.5:1) against pure white (`#ffffff`) text,
+ * verified programmatically in `contrast.test.ts`.
  */
-const PALETTE: readonly string[] = [
-  "#1f2937", // slate-800
-  "#dc2626", // red-600
-  "#ea580c", // orange-600
-  "#ca8a04", // yellow-600
-  "#16a34a", // green-600
-  "#0891b2", // cyan-600
-  "#2563eb", // blue-600
-  "#7c3aed", // violet-600
-  "#c026d3", // fuchsia-600
-  "#db2777", // pink-600
+export const AVATAR_SWATCHES: readonly string[] = [
+  "#1f2937", // charcoal
+  "#b91c1c", // crimson
+  "#c2410c", // burnt orange
+  "#a16207", // ochre
+  "#15803d", // forest
+  "#0f766e", // teal
+  "#0e7490", // deep cyan
+  "#1d4ed8", // cobalt
+  "#6d28d9", // violet
+  "#a21caf", // magenta
+  "#be185d", // berry
 ];
 
 export function getWorkspaceAvatar(workspace: WorkspaceInfo): WorkspaceAvatar {
@@ -50,6 +51,6 @@ function pickColor(id: string): string {
     // load-bearing.
     hash = (hash * 31 + id.charCodeAt(i)) | 0;
   }
-  const idx = Math.abs(hash) % PALETTE.length;
-  return PALETTE[idx]!;
+  const idx = Math.abs(hash) % AVATAR_SWATCHES.length;
+  return AVATAR_SWATCHES[idx]!;
 }

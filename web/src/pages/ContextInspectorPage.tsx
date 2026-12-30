@@ -501,7 +501,7 @@ function AccordionRow({
  *  a re-derived copy of it. */
 function LayerBody({ layer }: { layer: TracedLayerView }) {
   return (
-    <pre className="text-xs leading-relaxed whitespace-pre-wrap break-words font-mono text-foreground bg-muted/40 border border-border rounded-lg p-4 m-0">
+    <pre className="text-xs leading-relaxed whitespace-pre-wrap break-words font-mono text-foreground bg-muted/50 border border-border rounded-lg p-4 m-0">
       {layer.text}
     </pre>
   );

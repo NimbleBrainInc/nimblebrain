@@ -282,9 +282,23 @@ describe("LiveCursor", () => {
     expect(liveCursorLabel(container)).toBe("Thinking…");
   });
 
-  it("shows 'Analyzing…' between a tool result and the next block", () => {
+  it("absorbs post-tool 'analyzing' into the trailing phase chip so there is only one live row", () => {
     const { container } = renderTimeline({
       blocks: [tool(done("a", "search"))],
+      isCurrentMessage: true,
+      streamingState: "analyzing",
+    });
+    // Zero second LiveCursor row beneath the activity chip: the chip itself
+    // updates in place to "Analyzing…" and stays live on a single row.
+    expect(liveCursorLabel(container)).toBeNull();
+    const heads = pillHeads(container);
+    expect(heads.length).toBe(1);
+    expect(heads[0].textContent ?? "").toContain("Analyzing");
+  });
+
+  it("falls back to LiveCursor for 'analyzing' when trailing content is prose", () => {
+    const { container } = renderTimeline({
+      blocks: [text("Checking that now.")],
       isCurrentMessage: true,
       streamingState: "analyzing",
     });
@@ -328,7 +342,7 @@ describe("LiveCursor", () => {
       act(() => {
         jest.advanceTimersByTime(1000);
       });
-      expect(liveCursorLabel(container)).toBe("Thinking…");
+      expect(pillHeads(container)[0]?.textContent ?? "").toContain("Thinking…");
       expect(liveCursorElapsed(container)).toBeNull();
     } finally {
       jest.useRealTimers();

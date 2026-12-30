@@ -19,3 +19,12 @@ export function toSlug(wsId: string): string {
 export function toWsId(slug: string): string {
   return slug.startsWith("ws_") ? slug : `ws_${slug}`;
 }
+
+/**
+ * True on a workspace's overview route (`/w/<slug>` or `/w/<slug>/`).
+ * Overview renders its own launcher composer, so the shell suppresses the
+ * docked chat sidebar there to uphold the One-Composer Law (`web/DESIGN.md`).
+ */
+export function isWorkspaceOverviewPath(pathname: string): boolean {
+  return /^\/w\/[^/]+\/?$/.test(pathname);
+}

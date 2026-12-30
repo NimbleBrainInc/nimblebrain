@@ -31,6 +31,7 @@ import {
 } from "../../lib/briefing-prefs";
 import { cn } from "../../lib/utils";
 import { ConnectorIcon } from "../connectors/ConnectorIcon";
+import { Tooltip } from "../ui/tooltip";
 import type { ActionKind, ActionLevel, OverviewAction } from "./actions";
 
 /** How many rows show before the rest fold behind "Show more". */
@@ -125,17 +126,49 @@ function Row({
         </span>
       </button>
       {onHide && (
-        <button
-          type="button"
-          onClick={onHide}
-          aria-label="Hide until it changes"
-          title="Hide until it changes"
-          data-testid="overview-action-hide"
-          className="absolute right-2 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-opacity hover:bg-foreground/10 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100"
-        >
-          <X className="size-4" />
-        </button>
+        <Tooltip label="Hide until it changes" side="left">
+          <button
+            type="button"
+            onClick={onHide}
+            aria-label="Hide until it changes"
+            data-testid="overview-action-hide"
+            className="absolute right-2 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-opacity hover:bg-foreground/10 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100"
+          >
+            <X className="size-4" />
+          </button>
+        </Tooltip>
       )}
+    </li>
+  );
+}
+
+function StarterChip({
+  action,
+  onChoose,
+  iconUrl,
+}: {
+  action: OverviewAction;
+  onChoose: () => void;
+  iconUrl?: string;
+}) {
+  return (
+    <li data-testid={action.testId} data-level={action.level}>
+      <button
+        type="button"
+        onClick={onChoose}
+        className="inline-flex max-w-full items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-left text-xs font-medium text-foreground transition-colors hover:border-primary hover:bg-foreground/5 cursor-pointer"
+      >
+        {action.iconServer ? (
+          <ConnectorIcon
+            name={action.detail}
+            iconUrl={iconUrl}
+            className="size-4 shrink-0 rounded text-3xs"
+          />
+        ) : (
+          <Sparkles className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        )}
+        <span className="truncate">{action.title}</span>
+      </button>
     </li>
   );
 }
@@ -185,14 +218,16 @@ export function ActionRows({
   const hiddenCount = actions.length - visible.length;
   const shown = expanded ? visible : visible.slice(0, MAX_SHOWN);
   const folded = visible.length - shown.length;
+  const listRows = shown.filter((a) => a.kind !== "starter");
+  const starterChips = shown.filter((a) => a.kind === "starter");
 
   if (visible.length === 0 && hiddenCount === 0 && !error) return null;
 
   return (
-    <section aria-label="Next steps" data-testid="overview-actions" className="mt-4">
-      {shown.length > 0 && (
+    <section aria-label="Next steps" data-testid="overview-actions" className="mt-5 space-y-4">
+      {listRows.length > 0 && (
         <ul>
-          {shown.map((action) => (
+          {listRows.map((action) => (
             <Row
               key={action.key}
               action={action}
@@ -209,6 +244,22 @@ export function ActionRows({
             />
           ))}
         </ul>
+      )}
+
+      {starterChips.length > 0 && (
+        <div className="space-y-2">
+          <p className="ml-1 text-2xs font-medium text-muted-foreground">Quick actions</p>
+          <ul className="flex flex-wrap gap-2">
+            {starterChips.map((action) => (
+              <StarterChip
+                key={action.key}
+                action={action}
+                iconUrl={action.iconServer ? iconFor?.(action.iconServer) : undefined}
+                onChoose={() => onChoose(action)}
+              />
+            ))}
+          </ul>
+        </div>
       )}
 
       {(folded > 0 || (expanded && visible.length > MAX_SHOWN) || hiddenCount > 0) && (

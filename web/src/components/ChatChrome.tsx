@@ -26,8 +26,8 @@ import { useSidebar } from "../context/SidebarContext";
 import { useWorkspaceContext } from "../context/WorkspaceContext";
 import { setSavedConversation } from "../lib/active-conversation-storage";
 import { useIsMobile } from "../lib/hooks/use-is-mobile";
-import { matchesShortcut, SHORTCUTS } from "../lib/shortcuts";
-import { toWsId } from "../lib/workspace-slug";
+import { matchesShortcut, NEW_CHAT_PWA_SHORTCUT, SHORTCUTS } from "../lib/shortcuts";
+import { isWorkspaceOverviewPath, toWsId } from "../lib/workspace-slug";
 import type { ChatPanelRef } from "./ChatPanel";
 import { ChatPanel } from "./ChatPanel";
 import { ResizeHandle } from "./ResizeHandle";
@@ -90,6 +90,8 @@ export function ChatChrome() {
   const navigate = useNavigate();
   const { workspaces } = useWorkspaceContext();
   const { focusedApp } = useFocusedApp();
+
+  const isOverview = isWorkspaceOverviewPath(location.pathname);
 
   // Collapse fullscreen when the route changes — same logic AppWithChat
   // had; lifting it here makes it work globally.
@@ -160,12 +162,27 @@ export function ChatChrome() {
     const chatId = params.get("chat");
     // The person approves what they can read, so hidden text must not ride along.
     const text = params.get("ask")?.replace(UNSEEN_CHARACTERS, "");
-    if (chatId) openPanel(chatId);
-    else if (text?.trim()) openAsk(params, text);
+    if (chatId) {
+      if (isOverview) openFullscreen(chatId);
+      else openPanel(chatId);
+    } else if (text?.trim()) {
+      openAsk(params, text);
+    }
   });
   useEffect(() => {
     openFromUrl();
   }, []);
+
+  // One-Composer Law (`web/DESIGN.md`): workspace overview renders its own
+  // launcher composer, so the docked side drawer is never shown beside it.
+  // Landing on overview with the drawer docked collapses it cleanly unless a
+  // deep link (`?chat=` / `?ask=`) is transitioning it to fullscreen.
+  useEffect(() => {
+    if (!isOverview || panelState !== "sidebar") return;
+    const params = new URLSearchParams(location.search);
+    if (params.has("chat") || params.has("ask")) return;
+    closePanel();
+  }, [isOverview, panelState, location.search, closePanel]);
 
   // Unread tracking: count assistant messages added while panel is closed.
   const lastSeenAssistantCount = useRef(0);
@@ -241,18 +258,45 @@ export function ChatChrome() {
       }
     }
 
-    // ⌘J — open the panel (the focus effect above focuses the composer) or close it.
+    // ⌘J — open the panel (fullscreen on overview so two composers never coexist)
+    // or close it.
     function togglePanelShortcut() {
+      if (panelState === "closed") {
+        if (isOverview) openFullscreen();
+        else openPanel();
+      } else {
+        closePanel();
+      }
+    }
+
+    // ⇧⌘O (and ⌘N in installed PWAs) — start a new chat and focus its composer.
+    // Works from both the shell and embedded app iframes (`ai.nimblebrain/keydown`).
+    function newChatShortcut() {
+      if (chat.isStreaming) return;
+      if (isOverview && panelState === "closed") {
+        const overviewBox = document.querySelector<HTMLTextAreaElement>(
+          '[data-testid="workspace-overview-ask"] textarea',
+        );
+        overviewBox?.focus();
+        return;
+      }
+      chat.newConversation();
       if (panelState === "closed") {
         openPanel();
       } else {
-        closePanel();
+        setTimeout(() => panelRef.current?.requestInputFocus(), 50);
       }
     }
 
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
         handleEscape(e);
+        return;
+      }
+
+      if (matchesShortcut(e, SHORTCUTS.newChat) || matchesShortcut(e, NEW_CHAT_PWA_SHORTCUT)) {
+        e.preventDefault();
+        newChatShortcut();
         return;
       }
 
@@ -271,7 +315,7 @@ export function ChatChrome() {
 
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [panelState, openPanel, closePanel, toggleFullscreen]);
+  }, [panelState, isOverview, chat, openPanel, openFullscreen, closePanel, toggleFullscreen]);
 
   const handleClose = useCallback(() => closePanel(), [closePanel]);
   const handleBack = useCallback(() => closePanel(), [closePanel]);

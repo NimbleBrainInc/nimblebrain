@@ -10,12 +10,17 @@
 // ---------------------------------------------------------------------------
 
 import { MessageSquare } from "lucide-react";
+import { useLocation } from "react-router-dom";
 import { useChatPanelContext } from "../../context/ChatPanelContext";
 import { ariaKeyShortcuts, SHORTCUTS } from "../../lib/shortcuts";
+import { isWorkspaceOverviewPath } from "../../lib/workspace-slug";
 import { Tooltip } from "../ui/tooltip";
 
 export function ChatToggle() {
-  const { panelState, openPanel, closePanel, unreadCount, toggleButtonRef } = useChatPanelContext();
+  const { pathname } = useLocation();
+  const isOverview = isWorkspaceOverviewPath(pathname);
+  const { panelState, openPanel, openFullscreen, closePanel, unreadCount, toggleButtonRef } =
+    useChatPanelContext();
   const open = panelState !== "closed";
 
   return (
@@ -23,7 +28,7 @@ export function ChatToggle() {
       <button
         ref={toggleButtonRef}
         type="button"
-        onClick={() => (open ? closePanel() : openPanel())}
+        onClick={() => (open ? closePanel() : isOverview ? openFullscreen() : openPanel())}
         aria-label={unreadCount > 0 ? `Chat, ${unreadCount} unread` : "Chat"}
         aria-pressed={open}
         aria-keyshortcuts={ariaKeyShortcuts(SHORTCUTS.chat)}

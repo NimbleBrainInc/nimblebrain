@@ -25,7 +25,7 @@
 // (web/DESIGN.md), never the viewport.
 // ---------------------------------------------------------------------------
 
-import { useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { MessageInput } from "../components/MessageInput";
 import { ActionRows } from "../components/overview/ActionRows";
@@ -35,6 +35,7 @@ import { useChatPanelContext } from "../context/ChatPanelContext";
 import { useSession } from "../context/SessionContext";
 import { useWorkspaceAppIcons } from "../context/WorkspaceAppIconsContext";
 import { useWorkspaceContext } from "../context/WorkspaceContext";
+import { freshDraftKey } from "../hooks/chat-store";
 import { useComposerModel } from "../hooks/useComposerModel";
 import { useConversationStarters } from "../hooks/useConversationStarters";
 import { type RecentConversation, useRecentConversations } from "../hooks/useRecentConversations";
@@ -72,11 +73,11 @@ export function WorkspaceOverviewPage() {
   // connector needing attention never appears after the rest have settled.
   const connectorsReady = workspace != null && connectors?.workspaceId === workspace.id;
 
-  /** Send a question and open the chat over the main area. */
+  /** Start a fresh conversation and open the chat over the main area. */
   const ask = useCallback(
-    (text: string, files?: File[], model?: string) => {
+    (text: string, files?: File[], model?: string, draftKey?: string) => {
       openFullscreen();
-      void chat.sendMessage(text, undefined, files, model);
+      void chat.startNewConversation(text, undefined, files, model, draftKey);
     },
     [openFullscreen, chat],
   );
@@ -130,12 +131,14 @@ export function WorkspaceOverviewPage() {
 
   return (
     <div className="@container h-full overflow-y-auto" data-testid="workspace-overview-page">
-      <div className="mx-auto w-full max-w-4xl px-8 pt-10 pb-12 @3xl:pt-[28vh]">
-        <h1 className="mb-2 ml-1 truncate text-sm text-muted-foreground">
+      <div className="mx-auto w-full max-w-4xl px-8 pt-8 pb-12 @3xl:pt-[14vh]">
+        <h1 className="mb-3 ml-1 truncate text-sm text-muted-foreground">
           Working in <span className="font-semibold text-foreground">{workspace.name}</span>
         </h1>
 
-        {chatEnabled && <OverviewComposer workspaceName={workspace.name} onAsk={ask} />}
+        {chatEnabled && (
+          <OverviewComposer workspaceId={workspace.id} workspaceName={workspace.name} onAsk={ask} />
+        )}
 
         {actions && (
           <ActionRows
@@ -176,47 +179,55 @@ function useOverviewChat(workspaceId: string | undefined) {
 }
 
 /**
- * The chat's composer, on the overview. It edits and sends the panel's
- * conversation, as the docked panel's composer does, and states the same model.
- * Its own component so typing and streaming re-renders stay out of the page.
+ * The workspace overview launcher composer. It owns an isolated fresh draft key
+ * (never shared with the chat panel's active conversation) and always begins a
+ * brand-new conversation on send, so typing here can never mirror into or
+ * silently append to an existing thread.
  */
 function OverviewComposer({
+  workspaceId,
   workspaceName,
   onAsk,
 }: {
+  workspaceId: string;
   workspaceName: string;
-  onAsk: (text: string, files?: File[], model?: string) => void;
+  onAsk: (text: string, files?: File[], model?: string, draftKey?: string) => void;
 }) {
-  const chat = useChatContext();
   const { fileLimits } = useChatConfigContext();
-  const { models, runsOn, boundModel, defaultModel, pendingModel, setPendingModel } =
-    useComposerModel();
-  // A bound conversation's menu offers a new conversation on the chosen model.
-  const { newConversation } = chat;
-  const newConversationWithModel = useCallback(
-    (model: string) => {
-      newConversation();
-      setPendingModel(model);
+  const { models, runsOn, defaultModel, pendingModel, setPendingModel } = useComposerModel({
+    fresh: true,
+  });
+  const [draftKey, setDraftKey] = useState(() => freshDraftKey());
+
+  // Reset the isolated draft when switching workspaces so unsent text never
+  // carries across workspace boundaries.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: workspaceId intentionally triggers a fresh draft key on workspace switch
+  useEffect(() => {
+    setDraftKey(freshDraftKey());
+  }, [workspaceId]);
+
+  const handleSend = useCallback(
+    (text: string, files?: File[], model?: string) => {
+      onAsk(text, files, model, draftKey);
+      setDraftKey(freshDraftKey());
     },
-    [newConversation, setPendingModel],
+    [onAsk, draftKey],
   );
+
   return (
     <div data-testid="workspace-overview-ask" data-tour="ask">
       <MessageInput
-        conversationKey={chat.conversationKey}
-        onSend={onAsk}
-        busy={chat.isStreaming}
+        conversationKey={draftKey}
+        onSend={handleSend}
+        busy={false}
         models={models}
         runsOn={runsOn}
-        boundModel={boundModel}
         defaultModel={defaultModel}
         pendingModel={pendingModel}
         onPendingModelChange={setPendingModel}
-        onNewConversationWithModel={newConversationWithModel}
         fileLimits={fileLimits}
         placeholder="Ask anything, or pick something below…"
         label={`Ask anything in ${workspaceName}`}
-        hints={false}
       />
     </div>
   );

@@ -177,6 +177,20 @@ describe("opening the chat panel", () => {
     expect(document.activeElement).toBe(textarea());
   });
 
+  test("with ⇧⌘O (and ⌘N PWA fallback) opens chat on a new conversation and focuses composer", async () => {
+    await mountChrome();
+    await press("o", { metaKey: true, shiftKey: true });
+    expectOpen();
+    expect(document.activeElement).toBe(textarea());
+
+    await press("Escape");
+    expectClosed();
+
+    await press("n", { metaKey: true });
+    expectOpen();
+    expect(document.activeElement).toBe(textarea());
+  });
+
   test("on the phone layout clears inert but leaves the composer unfocused", async () => {
     const desktop = { width: window.innerWidth, height: window.innerHeight };
     setHappyDomViewport({ width: 390, height: 844 });

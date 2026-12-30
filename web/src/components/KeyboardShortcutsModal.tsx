@@ -22,6 +22,7 @@ const shortcutGroups: ShortcutGroup[] = [
     title: "Chat",
     shortcuts: [
       { keys: shortcutKeys(SHORTCUTS.chat), description: "Open / close chat" },
+      { keys: shortcutKeys(SHORTCUTS.newChat), description: "New chat" },
       { keys: shortcutKeys(SHORTCUTS.chatFullscreen), description: "Expand / collapse" },
       { keys: ["Esc"], description: "Close chat" },
     ],

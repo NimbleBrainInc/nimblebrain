@@ -4,27 +4,14 @@ import { useNavigate } from "react-router-dom";
 import { useSession } from "../context/SessionContext";
 import { roleAtLeast, useScopedRole } from "../hooks/useScopedRole";
 import { cn } from "../lib/utils";
+import { AVATAR_SWATCHES } from "../lib/workspace-avatar";
 import { Tooltip } from "./ui/tooltip";
 
 // ---------------------------------------------------------------------------
-// Avatar palette. The user gets a deterministic index hashed from
-// email/id.
+// Avatar palette — shared AA-verified swatches (`lib/workspace-avatar.ts`).
 // ---------------------------------------------------------------------------
 
-const AVATAR_PALETTE: [string, string][] = [
-  ["#E8573F", "#fff"],
-  ["#D97706", "#fff"],
-  ["#059669", "#fff"],
-  ["#0284C7", "#fff"],
-  ["#7C3AED", "#fff"],
-  ["#DB2777", "#fff"],
-  ["#0D9488", "#fff"],
-  ["#9333EA", "#fff"],
-  ["#2563EB", "#fff"],
-  ["#C2410C", "#fff"],
-  ["#4F46E5", "#fff"],
-  ["#0891B2", "#fff"],
-];
+const AVATAR_PALETTE: readonly [string, string][] = AVATAR_SWATCHES.map((bg) => [bg, "#ffffff"]);
 
 function colorIndex(seed: string): number {
   let h = 0;

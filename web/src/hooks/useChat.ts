@@ -33,6 +33,18 @@ export interface UseChatReturn {
     files?: File[],
     pluginRequestAnswer?: PluginRequestAnswer,
   ) => Promise<void>;
+  /**
+   * Atomically create and send into a brand-new conversation (never appending
+   * to the currently open thread). Used by the workspace overview composer and
+   * quick actions so a launcher send always begins a fresh chat.
+   */
+  startNewConversation: (
+    text: string,
+    appContext?: AppContext,
+    model?: string,
+    files?: File[],
+    draftKey?: string,
+  ) => Promise<void>;
   /** Show the unsent chat. `text` replaces what its composer holds; nothing is sent. */
   newConversation: (text?: string) => void;
   loadConversation: (id: string) => Promise<void>;
@@ -118,6 +130,37 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
     [activeKey, currentUserId],
   );
 
+  const startNewConversation = useCallback(
+    async (
+      text: string,
+      appContext?: AppContext,
+      model?: string,
+      files?: File[],
+      draftKey?: string,
+    ) => {
+      const key = draftKey ?? freshDraftKey();
+      chatStore.ensureSlice(key);
+      unsentChatKeyRef.current = null;
+      setActiveKey(key);
+      let enrichedContext = appContext;
+      if (appContext) {
+        const { getAppState } = await import("../bridge/bridge");
+        const appStateEntry = getAppState(appContext.serverName);
+        if (appStateEntry) enrichedContext = { ...appContext, appState: appStateEntry };
+      }
+      await chatStore.sendTurn(
+        key,
+        { text, appContext: enrichedContext, model, files, currentUserId },
+        { onConversationId: (id) => setActiveKey(id) },
+      );
+      captureEvent("web.chat_sent", {
+        is_resume: false,
+        has_app_context: !!appContext,
+      });
+    },
+    [currentUserId],
+  );
+
   const newConversation = useCallback((text?: string) => {
     const unsent = unsentChatKeyRef.current;
     const snap = unsent ? chatStore.getSnapshot(unsent) : undefined;
@@ -170,6 +213,7 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
       error: snap.error,
       canRetry: snap.canRetry,
       sendMessage,
+      startNewConversation,
       newConversation,
       loadConversation,
       stop,
@@ -180,6 +224,7 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
       snap,
       activeKey,
       sendMessage,
+      startNewConversation,
       newConversation,
       loadConversation,
       stop,
