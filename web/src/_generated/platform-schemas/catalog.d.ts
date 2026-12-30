@@ -152,7 +152,14 @@ export declare const PlatformToolCatalog: {
         };
         readonly mark_read: {
             readonly input: import("@sinclair/typebox").TObject<{
-                ids: import("@sinclair/typebox").TArray<import("@sinclair/typebox").TString>;
+                ids: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TArray<import("@sinclair/typebox").TString>>;
+                matching: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TObject<{
+                    through: import("@sinclair/typebox").TNumber;
+                    level: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TUnsafe<"attention" | "info" | "urgent">>;
+                    source: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
+                    since: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
+                    query: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
+                }>>;
             }>;
         };
         readonly settings: {

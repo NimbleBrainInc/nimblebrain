@@ -97,6 +97,13 @@ export interface NotificationListOptions {
   order?: NotificationOrder;
 }
 
+/** Which unread items {@link NotificationStore.markMatchingRead} marks: a list's filters, to a cutoff. */
+export interface NotificationMatch
+  extends Pick<NotificationListOptions, "level" | "source" | "since" | "query"> {
+  /** Only items with a `seq` at or below this. */
+  through: number;
+}
+
 /** What an append did: the stored item, and whether this call created it. */
 export interface NotificationAppendResult {
   item: Notification;
@@ -220,12 +227,14 @@ export class NotificationStore {
   }
 
   /**
-   * {@link list}'s page and the whole inbox's {@link unreadCount}, from one
-   * read of the day files. `notifications__list` answers with both.
+   * {@link list}'s page, the whole inbox's {@link unreadCount}, and how many
+   * unread items the filters match on every page, from one read of the day
+   * files. `notifications__list` answers with all three.
    */
   listWithUnread(opts: NotificationListOptions = {}): {
     items: Notification[];
     unread: number;
+    unreadMatching: number;
     hasMore: boolean;
   } {
     const limit = clampLimit(opts.limit);
@@ -233,14 +242,17 @@ export class NotificationStore {
     if (opts.order !== "asc") all.reverse();
     const items: Notification[] = [];
     let unread = 0;
+    let unreadMatching = 0;
     let hasMore = false;
     for (const item of all) {
       if (!item.readAt) unread++;
       if (!matchesFilters(item, opts)) continue;
+      if (!item.readAt) unreadMatching++;
+      if (!inWindow(item, opts)) continue;
       if (items.length < limit) items.push(item);
       else hasMore = true;
     }
-    return { items, unread, hasMore };
+    return { items, unread, unreadMatching, hasMore };
   }
 
   /**
@@ -271,29 +283,55 @@ export class NotificationStore {
   markRead(refs: readonly NotificationRef[], readBy?: string): Notification[] {
     const wanted = new Set(refs.map((ref) => refKey(ref.source, ref.eventId)));
     if (wanted.size === 0) return [];
+    return this.#markWhere(
+      (item) => wanted.has(refKey(item.source, item.envelope.eventId)),
+      readBy,
+    );
+  }
+
+  /**
+   * Mark every unread item these filters match read, up to `through`,
+   * returning the ones that changed. One pass over the day files and one
+   * announcement, however many items that is.
+   */
+  markMatchingRead({ through, ...filters }: NotificationMatch, readBy?: string): Notification[] {
+    return this.#markWhere((item) => item.seq <= through && matchesFilters(item, filters), readBy);
+  }
+
+  /**
+   * Reads every day file before rewriting any, so one that cannot be read
+   * marks nothing. A rewrite can still fail after earlier days are on disk;
+   * those are announced before the error leaves, because they are read now for
+   * every member whatever the caller is told.
+   */
+  #markWhere(wanted: (item: Notification) => boolean, readBy?: string): Notification[] {
     const readAt = new Date().toISOString();
-    const changed: Notification[] = [];
+    const rewrites: Array<{ day: string; items: Notification[]; marked: Notification[] }> = [];
     // Counted on the way through every day file, so the announcement after
     // needs no second read.
     let unread = 0;
 
     for (const day of this.#dayFiles()) {
       const items = this.#readDayFile(day);
-      let dirty = false;
-      for (const item of items) {
-        if (item.readAt) continue;
-        if (!wanted.has(refKey(item.source, item.envelope.eventId))) {
-          unread++;
-          continue;
-        }
+      const open = items.filter((item) => !item.readAt);
+      unread += open.length;
+      const marked = open.filter(wanted);
+      for (const item of marked) {
         item.readAt = readAt;
         if (readBy) item.readBy = readBy;
-        dirty = true;
-        changed.push(item);
       }
-      if (dirty) this.#rewriteDayFile(day, items);
+      if (marked.length > 0) rewrites.push({ day, items, marked });
     }
-    this.#announceRead(changed, unread);
+
+    const changed: Notification[] = [];
+    try {
+      for (const { day, items, marked } of rewrites) {
+        this.#rewriteDayFile(day, items);
+        changed.push(...marked);
+      }
+    } finally {
+      this.#announceRead(changed, unread - changed.length);
+    }
     return changed;
   }
 
@@ -506,21 +544,21 @@ function refKey(source: string, eventId: string): string {
   return JSON.stringify([source, eventId]);
 }
 
-/** Whether one item survives every narrowing filter a list asked for. */
+/** Whether one item survives every narrowing filter a list asked for, on whatever page it falls. */
 function matchesFilters(item: Notification, opts: NotificationListOptions): boolean {
   if (opts.unreadOnly && item.readAt) return false;
   if (opts.source && item.source !== opts.source) return false;
   if (opts.since !== undefined && Date.parse(item.envelope.timestamp) < Date.parse(opts.since)) {
     return false;
   }
-  return inPosition(item, opts) && matchesQuery(item, opts.query) && atLevel(item, opts.level);
+  if (opts.ids && !opts.ids.includes(notificationId(item))) return false;
+  return matchesQuery(item, opts.query) && atLevel(item, opts.level);
 }
 
-/** The positional filters: the `seq` window and the id set. */
-function inPosition(item: Notification, opts: NotificationListOptions): boolean {
+/** Whether one item is inside the `seq` window a list is paging through. */
+function inWindow(item: Notification, opts: NotificationListOptions): boolean {
   if (opts.after !== undefined && item.seq <= opts.after) return false;
-  if (opts.before !== undefined && item.seq >= opts.before) return false;
-  return !opts.ids || opts.ids.includes(notificationId(item));
+  return opts.before === undefined || item.seq < opts.before;
 }
 
 function matchesQuery(item: Notification, query: string | undefined): boolean {

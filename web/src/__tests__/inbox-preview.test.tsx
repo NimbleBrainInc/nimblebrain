@@ -82,6 +82,7 @@ async function openPreview(
     revision: 0,
     refresh: () => {},
     markRead,
+    markMatchingRead: async () => {},
   };
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -161,6 +162,21 @@ describe("the bell's preview", () => {
     expect([...(markRead.mock.calls[0]?.[0] ?? [])].sort()).toEqual(
       [1, 2, 3, 4, 5, 6].map((n) => `acme:evt_${n}`),
     );
+  });
+
+  test("an older urgent item does not push the mark past what one call takes", async () => {
+    const markRead = mock<NotificationsValue["markRead"]>(async () => {});
+    await openPreview(
+      [item(1, { level: "urgent" }), ...Array.from({ length: 120 }, (_, i) => item(i + 2))],
+      markRead,
+    );
+    expect(byTestId("inbox-preview-mark-all")?.textContent).toBe("Mark 100 read");
+    await act(async () => {
+      byTestId("inbox-preview-mark-all")?.click();
+    });
+    const ids = markRead.mock.calls[0]?.[0] ?? [];
+    expect(ids).toHaveLength(100);
+    expect(ids).toContain("acme:evt_1");
   });
 });
 

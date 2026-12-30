@@ -31,8 +31,39 @@ export declare const NotificationsListInput: import("@sinclair/typebox").TObject
     limit: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TNumber>;
 }>;
 export type NotificationsListInput = Static<typeof NotificationsListInput>;
+/**
+ * Every unread item a list's filters cover, however many pages that is. The
+ * filters are `NotificationsListInput`'s own, so the two cannot come to mean
+ * different things.
+ *
+ * Closed, and `source` may not be empty: a filter that is ignored widens the
+ * mark to items the caller meant to leave out, and nothing puts them back.
+ */
+export declare const NotificationsMarkReadMatching: import("@sinclair/typebox").TObject<{
+    /**
+     * Required: read state is shared, so a mark by filter stops at what the
+     * caller has seen rather than clearing an item that arrived a moment before.
+     */
+    through: import("@sinclair/typebox").TNumber;
+    level: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TUnsafe<"attention" | "info" | "urgent">>;
+    source: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
+    since: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
+    query: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
+}>;
+export type NotificationsMarkReadMatching = Static<typeof NotificationsMarkReadMatching>;
 export declare const NotificationsMarkReadInput: import("@sinclair/typebox").TObject<{
-    ids: import("@sinclair/typebox").TArray<import("@sinclair/typebox").TString>;
+    ids: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TArray<import("@sinclair/typebox").TString>>;
+    matching: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TObject<{
+        /**
+         * Required: read state is shared, so a mark by filter stops at what the
+         * caller has seen rather than clearing an item that arrived a moment before.
+         */
+        through: import("@sinclair/typebox").TNumber;
+        level: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TUnsafe<"attention" | "info" | "urgent">>;
+        source: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
+        since: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
+        query: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
+    }>>;
 }>;
 export type NotificationsMarkReadInput = Static<typeof NotificationsMarkReadInput>;
 /**
@@ -279,6 +310,12 @@ export declare const NotificationsListOutput: import("@sinclair/typebox").TObjec
      */
     unread: import("@sinclair/typebox").TNumber;
     /**
+     * Unread items these filters match across the whole inbox, not just this
+     * page: `before`, `after` and `limit` do not narrow it. What
+     * `notifications__mark_read` with the same filters would mark.
+     */
+    unreadMatching: import("@sinclair/typebox").TNumber;
+    /**
      * Whether more items match these filters beyond this page, in the direction
      * it was read. Newest first, that means a `before` read would return more.
      */
@@ -293,13 +330,19 @@ export declare const NotificationsListOutput: import("@sinclair/typebox").TObjec
 }>;
 export type NotificationsListOutput = Static<typeof NotificationsListOutput>;
 export declare const NotificationsMarkReadOutput: import("@sinclair/typebox").TObject<{
-    /** Ids that were unread in this workspace and are now read. */
-    marked: import("@sinclair/typebox").TArray<import("@sinclair/typebox").TString>;
+    /** How many items were unread in this workspace and are now read. */
+    markedCount: import("@sinclair/typebox").TNumber;
+    /**
+     * Which ones, when the call named `ids`. A mark by filter answers with the
+     * count alone: it can cover thousands of items, and the caller named none.
+     */
+    marked: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TArray<import("@sinclair/typebox").TString>>;
     /**
      * Ids that named nothing markable here — unknown, already read, malformed,
-     * or belonging to another workspace, which this session cannot reach.
+     * or belonging to another workspace, which this session cannot reach. Absent
+     * for a mark by filter.
      */
-    skipped: import("@sinclair/typebox").TArray<import("@sinclair/typebox").TString>;
+    skipped: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TArray<import("@sinclair/typebox").TString>>;
 }>;
 export type NotificationsMarkReadOutput = Static<typeof NotificationsMarkReadOutput>;
 /**

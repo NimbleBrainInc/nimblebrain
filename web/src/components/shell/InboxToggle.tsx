@@ -55,8 +55,9 @@ export function formatAgo(iso: string, now: number = Date.now()): string {
  * open and `revision` moves. As many as one read returns rather than just the
  * shown five, so "Mark all read" can mark what it says, plus a read of the
  * unread items at attention and above, so an urgent one older than that set
- * still leads the five. A response that lands after a newer read was issued,
- * or after the preview closed, is dropped.
+ * still leads the five. The two together are held to what one mark call takes.
+ * A response that lands after a newer read was issued, or after the preview
+ * closed, is dropped.
  */
 function useUnreadPreview(workspaceId: string | undefined, open: boolean, revision: number) {
   const [items, setItems] = useState<NotificationView[] | null>(null);
@@ -88,9 +89,9 @@ function useUnreadPreview(workspaceId: string | undefined, open: boolean, revisi
           [...newest.notifications, ...pressing.notifications].map((n) => [n.id, n]),
         );
         setItems(
-          [...byId.values()].sort(
-            (a, b) => LEVEL_RANK[b.level] - LEVEL_RANK[a.level] || b.seq - a.seq,
-          ),
+          [...byId.values()]
+            .sort((a, b) => LEVEL_RANK[b.level] - LEVEL_RANK[a.level] || b.seq - a.seq)
+            .slice(0, INBOX_READ_MAX),
         );
         setError(false);
       })

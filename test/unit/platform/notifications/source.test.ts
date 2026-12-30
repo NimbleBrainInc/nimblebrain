@@ -273,6 +273,47 @@ describe("order is what makes the cursor a pager", () => {
   });
 });
 
+describe("mark_read by filter", () => {
+  test("marks every match in the bound workspace only, and answers with a count", async () => {
+    for (let i = 0; i < 120; i++) seed(WS_A, "acme", `a${i}`);
+    seed(WS_B, "acme", "b1");
+    const list = payload<NotificationsListOutput>(await exec("list", { limit: 1 }, WS_A));
+    expect(list.unreadMatching).toBe(120);
+
+    const result = await exec("mark_read", { matching: { through: list.cursor } }, WS_A);
+    expect(payload<NotificationsMarkReadOutput>(result)).toEqual({ markedCount: 120 });
+    expect(storeFor(WS_A).unreadCount()).toBe(0);
+    expect(storeFor(WS_B).unreadCount()).toBe(1);
+  });
+
+  test("refuses both forms, neither, no cutoff, and a `since` that is not an instant", async () => {
+    seed(WS_A, "acme", "a1");
+    for (const args of [
+      {},
+      { ids: ["acme:a1"], matching: { through: 1 } },
+      { matching: {} },
+      { matching: { through: 1, since: "last tuesday" } },
+    ]) {
+      expect((await exec("mark_read", args, WS_A)).isError).toBe(true);
+    }
+    expect(storeFor(WS_A).unreadCount()).toBe(1);
+  });
+
+  test("refuses a filter it would ignore, rather than marking everything", async () => {
+    seed(WS_A, "acme", "a1");
+    seed(WS_A, "beta", "b1");
+    for (const args of [
+      { matching: { through: 2, app: "acme" } },
+      { matching: { through: 2, after: 1 } },
+      { matching: { through: 2, source: "" } },
+      { matching: { through: 2 }, source: "acme" },
+    ]) {
+      expect((await exec("mark_read", args, WS_A)).isError).toBe(true);
+    }
+    expect(storeFor(WS_A).unreadCount()).toBe(2);
+  });
+});
+
 describe("mark_read fails closed across the wall", () => {
   test("an id from another workspace marks nothing and is reported skipped", async () => {
     seed(WS_A, "acme", "a1");

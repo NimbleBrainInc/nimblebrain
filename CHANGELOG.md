@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The inbox's **Mark all** clears every unread item the filters match, not just the rows loaded, and asks first when that includes items not on screen ([docs](https://docs.nimblebrain.ai/using/notifications/#the-inbox)).
+
 ## [0.105.1] - 2026-12-30
 
 ### Changed

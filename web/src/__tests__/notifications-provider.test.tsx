@@ -33,6 +33,8 @@ const WS = "ws_005b519ef7efc353";
 let listCalls = 0;
 let listed: Array<Record<string, unknown>> = [];
 let markReadArgs: unknown[] = [];
+/** What `mark_read` answers as an error, when a test needs it to fail. */
+let refusal: string | null = null;
 let addressed: Array<string | undefined> = [];
 let listArgs: unknown[] = [];
 /** The server's total, when a test needs it to differ from the page. */
@@ -50,7 +52,10 @@ mock.module("../api/client", () => ({
       addressed.push(opts?.workspaceId);
       if (tool === "mark_read") {
         markReadArgs.push(args);
-        const ids = (args as { ids: string[] }).ids;
+        if (refusal) {
+          return { content: [{ type: "text", text: refusal }], isError: true };
+        }
+        const ids = (args.ids as string[] | undefined) ?? listed.map((n) => n.id as string);
         const readAt = "2026-09-01T19:00:00.000Z";
         listed = listed.map((n) => (ids.includes(n.id as string) ? { ...n, readAt } : n));
         return { content: [{ type: "text", text: JSON.stringify({ marked: ids, skipped: [] }) }] };
@@ -85,12 +90,14 @@ class FakeConnection implements EventConnection {
  * page has its own test.
  */
 let markReadRef: ((ids: string[]) => Promise<void>) | null = null;
+let markMatchingRef: ((matching: { through: number }) => Promise<void>) | null = null;
 
 function probeElement(seen: { unread: number }) {
   function Probe() {
     const value = useNotifications();
     seen.unread = value.unread;
     markReadRef = value.markRead;
+    markMatchingRef = value.markMatchingRead;
     return null;
   }
   return React.createElement(Probe);
@@ -127,6 +134,7 @@ beforeEach(() => {
   listCalls = 0;
   listed = [];
   markReadArgs = [];
+  refusal = null;
   addressed = [];
   listArgs = [];
   serverUnread = null;
@@ -292,6 +300,33 @@ describe("marking read", () => {
     expect(seen.unread).toBe(0);
     expect(markReadArgs).toEqual([{ ids: ["acme:evt_1"] }]);
     expect(listCalls).toBe(1);
+  });
+});
+
+describe("marking by filter", () => {
+  test("sends the filters to this workspace and re-reads the count", async () => {
+    listed = [notification()];
+    const seen = { unread: 0 };
+    await mount(seen);
+    await act(async () => {
+      await markMatchingRef?.({ through: 1 });
+    });
+    expect(markReadArgs).toEqual([{ matching: { through: 1 } }]);
+    expect(addressed.every((wsId) => wsId === WS)).toBe(true);
+    expect(seen.unread).toBe(0);
+  });
+
+  test("a failure rejects, and the count is re-read because some may be marked", async () => {
+    listed = [notification()];
+    refusal = "disk full";
+    const seen = { unread: 0 };
+    await mount(seen);
+    const before = listCalls;
+    await act(async () => {
+      await expect(markMatchingRef?.({ through: 1 })).rejects.toThrow("disk full");
+    });
+    expect(listCalls).toBe(before + 1);
+    expect(seen.unread).toBe(1);
   });
 });
 
