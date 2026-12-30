@@ -35,6 +35,9 @@ export type NotificationsListInput = Static<typeof NotificationsListInput>;
  * Every unread item a list's filters cover, however many pages that is. The
  * filters are `NotificationsListInput`'s own, so the two cannot come to mean
  * different things.
+ *
+ * Closed, and `source` may not be empty: a filter that is ignored widens the
+ * mark to items the caller meant to leave out, and nothing puts them back.
  */
 export declare const NotificationsMarkReadMatching: import("@sinclair/typebox").TObject<{
     /**

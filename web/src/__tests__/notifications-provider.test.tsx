@@ -316,14 +316,16 @@ describe("marking by filter", () => {
     expect(seen.unread).toBe(0);
   });
 
-  test("a refusal rejects and leaves the count alone", async () => {
+  test("a failure rejects, and the count is re-read because some may be marked", async () => {
     listed = [notification()];
-    refusal = "not a member of this workspace";
+    refusal = "disk full";
     const seen = { unread: 0 };
     await mount(seen);
+    const before = listCalls;
     await act(async () => {
-      await expect(markMatchingRef?.({ through: 1 })).rejects.toThrow("not a member");
+      await expect(markMatchingRef?.({ through: 1 })).rejects.toThrow("disk full");
     });
+    expect(listCalls).toBe(before + 1);
     expect(seen.unread).toBe(1);
   });
 });

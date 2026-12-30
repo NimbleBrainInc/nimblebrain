@@ -298,30 +298,40 @@ export class NotificationStore {
     return this.#markWhere((item) => item.seq <= through && matchesFilters(item, filters), readBy);
   }
 
+  /**
+   * Reads every day file before rewriting any, so one that cannot be read
+   * marks nothing. A rewrite can still fail after earlier days are on disk;
+   * those are announced before the error leaves, because they are read now for
+   * every member whatever the caller is told.
+   */
   #markWhere(wanted: (item: Notification) => boolean, readBy?: string): Notification[] {
     const readAt = new Date().toISOString();
-    const changed: Notification[] = [];
+    const rewrites: Array<{ day: string; items: Notification[]; marked: Notification[] }> = [];
     // Counted on the way through every day file, so the announcement after
     // needs no second read.
     let unread = 0;
 
     for (const day of this.#dayFiles()) {
       const items = this.#readDayFile(day);
-      let dirty = false;
-      for (const item of items) {
-        if (item.readAt) continue;
-        if (!wanted(item)) {
-          unread++;
-          continue;
-        }
+      const open = items.filter((item) => !item.readAt);
+      unread += open.length;
+      const marked = open.filter(wanted);
+      for (const item of marked) {
         item.readAt = readAt;
         if (readBy) item.readBy = readBy;
-        dirty = true;
-        changed.push(item);
       }
-      if (dirty) this.#rewriteDayFile(day, items);
+      if (marked.length > 0) rewrites.push({ day, items, marked });
     }
-    this.#announceRead(changed, unread);
+
+    const changed: Notification[] = [];
+    try {
+      for (const { day, items, marked } of rewrites) {
+        this.#rewriteDayFile(day, items);
+        changed.push(...marked);
+      }
+    } finally {
+      this.#announceRead(changed, unread - changed.length);
+    }
     return changed;
   }
 

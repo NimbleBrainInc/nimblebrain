@@ -298,6 +298,20 @@ describe("mark_read by filter", () => {
     }
     expect(storeFor(WS_A).unreadCount()).toBe(1);
   });
+
+  test("refuses a filter it would ignore, rather than marking everything", async () => {
+    seed(WS_A, "acme", "a1");
+    seed(WS_A, "beta", "b1");
+    for (const args of [
+      { matching: { through: 2, app: "acme" } },
+      { matching: { through: 2, after: 1 } },
+      { matching: { through: 2, source: "" } },
+      { matching: { through: 2 }, source: "acme" },
+    ]) {
+      expect((await exec("mark_read", args, WS_A)).isError).toBe(true);
+    }
+    expect(storeFor(WS_A).unreadCount()).toBe(2);
+  });
 });
 
 describe("mark_read fails closed across the wall", () => {

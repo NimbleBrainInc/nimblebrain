@@ -116,9 +116,13 @@ export function NotificationsProvider({
   const markMatchingRead = useCallback(
     async (matching: NotificationsMarkReadMatching) => {
       if (!workspaceId) return;
-      await markMatchingNotificationsRead(matching, workspaceId);
-      // Not for a workspace since left: `read` would claim the count for it.
-      if (requestedFor.current === workspaceId) void read(workspaceId);
+      try {
+        await markMatchingNotificationsRead(matching, workspaceId);
+      } finally {
+        // On a failure too, which can leave some of the matches marked. Not for
+        // a workspace since left: `read` would claim the count for it.
+        if (requestedFor.current === workspaceId) void read(workspaceId);
+      }
     },
     [workspaceId, read],
   );

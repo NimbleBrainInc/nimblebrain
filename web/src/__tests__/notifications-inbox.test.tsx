@@ -682,6 +682,32 @@ describe("mark all read", () => {
     expect(markMatchingRead).not.toHaveBeenCalled();
   });
 
+  test("marks without asking once every page is loaded", async () => {
+    const markMatchingRead = marker();
+    await mount({ items: unreadItems(30), markMatchingRead });
+    await click("Load older");
+    await click("Mark all 30 read");
+    expect(dialog()).toBeNull();
+    expect(markMatchingRead).toHaveBeenCalledTimes(1);
+  });
+
+  test("still asks when a colleague read rows of an older page that look unread here", async () => {
+    const { container } = await mount({ items: unreadItems(51) }, [], undefined, { live: true });
+    await click("Load older");
+    expect(rows(container)).toHaveLength(50);
+    listed = listed.map((n) => (n.seq === 10 ? { ...n, readAt: "2026-09-01T19:00:00.000Z" } : n));
+    // Opening a row moves `revision`, which re-reads the first page only.
+    await act(async () => {
+      rows(container)[0]?.click();
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await click("Mark all 49 read");
+    expect(dialog()?.textContent).toContain("Mark 49 notifications read?");
+    expect(listed.find((n) => n.seq === 1)?.readAt).toBeUndefined();
+  });
+
   test("confirming sends the filters and the newest item read as the cutoff", async () => {
     const markMatchingRead = marker();
     const { container } = await mount(

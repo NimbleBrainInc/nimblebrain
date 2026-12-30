@@ -97,37 +97,48 @@ export type NotificationsListInput = Static<typeof NotificationsListInput>;
  * Every unread item a list's filters cover, however many pages that is. The
  * filters are `NotificationsListInput`'s own, so the two cannot come to mean
  * different things.
+ *
+ * Closed, and `source` may not be empty: a filter that is ignored widens the
+ * mark to items the caller meant to leave out, and nothing puts them back.
  */
-export const NotificationsMarkReadMatching = Type.Object({
-  /**
-   * Required: read state is shared, so a mark by filter stops at what the
-   * caller has seen rather than clearing an item that arrived a moment before.
-   */
-  through: Type.Number({
-    minimum: 0,
-    description:
-      "Only items with a `seq` at or below this. Pass the `cursor` from a newest-first " +
-      "`notifications__list` with the same filters, so nothing that arrived since is marked.",
-  }),
-  level: NotificationsListInput.properties.level,
-  source: NotificationsListInput.properties.source,
-  since: NotificationsListInput.properties.since,
-  query: NotificationsListInput.properties.query,
-});
+export const NotificationsMarkReadMatching = Type.Object(
+  {
+    /**
+     * Required: read state is shared, so a mark by filter stops at what the
+     * caller has seen rather than clearing an item that arrived a moment before.
+     */
+    through: Type.Number({
+      minimum: 0,
+      description:
+        "Only items with a `seq` at or below this. Pass the `cursor` from a newest-first " +
+        "`notifications__list` with the same filters, so nothing that arrived since is marked.",
+    }),
+    level: NotificationsListInput.properties.level,
+    source: Type.Optional(
+      Type.String({ ...NotificationsListInput.properties.source, minLength: 1 }),
+    ),
+    since: NotificationsListInput.properties.since,
+    query: NotificationsListInput.properties.query,
+  },
+  { additionalProperties: false },
+);
 export type NotificationsMarkReadMatching = Static<typeof NotificationsMarkReadMatching>;
 
-export const NotificationsMarkReadInput = Type.Object({
-  ids: Type.Optional(
-    Type.Array(Type.String({ minLength: 3, maxLength: 512 }), {
-      minItems: 1,
-      maxItems: NOTIFICATION_LIST_MAX_LIMIT,
-      description:
-        "Notification ids, exactly as `notifications__list` returned them. Pass this or " +
-        "`matching`, not both.",
-    }),
-  ),
-  matching: Type.Optional(NotificationsMarkReadMatching),
-});
+export const NotificationsMarkReadInput = Type.Object(
+  {
+    ids: Type.Optional(
+      Type.Array(Type.String({ minLength: 3, maxLength: 512 }), {
+        minItems: 1,
+        maxItems: NOTIFICATION_LIST_MAX_LIMIT,
+        description:
+          "Notification ids, exactly as `notifications__list` returned them. Pass this or " +
+          "`matching`, not both.",
+      }),
+    ),
+    matching: Type.Optional(NotificationsMarkReadMatching),
+  },
+  { additionalProperties: false },
+);
 export type NotificationsMarkReadInput = Static<typeof NotificationsMarkReadInput>;
 
 // -- Output schemas (AGENTS.md 2.1) ---------------------------------------

@@ -137,6 +137,12 @@ function listArgsFrom(filters: InboxFilters): NotificationsListInput {
  */
 interface UnreadMatches {
   count: number;
+  /**
+   * How many of `count` fell past the first page. Taken from the same read,
+   * because the rows of older pages are not re-read: one a colleague has since
+   * read still looks unread here, so counting rows would overstate what is seen.
+   */
+  beyondFirstPage: number;
   request: NotificationsMarkReadMatching;
 }
 
@@ -153,7 +159,8 @@ function unreadMatchesFrom(
   if (args.source) request.source = args.source;
   if (args.since) request.since = args.since;
   if (args.query) request.query = args.query;
-  return { count, request };
+  const beyondFirstPage = count - page.filter((item) => !item.readAt).length;
+  return { count, beyondFirstPage, request };
 }
 
 /**
@@ -376,19 +383,21 @@ function useReachLinkedItem({
 
 /**
  * "Mark all read" for the view on screen: straight away when every match is
- * loaded, and behind a confirm when it reaches items nobody here has seen,
- * because read state is the whole workspace's and nothing puts it back.
+ * known to be loaded, and behind a confirm when it may reach items nobody here
+ * has seen, because read state is the whole workspace's and nothing puts it
+ * back.
  */
 function useMarkAll({
   viewKey,
   matches,
-  shownUnread,
+  hasMore,
   clearLocally,
 }: {
   /** The workspace and filters. A mark that lands after either moved on paints nothing. */
   viewKey: string;
   matches: UnreadMatches | null;
-  shownUnread: number;
+  /** Whether the view has pages below what is loaded. */
+  hasMore: boolean;
   clearLocally: (through: number) => void;
 }) {
   const { markMatchingRead } = useNotifications();
@@ -411,10 +420,11 @@ function useMarkAll({
     if (view.current === startedIn) clearLocally(request.through);
   };
 
+  const mayReachUnseen = hasMore && (matches?.beyondFirstPage ?? 0) > 0;
   const start = async () => {
     if (!matches || pending) return;
     setError(null);
-    if (matches.count > shownUnread) {
+    if (mayReachUnseen) {
       setConfirming(matches);
       setOpen(true);
       return;
@@ -547,7 +557,7 @@ export function NotificationsPage() {
   const markAll = useMarkAll({
     viewKey: JSON.stringify([activeWorkspace?.id, filters]),
     matches,
-    shownUnread: items.filter((item) => !item.readAt).length,
+    hasMore,
     clearLocally,
   });
 
@@ -569,10 +579,12 @@ export function NotificationsPage() {
         <ConfirmDialog
           open={markAll.open}
           onOpenChange={markAll.setOpen}
-          title={`Mark ${count(markAll.confirming?.count ?? 0)} notifications read?`}
+          title={`Mark ${count(markAll.confirming?.count ?? 0)} ${
+            markAll.confirming?.count === 1 ? "notification" : "notifications"
+          } read?`}
           description={`This covers every unread item${
             narrowsUnread(filters) ? " matching your filters" : ""
-          }, including ones not loaded here. They'll be read for everyone in this workspace.`}
+          }, including any not loaded here. They'll be read for everyone in this workspace.`}
           confirmLabel={`Mark ${count(markAll.confirming?.count ?? 0)} read`}
           pendingLabel="Marking…"
           onConfirm={markAll.confirm}
