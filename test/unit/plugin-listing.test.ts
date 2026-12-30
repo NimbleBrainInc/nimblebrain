@@ -548,7 +548,7 @@ async function buildHarness(opts: {
         lookUpAccount: async () => null,
       }),
     getRegistryForWorkspace: () => stub<ToolRegistry>({ getSource: () => undefined }),
-    connectorAdmission: async () => ADMIT_ALL,
+    toolAdmission: async () => ADMIT_ALL,
     listConnectorOverlays: () => opts.overlays ?? [],
     listPublishedSkills: async () => opts.published ?? [],
     getPlacementRegistry: () => placements,

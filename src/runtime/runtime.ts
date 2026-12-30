@@ -197,13 +197,19 @@ import {
   adminToolDenial,
   adminToolsContractWarnings,
   auditArguments,
-  type ConnectorAdmission,
   filterAdmittedTools,
   isAdminToolAllowed,
   isDeclaredAdminTool,
   parseAdminToolsDeclaration,
+  type ToolAdmission,
 } from "../permissions/admin-tools.ts";
 import { hostOnlyToolDenial, isHostOnlyTool } from "../permissions/host-only-tools.ts";
+import {
+  type DoorCaller,
+  kernelToolDenial,
+  refusedAtDoor,
+  type ToolRequirements,
+} from "../permissions/kernel-requirement.ts";
 import {
   isDisallowed,
   type PermissionOwner,
@@ -336,6 +342,7 @@ import {
   isIdentitySource,
   personalConnectorWireName,
 } from "../tools/identity-sources.ts";
+import { kernelToolRequirements } from "../tools/in-process-app.ts";
 import {
   resolveInstanceCredentialRefs,
   type WithCredentialRefs,
@@ -3500,7 +3507,7 @@ export class Runtime {
     const [allWorkspaceTools, identityTools, admission] = await Promise.all([
       registry.availableTools(),
       this.listIdentitySourceTools(),
-      this.connectorAdmission(wsId, identity),
+      this.toolAdmission(wsId, identity),
     ]);
     const workspaceTools = filterAdmittedTools(allWorkspaceTools, admission);
     const visible = (name: string) => isToolVisibleToRole(name, identity.orgRole);
@@ -4867,7 +4874,7 @@ export class Runtime {
       registry.availableTools(),
       this.listIdentitySourceTools(),
       identityId ? this._listGrantedPersonalConnectorTools(identityId, wsId) : Promise.resolve([]),
-      this.connectorAdmission(wsId, identityId ? { id: identityId } : null),
+      this.toolAdmission(wsId, identityId ? { id: identityId } : null),
     ]);
     // A connector's `adminTools` leave a non-admin's listing here, where every
     // listing that reads this method (the engine's universe, `nb__search`,
@@ -5020,7 +5027,7 @@ export class Runtime {
     return {
       permissionStore: this.getPermissionStore(),
       adminDenial: (serverName, toolName, input) =>
-        this.connectorAdminDenial(wsId, getRequestContext()?.identity, serverName, toolName, {
+        this.toolCallDenial(wsId, getRequestContext()?.identity, serverName, toolName, {
           input,
           caller: "api",
         }),
@@ -5761,34 +5768,84 @@ export class Runtime {
   }
 
   /**
-   * `principal`'s admission to the connector tools of `wsId`: which declared
-   * `adminTools` it may list and call, minus every declared lifecycle handler,
-   * which only the host calls (`isHostOnlyTool`) and which no principal is
-   * admitted to, admins included.
+   * `principal`'s admission to the tools of `wsId`, resolved once and asked
+   * per tool. Every listing filters with it and every dispatch door refuses
+   * with its counterpart ({@link toolCallDenial}), so the two cannot disagree.
+   *
+   *  - A kernel tool is admitted unless no row of its stated requirement could
+   *    admit a call (`refusedAtDoor`): a tool with one answer is asked in this
+   *    workspace, and a tool only an org admin may call is left out for a
+   *    caller the door knows is not one.
+   *  - A connector tool is admitted unless the catalog names it in
+   *    `adminTools` and the principal does not hold the connector's `manage`,
+   *    or the connector binds it as a lifecycle handler, which only the host
+   *    calls (`isHostOnlyTool`) and no principal is admitted to.
    *
    * Every caller pays one catalog read (cached) per listing and per connector
-   * tool call. A principal who holds every connector's `manage` permission, in
-   * a workspace whose catalog declares no lifecycle handler, is admitted to
-   * everything. No principal holds nothing, so declared admin tools are refused.
+   * tool call. No principal holds nothing, so declared admin tools are refused.
    *
    * Kernel identity sources and personal connectors are not in the workspace
    * registry and never reach this: a personal connector acts on its owner's
    * account, not on the workspace.
    */
-  async connectorAdmission(
+  async toolAdmission(
     wsId: string,
-    principal: Pick<UserIdentity, "id"> | null | undefined,
-  ): Promise<ConnectorAdmission> {
-    return this.admissionWith(wsId, principal, await this.connectorGatesFor(wsId));
+    principal: DoorCaller | null | undefined,
+  ): Promise<ToolAdmission> {
+    const ws = principal ? await this._workspaceStore.get(wsId) : null;
+    const connectors = await this.admissionWith(principal, ws, await this.connectorGatesFor(wsId));
+    return {
+      admits: (serverName, toolName) => {
+        const requires = this.kernelRequirementsOf(serverName)?.get(toolName);
+        if (requires === undefined) return connectors.admits(serverName, toolName);
+        return refusedAtDoor(requires, principal, ws) === null;
+      },
+    };
   }
 
-  /** {@link connectorAdmission} against gates the caller already resolved. */
+  /**
+   * What the tools of the kernel source named `serverName` need, or
+   * `undefined` for any other source. A kernel source's name is reserved
+   * (`isReservedServerName`), so no connector answers to it.
+   *
+   * A kernel source serves exactly the tools it stated a requirement for
+   * (`defineKernelApp`), so a tool name the map lacks reaches no handler.
+   */
+  private kernelRequirementsOf(
+    serverName: string,
+  ): ReadonlyMap<string, ToolRequirements> | undefined {
+    const source = this.getKernelSource(serverName);
+    return source ? kernelToolRequirements(source) : undefined;
+  }
+
+  /**
+   * The refusal for a call to a kernel tool, or `null` when the door lets it
+   * through to its handler: a call no row of the tool's stated requirement
+   * could admit (`refusedAtDoor`). `wsId` is the workspace the call is made
+   * in, or `null` at the door that has none. A tool the kernel does not serve
+   * answers `null`: connector tools are decided by {@link toolCallDenial}.
+   */
+  async kernelToolCallDenial(
+    wsId: string | null,
+    principal: DoorCaller | null | undefined,
+    serverName: string,
+    toolName: string,
+    input: Record<string, unknown>,
+  ): Promise<ToolResult | null> {
+    const requires = this.kernelRequirementsOf(serverName)?.get(toolName);
+    if (requires === undefined) return null;
+    const ws = principal && wsId ? await this._workspaceStore.get(wsId) : null;
+    const action = typeof input.action === "string" ? input.action : undefined;
+    const unmet = refusedAtDoor(requires, principal, ws, action);
+    return unmet === null ? null : kernelToolDenial(serverName, toolName, unmet);
+  }
+
+  /** A caller's admission to connector tools, against gates and a roster already read. */
   private async admissionWith(
-    wsId: string,
     principal: Pick<UserIdentity, "id"> | null | undefined,
+    ws: Workspace | null,
     declared: Map<string, ConnectorGates>,
-  ): Promise<ConnectorAdmission> {
-    const ws = principal ? await this._workspaceStore.get(wsId) : null;
+  ): Promise<ToolAdmission> {
     const gates = [...declared.values()];
     const anyHostOnly = gates.some((g) => g.lifecycle !== undefined);
     const anyAdminTools = gates.some((g) => g.adminTools !== undefined);
@@ -5809,24 +5866,29 @@ export class Runtime {
   }
 
   /**
-   * The refusal for one call, or `null` when `principal` may make it: the
-   * `host_only_tool` refusal for a declared lifecycle handler, whoever calls,
-   * else the `workspace_admin_required` refusal for a declared admin tool a
-   * non-admin calls. Every dispatch door runs this beside `assertToolAllowed`
-   * for a workspace connector tool, once per call.
+   * The refusal for one call, or `null` when `principal` may make it. For a
+   * kernel tool, the `permission_denied` refusal naming what the tool needs
+   * ({@link kernelToolCallDenial}). For a connector tool, the `host_only_tool`
+   * refusal for a declared lifecycle handler, whoever calls, else the
+   * `workspace_admin_required` refusal for a declared admin tool a non-admin
+   * calls. Every dispatch door runs this beside `assertToolAllowed` for a
+   * workspace tool, once per call.
    *
    * It is also where a call to a declared admin tool is audited, admitted or
    * refused: every door already passes through here, so the line cannot be
    * forgotten by a door or a connector. A host-only refusal is not an admin
    * tool call and writes no line.
    */
-  async connectorAdminDenial(
+  async toolCallDenial(
     wsId: string,
-    principal: Pick<UserIdentity, "id"> | null | undefined,
+    principal: DoorCaller | null | undefined,
     serverName: string,
     toolName: string,
     call: AdminToolCall,
   ): Promise<ToolResult | null> {
+    if (this.kernelRequirementsOf(serverName)) {
+      return this.kernelToolCallDenial(wsId, principal, serverName, toolName, call.input);
+    }
     // The called connector's binding is resolved first, reconnecting if it
     // dropped: the call would reconnect on its own, and a binding read from a
     // closed connection is unknown, which would admit a wire-declared handler.
@@ -5844,7 +5906,8 @@ export class Runtime {
     if (isHostOnlyTool(declared.get(serverName)?.lifecycle, toolName)) {
       return hostOnlyToolDenial(serverName, toolName);
     }
-    const admission = await this.admissionWith(wsId, principal, declared);
+    const ws = principal ? await this._workspaceStore.get(wsId) : null;
+    const admission = await this.admissionWith(principal, ws, declared);
     const admitted = admission.admits(serverName, toolName);
     if (isDeclaredAdminTool(declared.get(serverName)?.adminTools, toolName)) {
       await this.auditAdminToolCall(wsId, principal, serverName, toolName, call, admitted);

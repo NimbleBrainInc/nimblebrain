@@ -217,6 +217,13 @@ cannot be served without an answer, and it never goes on the wire.
   (`holds(ws, identity, REQUIRES.set_secret)`), never a second literal.
 - `readOnlyHint` and the other annotations are hints to a client. They
   decide nothing about who may call.
+- **The doors ask it** (`Runtime.toolCallDenial`, `src/runtime/AGENTS.md`). A
+  tool with one answer is decided there, in the workspace the call is made
+  in, and left out of the listing of a caller it would refuse; so one answer
+  means the tool acts on that workspace and nowhere else. A tool that acts
+  on a workspace it finds (an argument, a path) states a table, and its
+  handler asks the row the call comes under. A tool marked workspace-optional
+  states `caller`, `org-admin` or a table, never one answer about a workspace.
 
 `test/unit/permissions/kernel-requirements.test.ts` lists every tool, action
 and case of every kernel source with its answer. Adding one, or changing an

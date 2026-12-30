@@ -1140,7 +1140,8 @@ export async function handleToolCall(
  * declares it works with no workspace (`tools/workspace-optional.ts`); every
  * other tool is answered as not found here, as an unknown one is. The request
  * context carries the caller and no workspace, so a handler that needs one
- * refuses. Feature and role gates are the workspace door's own. ADR-0043.
+ * refuses. Feature and role gates are the workspace door's own, and so is the
+ * tool's stated requirement (`Runtime.kernelToolCallDenial`). ADR-0043.
  */
 export async function handleIdentityToolCall(
   request: Request,
@@ -1181,12 +1182,23 @@ export async function handleIdentityToolCall(
   const callId = `api_${crypto.randomUUID().slice(0, 8)}`;
   emitBridgeToolCall(eventSink, toolName, callId, server, identity, null);
   const t0 = performance.now();
+  const bareToolName = splitInnerToolName(toolName).bareToolName;
   let result: Awaited<ReturnType<ToolSource["execute"]>>;
   try {
-    // This door is the first-party web shell's, as the workspace door is.
-    result = await runWithRequestContext({ identity: identity ?? null, shellCall: true }, () =>
-      source.execute(splitInnerToolName(toolName).bareToolName, validated.coercedArgs),
-    );
+    // The tool's own stated requirement, asked with no workspace: the registry
+    // asks it on the workspace door, and no registry stands in front of this one.
+    result =
+      (await runtime.kernelToolCallDenial(
+        null,
+        identity,
+        server,
+        bareToolName,
+        validated.coercedArgs,
+      )) ??
+      // This door is the first-party web shell's, as the workspace door is.
+      (await runWithRequestContext({ identity: identity ?? null, shellCall: true }, () =>
+        source.execute(bareToolName, validated.coercedArgs),
+      ));
   } catch (err) {
     emitBridgeToolDone(
       eventSink,

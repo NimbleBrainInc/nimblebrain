@@ -61,7 +61,7 @@ import type { UserIdentity } from "../identity/provider.ts";
 import { notifyReady } from "../lifecycle/notify.ts";
 import { MINTED_PROVIDER } from "../oauth/minted-credential-provider.ts";
 import { log } from "../observability/log.ts";
-import { type ConnectorAdmission, filterAdmittedTools } from "../permissions/admin-tools.ts";
+import { filterAdmittedTools, type ToolAdmission } from "../permissions/admin-tools.ts";
 import type { RequirementCases } from "../permissions/kernel-requirement.ts";
 import type { PermissionOwner, ToolPolicy } from "../permissions/permission-store.ts";
 import type { PluginAccount, PluginsListOutput } from "../platform/schemas/plugins.ts";
@@ -1028,7 +1028,7 @@ type InstalledEntry = {
   toolCount: number;
   /**
    * The bare names of this connector's tools the caller may call, decided by
-   * the gate every dispatch door refuses with (`Runtime.connectorAdmission`:
+   * the gate every dispatch door refuses with (`Runtime.toolAdmission`:
    * the catalog's `adminTools` against the caller's workspace role, and the
    * host-only lifecycle handlers no one calls). A UI offers a control only
    * when the tool behind it is listed. It describes tools, never a role, so a
@@ -1099,7 +1099,7 @@ interface InstalledEntryDeps {
   catalogById: Map<string, ConnectorCatalogEntry>;
   resolveUserLabel: (userId: string) => Promise<string | undefined>;
   /** The caller's admission to this workspace's connector tools, read once. */
-  admission: ConnectorAdmission;
+  admission: ToolAdmission;
   /** When set, `buildInstalledEntry` skips every instance except this one
    *  before any per-instance IO. */
   onlyServerName?: string;
@@ -1166,7 +1166,7 @@ async function probeToolsAndVersion(
 }
 
 /** The bare names of `tools` that `admission` lets the caller call. */
-function allowedToolNames(tools: readonly Tool[], admission: ConnectorAdmission): string[] {
+function allowedToolNames(tools: readonly Tool[], admission: ToolAdmission): string[] {
   return filterAdmittedTools(tools, admission).map((t) => splitInnerToolName(t.name).bareToolName);
 }
 
@@ -1543,7 +1543,7 @@ async function listInstalledEntries(
     catalogByUrl,
     catalogById,
     resolveUserLabel,
-    admission: await ctx.runtime.connectorAdmission(wsId, callerId ? { id: callerId } : null),
+    admission: await ctx.runtime.toolAdmission(wsId, callerId ? { id: callerId } : null),
     ...opts,
   };
   for (const instance of lifecycle.getInstances()) {
