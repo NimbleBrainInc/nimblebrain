@@ -362,6 +362,35 @@ describe("PluginsPage — Workspace | Personal", () => {
 });
 
 describe("PluginsPage — rows", () => {
+  test("a plugin with no server says how many skills it brings, never Connected", async () => {
+    plugins = [
+      plugin({
+        id: "workspace:plugin:notes@acme",
+        displayName: "Notes",
+        owner: { kind: "workspace" },
+        address: "notes@acme",
+        servers: [],
+        skills: [{ name: "notes", kind: "unbound" }],
+      }),
+      plugin({
+        id: "workspace:plugin:style@acme",
+        displayName: "Style",
+        owner: { kind: "workspace" },
+        address: "style@acme",
+        servers: [],
+        skills: [
+          { name: "writing", kind: "unbound" },
+          { name: "tone", kind: "unbound" },
+        ],
+      }),
+    ];
+    mounted = await mount();
+    const state = (id: string) =>
+      row(mounted!.container, id)?.querySelector('[data-testid="plugin-state"]')?.textContent;
+    expect(state("workspace:plugin:notes@acme")).toBe("1 skill");
+    expect(state("workspace:plugin:style@acme")).toBe("2 skills");
+  });
+
   test("a ready row says its state on the right: the account it uses, else Connected", async () => {
     plugins = [
       GITHUB,

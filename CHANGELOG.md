@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A skill installed from a catalog on its own is listed with the other plugins, with a page that shows its skills and removes it, and **From your plugins** on the Skills page names every skill a plugin brings, the ones bound to no server included. `list_plugins` reports those as `kind: "unbound"` with no `serverName` ([docs](https://docs.nimblebrain.ai/using/skills/#auditing-what-connectors-contribute)).
+
 ## [0.105.1] - 2026-12-30
 
 ### Changed

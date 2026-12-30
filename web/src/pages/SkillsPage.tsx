@@ -212,12 +212,14 @@ function SkillsList({ wsId, slug }: { wsId: string; slug: string }) {
           <div>
             {model.fromPlugins.map((row) => (
               <PluginSkillRowView
-                key={`${row.plugin.id}:${row.skill.serverName}:${row.skill.name}`}
+                key={`${row.plugin.id}:${row.skill.serverName ?? ""}:${row.skill.name}`}
                 row={row}
                 to={pluginPath(slug, row.plugin)}
                 line={pluginSkillLine(
                   row,
-                  loads.get(loadsKey(row.skill.serverName, row.skill.name)),
+                  row.skill.serverName
+                    ? loads.get(loadsKey(row.skill.serverName, row.skill.name))
+                    : undefined,
                 )}
               />
             ))}
@@ -236,7 +238,8 @@ const ROW =
  * patterns can reach only its own server's tools (the runtime prefixes them
  * with the server's name, whatever the plugin's owner), so a tool-bound one
  * loads when its plugin is used, which names the plugin already. An overlay is
- * always tool-bound, listed or not.
+ * always tool-bound, listed or not. A skill bound to no server has no entry
+ * among the servers' skills, so its line names its plugin alone.
  */
 function pluginSkillLine(row: PluginSkillRow, input: SkillMechanismInput | undefined): string {
   const name = row.plugin.displayName;

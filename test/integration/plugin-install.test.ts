@@ -372,6 +372,48 @@ describe("plugin install", () => {
     );
   }, 30_000);
 
+  test("the plugin list names a skill-only plugin and every skill a record owns", async () => {
+    const skill = new TextEncoder().encode(skillMd("notes", { body: "Keep notes short." }));
+    writeListing([
+      publish("notion", notionPlugin()),
+      publish("notes", skill, { type: "application/agent-skills+md" }),
+    ]);
+    const { call } = await boot();
+    for (const address of ["notion@test", "notes@test"]) {
+      expect((await call({ action: "install", address })).isError).toBe(false);
+    }
+
+    const { plugins } = (await call({ action: "list_plugins" }))
+      .structuredContent as PluginsListOutput;
+    expect(plugins.map((p) => [p.id, p.servers.map((s) => s.serverName), p.skills])).toEqual([
+      [
+        "workspace:plugin:notion@test",
+        [NOTION_SERVER],
+        [
+          {
+            name: "notion",
+            description: "How to use notion.",
+            kind: "overlay",
+            serverName: NOTION_SERVER,
+          },
+          { name: "writing", description: "How to use writing.", kind: "unbound" },
+        ],
+      ],
+      [
+        "workspace:plugin:notes@test",
+        [],
+        [{ name: "notes", description: "How to use notes.", kind: "unbound" }],
+      ],
+    ]);
+    // No server shows a skill-only plugin as itself, so its catalog entry does.
+    expect(plugins[1]).toMatchObject({ displayName: "notes", description: "notes item" });
+
+    // It is removed by its address, as any plugin is.
+    expect((await call({ action: "uninstall", address: "notes@test" })).isError).toBe(false);
+    const after = (await call({ action: "list_plugins" })).structuredContent as PluginsListOutput;
+    expect(after.plugins.map((p) => p.id)).toEqual(["workspace:plugin:notion@test"]);
+  }, 30_000);
+
   test("two plugins share one connection; uninstalling one keeps it and hands over its record", async () => {
     const first = pluginZip({ name: "notion", servers: { notion: NOTION } });
     const second = pluginZip({

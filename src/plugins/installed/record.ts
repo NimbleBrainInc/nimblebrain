@@ -74,9 +74,27 @@ export interface InstalledPluginRecord {
   required?: true;
 }
 
+/** A plugin's name in its catalog: its address before `@`. */
+export function pluginNameOf(address: string): string {
+  const at = address.lastIndexOf("@");
+  return at > 0 ? address.slice(0, at) : address;
+}
+
 /** A connector's lifecycle key, from its registry name. */
 export function connectionOf(connector: Pick<InstalledPluginConnector, "name">): string {
   return slugifyServerName(connector.name);
+}
+
+/**
+ * The connector a record's skill is bound to: the one whose key the skill
+ * names. None for a skill that names no server, or a key its plugin has no
+ * server for; that skill is unbound and loads from its owner's skill pool.
+ */
+export function boundConnectorOf(
+  record: Pick<InstalledPluginRecord, "connectors">,
+  skill: Pick<InstalledPluginSkill, "server">,
+): InstalledPluginConnector | undefined {
+  return skill.server ? record.connectors.find((c) => c.key === skill.server) : undefined;
 }
 
 /**

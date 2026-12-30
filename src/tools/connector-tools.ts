@@ -70,6 +70,7 @@ import type { InstalledPluginRecord, PluginOwner } from "../plugins/installed/re
 import { textContent } from "../run/content-helpers.ts";
 import type { ToolResult } from "../run/types.ts";
 import type { Runtime } from "../runtime/runtime.ts";
+import { loadManagedPoolSkills, managedSkillRoots } from "../skills/managed-skills.ts";
 import { canonicalJson } from "../util/jcs.ts";
 import { validateAdditionalAuthorizationParams } from "../util/oauth-params.ts";
 import { splitInnerToolName } from "../util/tool-name.ts";
@@ -94,7 +95,12 @@ import {
   uninstallPlugin,
   updatePlugin,
 } from "./plugin-install.ts";
-import { accountOf, type PluginDisplay, projectPlugins } from "./plugin-listing.ts";
+import {
+  accountOf,
+  type PluginDisplay,
+  type PoolSkillFacts,
+  projectPlugins,
+} from "./plugin-listing.ts";
 import { createSsrfGuardedFetch } from "./ssrf-guarded-fetch.ts";
 import type { Tool, ToolSource } from "./types.ts";
 import { WORKSPACE_OPTIONAL_META } from "./workspace-optional.ts";
@@ -852,17 +858,38 @@ async function handleListPlugins(
     personal: personal.map((c) => ({ ...c, ...deriveConnectorStatus({ state: c.state }) })),
     overlays: ctx.runtime.listConnectorOverlays(wsId),
     published,
+    workspacePool: poolSkillFacts(ctx, { kind: "workspace", wsId }, workspaceRecords),
+    personalPool: poolSkillFacts(ctx, { kind: "person", userId: callerId }, personalRecords),
     placements: ctx.runtime.getPlacementRegistry().forWorkspace(wsId),
   });
-  const lines = output.plugins.map(
-    (p) =>
-      `- ${p.displayName} (${p.owner.kind}${p.owner.kind === "person" && !p.granted ? ", not granted here" : ""}; ${p.servers.map((s) => s.status).join(", ")})`,
-  );
+  const lines = output.plugins.map((p) => {
+    const here = p.owner.kind === "person" && !p.granted ? ", not granted here" : "";
+    const state = p.servers.length > 0 ? p.servers.map((s) => s.status).join(", ") : "skills only";
+    return `- ${p.displayName} (${p.owner.kind}${here}; ${state})`;
+  });
   return {
     content: textContent(lines.length ? lines.join("\n") : "No plugins in this workspace."),
     structuredContent: output,
     isError: false,
   };
+}
+
+/**
+ * An owner's unbound managed skills as their pool holds them, for the
+ * descriptions of the skills `records` name. Not read when no record names a
+ * skill.
+ */
+function poolSkillFacts(
+  ctx: ManageConnectorsContext,
+  owner: PluginOwner,
+  records: readonly InstalledPluginRecord[],
+): PoolSkillFacts[] {
+  if (!records.some((r) => r.skills.length > 0)) return [];
+  const { pluginSkills } = managedSkillRoots(ctx.runtime.getWorkDir(), owner);
+  return loadManagedPoolSkills(pluginSkills).map((s) => ({
+    name: s.manifest.name,
+    ...(s.manifest.description ? { description: s.manifest.description } : {}),
+  }));
 }
 
 /**

@@ -47,13 +47,23 @@ export const PluginServer = Type.Object({
 });
 export type PluginServer = Static<typeof PluginServer>;
 
-/** A skill that comes with the plugin: a curated overlay, or one its server publishes. */
+/**
+ * A skill that comes with the plugin and reaches this workspace: one its
+ * installed-plugin record names (ADR-0077), or one a server of it publishes.
+ */
 export const PluginSkill = Type.Object({
   name: Type.String(),
   description: Type.Optional(Type.String()),
-  kind: StringEnum(["overlay", "published"] as const),
-  /** The server the skill is bound to. */
-  serverName: Type.String(),
+  /**
+   * - `overlay`: a managed skill bound to one of the plugin's servers,
+   *   delivered on that server's first tool call.
+   * - `published`: a skill one of its servers publishes.
+   * - `unbound`: a managed skill bound to no server. It loads as its owner's
+   *   skills do, under the name `plugin:<address>:<name>`.
+   */
+  kind: StringEnum(["overlay", "published", "unbound"] as const),
+  /** The server the skill is bound to. Absent for an `unbound` skill. */
+  serverName: Type.Optional(Type.String()),
 });
 export type PluginSkill = Static<typeof PluginSkill>;
 
@@ -79,11 +89,17 @@ export const Plugin = Type.Object({
   owner: PluginOwner,
   /**
    * Whether the plugin acts in the requested workspace. Always true for a
-   * workspace plugin; for a person's plugin, whether its owner granted it here.
+   * workspace plugin; for a person's plugin, whether its owner granted every
+   * connection it has here, so one with no connection acts here.
    */
   granted: Type.Boolean(),
-  /** One or more servers. */
+  /** Its connections here. None for a plugin that brings only skills. */
   servers: Type.Array(PluginServer),
+  /**
+   * For a person's plugin, the unbound skills only: they load in every
+   * workspace their owner is in, granted here or not, and a bound one is
+   * delivered only to a workspace's own connection.
+   */
   skills: Type.Array(PluginSkill),
   apps: Type.Array(PluginApp),
   /**

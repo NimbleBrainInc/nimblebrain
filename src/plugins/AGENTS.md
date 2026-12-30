@@ -119,6 +119,10 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   (`src/services/workspace-conversation-starters.ts`) gives each record's starters under the first of
   its connections the workspace has; `list_plugins` (`src/tools/plugin-listing.ts`) lists each
   record as one plugin over its connections, and a connector no record names as a plugin of its own.
+  A record with no connection (a skill installed on its own) is a plugin with no server, and a
+  plugin's managed skills are the ones its record names: bound to a connection by its key
+  (`boundConnectorOf`), else unbound. A person's plugin lists its unbound skills only, since a run
+  reads bound skills from the workspace's store alone.
   Neither opens an archive. A connection's overlay (the published `skill://` guidance it supersedes)
   is read from the record's bound skills too.
 - **Every install from a catalog is a plugin install.** `install` takes an `address`; an entry

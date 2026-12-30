@@ -163,8 +163,9 @@ export interface SkillsModel {
   /** The segment's authored skills that match the search, by name. */
   rows: AuthoredSkill[];
   /**
-   * Skills that came with the segment's plugins acting here and match the
-   * search, by name. A person's plugin not on here brings nothing here.
+   * Skills that came with the segment's plugins, reach this workspace and
+   * match the search, by name. A skill bound to a server reaches here only
+   * where its plugin is on; one bound to none goes wherever its owner does.
    */
   fromPlugins: PluginSkillRow[];
 }
@@ -183,8 +184,9 @@ export function buildSkillsModel(
     .filter((s) => matches(`${s.name} ${s.description ?? ""}`, terms))
     .sort((a, b) => byName(a.name, b.name));
   const fromPlugins = plugins
-    .filter((p) => pluginSegment(p) === opts.segment && p.granted)
+    .filter((p) => pluginSegment(p) === opts.segment)
     .flatMap((plugin) => plugin.skills.map((skill) => ({ skill, plugin })))
+    .filter(({ skill, plugin }) => plugin.granted || !skill.serverName)
     .filter(({ skill, plugin }) =>
       matches(`${skill.name} ${skill.description ?? ""} ${plugin.displayName}`, terms),
     )

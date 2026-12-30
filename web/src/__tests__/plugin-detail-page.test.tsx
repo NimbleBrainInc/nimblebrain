@@ -81,6 +81,7 @@ const uninstallConnector = mock<typeof ApiClient.uninstallConnector>(async () =>
   scope: "workspace",
   serverName: "github",
 }));
+const uninstallPlugin = mock<typeof ApiClient.uninstallPlugin>(async () => ({ ok: true }));
 const updatePlugin = mock<typeof ApiClient.updatePlugin>(async (address) => ({
   ok: true,
   address,
@@ -117,6 +118,7 @@ mock.module("../api/client", () => ({
   signOutPersonalConnector,
   removePersonalConnector,
   uninstallConnector,
+  uninstallPlugin,
   updatePlugin,
   listConnectorToolsWithPermissions,
   setConnectorPermissions,
@@ -198,12 +200,14 @@ beforeEach(() => {
     signOutPersonalConnector,
     removePersonalConnector,
     uninstallConnector,
+    uninstallPlugin,
     updatePlugin,
     listConnectorToolsWithPermissions,
     setConnectorPermissions,
   ]) {
     m.mockClear();
   }
+  uninstallPlugin.mockImplementation(async () => ({ ok: true }));
   listPlugins.mockImplementation(async (wsId) => ({ wsId, plugins }));
   getInstalledConnector.mockImplementation(async () => ({ installed: installed() }));
   updatePlugin.mockImplementation(async (address) => ({ ok: true, address, updated: true }));
@@ -579,6 +583,93 @@ describe("PluginDetailPage — a workspace plugin", () => {
     plugins = [{ ...GITHUB, skills: [], apps: [] }];
     mounted = await mount(pagePath(GITHUB.id), "admin");
     expect(mounted.container.textContent).toContain("No tools to show right now.");
+  });
+});
+
+describe("PluginDetailPage — skills bound to no server", () => {
+  const NOTES: Plugin = {
+    id: "workspace:plugin:notes@acme",
+    displayName: "Notes",
+    description: "Short notes",
+    address: "notes@acme",
+    owner: { kind: "workspace" },
+    granted: true,
+    servers: [],
+    skills: [{ name: "notes", description: "How to take notes", kind: "unbound" }],
+    apps: [],
+  };
+  const ownSkills = (scope: ParentNode) =>
+    [...scope.querySelectorAll('[data-testid="plugin-own-skill"]')].map((el) => el.textContent);
+
+  test("a plugin with no server shows its skills, with no connection to read", async () => {
+    plugins = [NOTES];
+    mounted = await mount(pagePath(NOTES.id));
+
+    expect(mounted.container.querySelector("h1")?.textContent).toBe("Notes");
+    expect(testId(mounted.container, "plugin-owner")?.textContent).toBe(
+      "Skills for everyone in Helix",
+    );
+    expect(ownSkills(mounted.container)).toEqual(["notesHow to take notes"]);
+    expect(mounted.container.textContent).toContain("notes@acme");
+    expect(getInstalledConnector).not.toHaveBeenCalled();
+    expect(testId(mounted.container, "plugin-tabs")).toBeNull();
+  });
+
+  test("a workspace admin removes it by its address and returns to Plugins", async () => {
+    plugins = [NOTES];
+    mounted = await mount(pagePath(NOTES.id), "admin");
+    await click(testId(mounted.container, "plugin-remove"));
+    expect(dialog()?.textContent).toContain("Removes its skills for everyone in Helix.");
+    expect(uninstallPlugin).not.toHaveBeenCalled();
+    await click(button(dialog()!, "Remove"));
+    expect(uninstallPlugin).toHaveBeenCalledWith("notes@acme", "workspace", WS_ID);
+    expect(location).toBe(`/w/${SLUG}/plugins`);
+  });
+
+  test("a member, and anyone on a required one, is offered no Remove", async () => {
+    plugins = [NOTES];
+    mounted = await mount(pagePath(NOTES.id), "member");
+    expect(testId(mounted.container, "plugin-remove")).toBeNull();
+    mounted.unmount();
+
+    plugins = [{ ...NOTES, required: true }];
+    mounted = await mount(pagePath(NOTES.id), "admin");
+    expect(testId(mounted.container, "plugin-remove")).toBeNull();
+  });
+
+  test("a person removes their own from their identity", async () => {
+    const mine: Plugin = { ...NOTES, id: "person:plugin:notes@acme", owner: { kind: "person" } };
+    plugins = [mine];
+    mounted = await mount(pagePath(mine.id), "member");
+    expect(testId(mounted.container, "plugin-owner")?.textContent).toBe(
+      "Skills for you, in every workspace",
+    );
+    await click(testId(mounted.container, "plugin-remove"));
+    await click(button(dialog()!, "Remove"));
+    expect(uninstallPlugin).toHaveBeenCalledWith("notes@acme", "person", WS_ID);
+    expect(listPersonalConnectors).not.toHaveBeenCalled();
+  });
+
+  test("a plugin with servers lists them beneath its connections, apart from a server's own", async () => {
+    plugins = [
+      {
+        ...GITHUB,
+        skills: [...GITHUB.skills, { name: "writing", description: "Write well", kind: "unbound" }],
+      },
+      {
+        ...granola(true),
+        skills: [{ name: "meeting-recaps", kind: "unbound" }],
+      },
+    ];
+    personal = [granolaConnector([WS_ID])];
+    mounted = await mount(pagePath(GITHUB.id));
+    expect(ownSkills(mounted.container)).toEqual(["writingWrite well"]);
+    // The server's Skills tab counts its own skill only.
+    expect(mounted.container.querySelector('[data-tab="skills"]')?.textContent).toBe("Skills1");
+    mounted.unmount();
+
+    mounted = await mount(pagePath("person:granola"));
+    expect(ownSkills(mounted.container)).toEqual(["meeting-recaps"]);
   });
 });
 

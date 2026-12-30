@@ -14,6 +14,7 @@ import {
   removePersonalConnector,
   revokeConnector,
   signOutPersonalConnector,
+  uninstallPlugin,
   updatePlugin,
 } from "../api/client";
 import {
@@ -53,6 +54,7 @@ import {
   pluginConnected,
   pluginPath,
   reconnectedSignInNote,
+  unboundSkills,
   workspacePluginForServer,
 } from "../lib/plugins";
 import { secretHeaderFieldsFrom } from "../lib/secret-headers";
@@ -66,7 +68,8 @@ import { InlineError } from "./settings/components";
  * left-rule update notice above the tabs whenever a catalog update is waiting,
  * and focused underline tabs separating incompatible lifecycles (connector
  * settings iframe, workspace apps, read-only skills, and tool permissions — or
- * workspace grants for a person's plugin).
+ * workspace grants for a person's plugin). A plugin with no server (a skill
+ * installed on its own) has no connection to configure: its page is its skills.
  *
  * One column, because this renders in the main area beside the docked chat
  * (`web/DESIGN.md`).
@@ -161,6 +164,11 @@ function PluginDetail({ slug, pluginRef }: { slug: string; pluginRef: string }) 
   if (plugin === undefined) return <p className="text-sm text-muted-foreground">Loading…</p>;
   if (plugin === null) {
     return <p className="text-sm">This plugin is not installed in this workspace.</p>;
+  }
+  if (plugin.servers.length === 0) {
+    return (
+      <SkillsPlugin plugin={plugin} slug={slug} wsId={wsId} onChanged={() => void refresh()} />
+    );
   }
   return plugin.owner.kind === "workspace" ? (
     <WorkspacePlugin
@@ -362,6 +370,143 @@ function PluginAppsTab({
   );
 }
 
+/**
+ * The plugin's skills bound to none of its servers, read-only: each loads as
+ * its owner's own skills do. A server's skills are on that server's Skills tab.
+ */
+function PluginOwnSkills({ plugin }: { plugin: Plugin }) {
+  const skills = unboundSkills(plugin);
+  if (skills.length === 0) return null;
+  return (
+    <section className="space-y-3" data-testid="plugin-own-skills">
+      <PanelHeading
+        title="Skills"
+        hint={
+          plugin.owner.kind === "person"
+            ? "These load like your own skills, in every workspace you are in. They are read-only: an update replaces them."
+            : "These load like the workspace's own skills. They are read-only: an update replaces them."
+        }
+      />
+      <ul className="border-t border-border/60">
+        {skills.map((skill) => (
+          <li
+            key={skill.name}
+            className="border-b border-border/60 py-2.5"
+            data-testid="plugin-own-skill"
+            data-skill-name={skill.name}
+          >
+            <div className="text-sm text-foreground">{skill.name}</div>
+            {skill.description && (
+              <div className="mt-0.5 text-xs text-muted-foreground">{skill.description}</div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/**
+ * A plugin with no server: skills installed from a catalog on their own. There
+ * is no connection to sign in, grant or configure, so the page is its name,
+ * its skills, its update, and Remove (by its address) for whoever may change
+ * its owner: the person, or a workspace admin. A required one is not removed.
+ */
+function SkillsPlugin({
+  plugin,
+  slug,
+  wsId,
+  onChanged,
+}: {
+  plugin: Plugin;
+  slug: string;
+  wsId: string;
+  onChanged: () => void;
+}) {
+  const navigate = useNavigate();
+  const { workspaces } = useWorkspaceContext();
+  const { refresh: refreshSidebarUpdates } = usePluginUpdates();
+  const canWriteWorkspace = useCanWriteActiveWorkspace();
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
+  const mine = plugin.owner.kind === "person";
+  const canManage = mine || canWriteWorkspace;
+  const workspaceName = workspaces.find((w) => w.id === wsId)?.name ?? "this workspace";
+  const name = plugin.displayName;
+  const address = plugin.address;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-start gap-4">
+        <ConnectorIcon
+          name={name}
+          iconUrl={plugin.iconUrl}
+          className="mt-0.5 h-11 w-11 rounded-sm text-base"
+        />
+        <div className="min-w-0 flex-1">
+          <h1 className="text-2xl font-semibold tracking-tight leading-tight">{name}</h1>
+          <p className="mt-1 text-xs text-muted-foreground" data-testid="plugin-owner">
+            {mine
+              ? "Skills for you, in every workspace"
+              : `Skills for everyone in ${workspaceName}`}
+          </p>
+          {plugin.description && (
+            <p className="mt-2 max-w-[58ch] text-sm text-muted-foreground leading-relaxed">
+              {plugin.description}
+            </p>
+          )}
+        </div>
+        {canManage && address && !plugin.required && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            data-testid="plugin-remove"
+            onClick={() => setConfirmingRemove(true)}
+          >
+            Remove…
+          </Button>
+        )}
+      </div>
+
+      <UpdateNoticeBand
+        plugin={plugin}
+        workspaceName={workspaceName}
+        wsId={wsId}
+        canManage={canManage}
+        onUpdated={onChanged}
+      />
+
+      <PluginOwnSkills plugin={plugin} />
+
+      <PluginColophon plugin={plugin} />
+
+      {address && (
+        <ConfirmDialog
+          open={confirmingRemove}
+          onOpenChange={setConfirmingRemove}
+          title={`Remove ${name}?`}
+          description={
+            mine
+              ? "Removes its skills from your account, in every workspace."
+              : `Removes its skills for everyone in ${workspaceName}.`
+          }
+          confirmLabel="Remove"
+          pendingLabel="Removing…"
+          destructive
+          onConfirm={async () => {
+            await uninstallPlugin(address, plugin.owner.kind, wsId);
+            // No connector goes with it, so no lifecycle event refreshes the
+            // sidebar's update count.
+            refreshSidebarUpdates();
+            navigate(`/w/${slug}/plugins`);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
 /** Quiet bottom provenance line for address and required / retired catalog flags. */
 function PluginColophon({ plugin }: { plugin: Plugin }) {
   const statusLine = plugin.required || plugin.noLongerOffered ? catalogLine(plugin) : null;
@@ -422,6 +567,7 @@ function WorkspacePlugin({
           onRemoved={onRemoved}
         />
       ))}
+      <PluginOwnSkills plugin={plugin} />
     </div>
   );
 }
@@ -1094,6 +1240,8 @@ function PersonalPlugin({
           </div>
         </Tabs.Panel>
       </Tabs.Root>
+
+      <PluginOwnSkills plugin={plugin} />
 
       <PluginColophon plugin={plugin} />
 

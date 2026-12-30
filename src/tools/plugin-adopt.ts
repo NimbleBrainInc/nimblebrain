@@ -86,6 +86,7 @@ import {
   readArtifact,
 } from "../plugins/installed/artifact.ts";
 import {
+  boundConnectorOf,
   connectionOf,
   type InstalledPluginRecord,
   type PluginOwner,
@@ -400,9 +401,7 @@ async function restoreMissingSkills(
 ): Promise<void> {
   const roots = managedSkillRoots(workDir, owner);
   const pathOf = (skill: InstalledPluginRecord["skills"][number]): string => {
-    const connector = skill.server
-      ? record.connectors.find((c) => c.key === skill.server)
-      : undefined;
+    const connector = boundConnectorOf(record, skill);
     return connector
       ? join(roots.connectorSkills, connectionOf(connector), `${skill.name}.md`)
       : join(roots.pluginSkills, pluginSkillsDirName(record.address), `${skill.name}.md`);

@@ -1,4 +1,4 @@
-import type { Plugin } from "../_generated/platform-schemas/plugins";
+import type { Plugin, PluginSkill } from "../_generated/platform-schemas/plugins";
 
 /**
  * A plugin's page, `/w/<slug>/plugins/<ref>`. The ref is the listing's `id`,
@@ -29,6 +29,14 @@ export function pluginAccount(plugin: Plugin): string | undefined {
     if (account) return account;
   }
   return undefined;
+}
+
+/**
+ * The plugin's skills bound to none of its servers. Each loads as its owner's
+ * own skills do; a server's skills are read on that server's Skills tab.
+ */
+export function unboundSkills(plugin: Plugin): PluginSkill[] {
+  return plugin.skills.filter((s) => !s.serverName);
 }
 
 /** Whose account the plugin acts as. */

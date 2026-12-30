@@ -798,6 +798,15 @@ function PluginRow({
 }
 
 function stateWords(plugin: Plugin): React.ReactNode {
+  // No server: nothing connects, so the row says what the plugin brings.
+  if (plugin.servers.length === 0) {
+    const count = plugin.skills.length;
+    return (
+      <span className="truncate text-xs text-muted-foreground" data-testid="plugin-state">
+        {count === 1 ? "1 skill" : `${count} skills`}
+      </span>
+    );
+  }
   const notReady = plugin.servers.find((s) => s.status !== "ready");
   const status = notReady ? connectorStatusSummary(notReady.status) : null;
   if (status) {

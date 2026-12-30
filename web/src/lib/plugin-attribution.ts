@@ -65,7 +65,10 @@ export function pluginForSkill(ref: SkillRef, plugins: readonly Plugin[]): Plugi
     p.skills.some((s) => {
       if (ref.connector) return s.serverName === ref.connector && s.name === ref.name;
       if (ref.name.startsWith(CONNECTOR_SKILL_NAME_PREFIX)) {
-        return ref.name === `${CONNECTOR_SKILL_NAME_PREFIX}${s.serverName}:${s.name}`;
+        return (
+          s.serverName !== undefined &&
+          ref.name === `${CONNECTOR_SKILL_NAME_PREFIX}${s.serverName}:${s.name}`
+        );
       }
       return s.kind === "overlay" && s.name === ref.name;
     }),
