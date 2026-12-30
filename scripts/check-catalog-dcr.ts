@@ -14,12 +14,16 @@
  *      endpoint, such as an SSE URL a vendor moved to /mcp).
  *   2 + 3. OAuth discovery, exactly as sign-in does it — the MCP SDK's
  *      `discoverOAuthServerInfo`, which a connector's `auth()` calls: the
- *      protected-resource metadata the server's 401 names (RFC 9728, else
- *      its well-known locations), then the authorization server's RFC 8414
- *      or OpenID Connect metadata, each at its path-aware location. It must
- *      yield a `registration_endpoint` (RFC 7591) for the catalog claim of
+ *      protected-resource metadata at its well-known locations (RFC 9728),
+ *      then the authorization server's RFC 8414 or OpenID Connect metadata,
+ *      each at its path-aware location. It must yield a
+ *      `registration_endpoint` (RFC 7591) for the catalog claim of
  *      `auth: "dcr"` to be truthful. A narrower chain than sign-in's fails
- *      vendors that sign in fine.
+ *      vendors that sign in fine. The server's own 401 is read, for the
+ *      `resource_metadata` URL and the `scope` it names, only for an entry
+ *      that binds `secretHeaders`: every other entry's connection is
+ *      OAuth-only, and sign-in answers its tokenless request itself, so the
+ *      server's 401 reaches no one.
  *   4. **DCR registration probe** — POST a synthetic client to the
  *      `registration_endpoint` with the redirect URI given as the second
  *      argument.
@@ -27,40 +31,41 @@
  *      host (Intercom, Vercel pattern: "redirect URI ... not in the
  *      allowlist").
  *   5. **Authorize probe** — GET the `authorization_endpoint` with the
- *      client_id from step 4, the same redirect URI, and what the entry
- *      configures for sign-in, applied in sign-in's order: the scope the
- *      SDK resolves and the `prompt=consent` it pairs with
- *      `offline_access`, then the entry's `additionalAuthorizationParams`,
- *      its own `prompt` included, then its `requiredScopes` in place of
- *      that scope. Catches
- *      vendors that accept DCR registration but reject the redirect
+ *      client_id from step 4, the same redirect URI, and the request sign-in
+ *      sends for the entry when no person will see it, built by sign-in's own
+ *      `buildSignInAuthorizeRequest` from the URL the SDK resolves: the
+ *      entry's `additionalAuthorizationParams`, its own `prompt` included,
+ *      its `requiredScopes` in place of the SDK's scope, and, with none
+ *      configured, the identity scopes an OpenID Connect server advertises,
+ *      joined to the scope discovery found (a request with no scope keeps
+ *      none, and so the server's default grant).
+ *      Catches vendors that accept DCR registration but reject the redirect
  *      URI at the authorize step (Canva pattern: "Invalid redirect
  *      URI. It must be from an allowed host."). A successful authorize
  *      probe responds with a redirect (302/303) to the vendor login
  *      flow, or a 200 login page; a 4xx with a "redirect URI" error
  *      string is the trapdoor. So is a redirect that carries `error`: to a
  *      page of the vendor's own, where the person is left, or back to our
- *      callback, where sign-in ends with it. Nothing retries this request.
- *   6. **Prompt probe** — the same authorize request again, with the
- *      `login` a sign-in a person starts joins to its `prompt` when the
+ *      callback, where sign-in ends with it. The one error sign-in goes on
+ *      from is followed as sign-in follows it (`leaveOutRefused`): the
+ *      identity scopes refused with `invalid_scope`, carrying the request's
+ *      `state`, are left out and the request sent again.
+ *   6. **Prompt probe** — the request a person's sign-in sends: step 5's
+ *      built for a person, which joins `login` to its `prompt` when the
  *      request is an OpenID Connect one (`requiredScopes` carry `openid`,
- *      or, with none, the server advertises it). `login` is the one value
- *      sign-in can retry without. An entry that sets its own `prompt`
- *      (`additionalAuthorizationParams`) gets no `login`, and step 5 already
- *      sent that `prompt`, so it is not asked; nor is an entry sign-in adds
- *      no `login` for. The answer is reported
- *      per entry, beside the answer step 5 got without it. A redirect back
- *      with `error=invalid_request`, carrying the request's
- *      `state`, is one sign-in retries without it, so it passes. The vendor's
- *      own error page (a 4xx or 5xx, or a redirect to a page of its own
- *      carrying `error`) never reaches that retry and fails the entry: it
- *      needs a `prompt` the vendor accepts on its entry. An error page served
- *      with a 2xx, or one a script draws, reads as accepted. The request is
- *      step 5's with a `state` and PKCE challenge of its own, and no other
- *      parameter but `prompt` changes, so the answer is the prompt's: the
- *      identity scopes sign-in adds to an entry that configures none are
- *      not sent, and a vendor that refuses the prompt only beside them is
- *      not seen.
+ *      or, with none, the server advertises it). An entry that sets its own
+ *      `prompt` gets no `login`, and step 5 already sent that `prompt`, so
+ *      it is not asked; nor is an entry sign-in adds no `login` for. The
+ *      answer is reported per entry, beside step 5's. A redirect back with
+ *      `error=invalid_request`, carrying the request's `state`, is one
+ *      sign-in retries without `login`, so the probe sends that retry and
+ *      the entry passes. The vendor's own error page (a 4xx or 5xx, or a
+ *      redirect to a page of its own carrying `error`) never reaches that
+ *      retry and fails the entry: it needs a `prompt` the vendor accepts on
+ *      its entry. An error page served with a 2xx, or one a script draws,
+ *      reads as accepted. The request is step 5's with a `state` and PKCE
+ *      challenge of its own, and no other parameter but `prompt` changes,
+ *      so the answer is the prompt's.
  *
  * Steps 4 and 5 are what catch "DCR theater" — vendors that ship the
  * RFC 7591 endpoints but enforce a parallel host allowlist that the
@@ -107,8 +112,12 @@ import {
   getNimbleBrainConnectorMeta,
   type ServerDetail,
 } from "../src/connectors/catalog/server-detail.ts";
+import {
+  type AuthorizeAdditions,
+  buildSignInAuthorizeRequest,
+  leaveOutRefused,
+} from "../src/tools/oauth-authorize-request.ts";
 import { discoverIdentityMetadata, type IdentityMetadata } from "../src/tools/oauth-identity.ts";
-import { applyConfiguredScopes } from "../src/tools/workspace-oauth-provider.ts";
 
 const REQUEST_TIMEOUT_MS = 10_000;
 
@@ -166,16 +175,17 @@ export interface CheckResult {
   unverified?: string;
   /** How the entry identified itself at /authorize. */
   client?: "registered" | "metadata-document";
+  /**
+   * The server refused the identity scopes, so sign-in goes on without them
+   * and the connection may name no account. Read from the answer to the
+   * request a person's sign-in sends. Where that request is not sent, or its
+   * answer is not seen, read from the answer to the request without `login`,
+   * which carries the same scopes.
+   */
+  identityScopesRefused?: true;
   /** Step 6's answer. Absent when the entry did not reach it. */
   prompt?: PromptCheck;
 }
-
-/** What a sign-in a person starts adds to the `prompt` of an entry's authorize request. */
-export type SignInPrompt =
-  /** Sign-in joins `login` to the request's `prompt`, and retries without it on `invalid_request`. */
-  | { source: "sign-in" }
-  /** Sign-in adds none, for `reason`. */
-  | { source: "none"; reason: string };
 
 /** How a vendor answered the authorize request that carries the sign-in prompt. */
 export interface PromptCheck {
@@ -194,34 +204,6 @@ export interface PromptCheck {
     /** A bot challenge or a failed request: the vendor's answer was not seen. */
     | "unverified";
   detail: string;
-}
-
-/**
- * The rule `WorkspaceOAuthProvider.askForFreshLogin` applies to a sign-in a
- * person starts, read from the catalog entry: an entry's own `prompt` stands
- * as written, and otherwise `login` is joined when the request is an OpenID
- * Connect one. `identity` is the authorization server's identity metadata,
- * read only when the entry configures no scopes.
- */
-export function signInPrompt(
-  meta: { requiredScopes?: string[]; additionalAuthorizationParams?: Record<string, string> },
-  identity: IdentityMetadata | undefined,
-): SignInPrompt {
-  const own = meta.additionalAuthorizationParams?.prompt;
-  if (own !== undefined) {
-    return {
-      source: "none",
-      reason: `the entry's own prompt=${own} is on the authorize request`,
-    };
-  }
-  if (meta.requiredScopes && meta.requiredScopes.length > 0) {
-    return meta.requiredScopes.includes("openid")
-      ? { source: "sign-in" }
-      : { source: "none", reason: "requiredScopes leave out openid" };
-  }
-  return identity?.scopesSupported.includes("openid")
-    ? { source: "sign-in" }
-    : { source: "none", reason: "the server does not advertise openid" };
 }
 
 /**
@@ -341,13 +323,16 @@ export function formatPromptCheck(p: PromptCheck): string {
 /** The report's STATUS column for one entry. Exported for the offline unit test. */
 export function formatStatus(r: CheckResult): string {
   if (!r.pass) return `✗ FAIL — ${r.failureReason}`;
+  const identity = r.identityScopesRefused
+    ? "; identity scopes refused, sign-in goes on without"
+    : "";
   if (r.client === "metadata-document") {
     return r.unverified
       ? `⚠ ok (client metadata document; ${r.unverified})`
-      : "✓ ok (client metadata document + authorize)";
+      : `✓ ok (client metadata document + authorize${identity})`;
   }
   if (r.unverified) return `⚠ ok (DCR registered; ${r.unverified})`;
-  return "✓ ok (DCR + authorize end-to-end)";
+  return `✓ ok (DCR + authorize end-to-end${identity})`;
 }
 
 /** Run the probe steps against one entry. Exported for the offline unit test. */
@@ -372,7 +357,10 @@ export async function checkEntry(
   }
 
   // 2 + 3. OAuth discovery, as sign-in does it.
-  const discovered = await discoverAuthServer(url);
+  const discovered = await discoverAuthServer(
+    url,
+    getNimbleBrainConnectorMeta(s)?.secretHeaders !== undefined,
+  );
   const asMetadata = discovered?.metadata;
 
   // A server that takes a client metadata document: no registration, as
@@ -386,23 +374,8 @@ export async function checkEntry(
   ) {
     result.client = "metadata-document";
     result.authorizationEndpoint = asMetadata.authorization_endpoint;
-    const authResult = await probeAuthorize(
-      s,
-      discovered,
-      clientMetadataUrl,
-      redirectUri,
-      "our client metadata document",
-    );
-    if (!authResult.ok) {
-      result.failureReason = authResult.reason;
-      return result;
-    }
-    result.pass = true;
-    if (authResult.answer.challenged) {
-      result.unverified =
-        "/authorize is behind a bot challenge, so the document and redirect check is unverified";
-    }
-    await checkPrompt(result, s, discovered, clientMetadataUrl, redirectUri, authResult.answer);
+    const target = await signInTarget(s, discovered, clientMetadataUrl, redirectUri);
+    await checkAuthorize(result, target, "our client metadata document");
     return result;
   }
 
@@ -432,69 +405,71 @@ export async function checkEntry(
     result.pass = true;
     return result;
   }
-  const authResult = await probeAuthorize(
-    s,
-    discovered,
-    regResult.clientId,
-    redirectUri,
-    "our redirect URI",
-  );
-  if (!authResult.ok) {
-    result.failureReason = authResult.reason;
-    return result;
-  }
-
-  result.pass = true;
-  if (authResult.answer.challenged) {
-    result.unverified = "/authorize is behind a bot challenge, so the redirect check is unverified";
-  }
-  await checkPrompt(result, s, discovered, regResult.clientId, redirectUri, authResult.answer);
+  const target = await signInTarget(s, discovered, regResult.clientId, redirectUri);
+  await checkAuthorize(result, target, "our redirect URI");
   return result;
 }
 
 /**
- * Step 6. Sends step 5's request again with the `login` sign-in joins to its
- * `prompt` for this entry and records the answer on `result`, failing it when
- * the vendor shows its own error page. `plain` is step 5's answer, the request
- * without `login`.
+ * Steps 5 and 6, for an entry whose client is known. A bot challenge at step 5
+ * leaves unverified whatever that client was identified by: a registered
+ * client's redirect URI, which registration already accepted, or a document
+ * client's document and redirect URI, which nothing has.
+ */
+async function checkAuthorize(
+  result: CheckResult,
+  target: SignInTarget,
+  presented: "our redirect URI" | "our client metadata document",
+): Promise<void> {
+  const authResult = await probeAuthorize(target, presented);
+  if (!authResult.ok) {
+    result.failureReason = authResult.reason;
+    return;
+  }
+  result.pass = true;
+  if (authResult.answer.challenged) {
+    result.unverified =
+      presented === "our redirect URI"
+        ? "/authorize is behind a bot challenge, so the redirect check is unverified"
+        : "/authorize is behind a bot challenge, so the document and redirect check is unverified";
+  }
+  // A person's sign-in sends step 6's request, so its answer says whether that
+  // sign-in keeps the identity scopes. Step 5's stands where step 6 sent no
+  // request of its own or saw no answer: its request carried the same scopes,
+  // so what the vendor said to it is the nearest answer there is.
+  const refused =
+    (await checkPrompt(result, target, authResult.answer)) ?? authResult.identityScopesRefused;
+  if (refused) result.identityScopesRefused = true;
+}
+
+/**
+ * Step 6. Sends the request a person's sign-in sends for this entry, which is
+ * step 5's with `login` joined to its `prompt` where sign-in joins it, and
+ * records the answer on `result`, failing it when the vendor shows its own
+ * error page. `plain` is step 5's answer, the request without `login`. Returns
+ * whether the vendor refused that request's identity scopes, or undefined when
+ * no request was sent or its answer was not seen. A refusal seen before a
+ * later request failed is still a refusal: sign-in had already gone on without
+ * them.
  */
 async function checkPrompt(
   result: CheckResult,
-  s: ServerDetail,
-  discovered: Discovered,
-  clientId: string,
-  redirectUri: string,
+  target: SignInTarget,
   plain: AuthorizeAnswer,
-): Promise<void> {
-  const meta = getNimbleBrainConnectorMeta(s) ?? {};
-  const configured =
-    meta.additionalAuthorizationParams?.prompt !== undefined || !!meta.requiredScopes?.length;
-  const identity = configured
-    ? undefined
-    : await discoverIdentityMetadata(discovered.metadata.issuer, timedFetch).catch(() => undefined);
-  const prompt = signInPrompt(meta, identity);
-  if (prompt.source === "none") {
-    result.prompt = { outcome: "not-asked", detail: prompt.reason };
-    return;
-  }
+): Promise<boolean | undefined> {
   let sent: string | undefined;
   let state: string | null;
-  let answer: AuthorizeAnswer;
+  let walked: Walked;
+  const leftOut: Walked["leftOut"] = [];
   try {
-    const url = await authorizeUrl(s, discovered, clientId, redirectUri);
-    const carried = url.searchParams.get("prompt")?.split(" ").filter(Boolean) ?? [];
-    // Sign-in leaves a request that carries `none` or `login` as it is.
-    if (carried.includes("none") || carried.includes("login")) {
-      result.prompt = {
-        outcome: "not-asked",
-        detail: `the request already carries prompt=${carried.join(" ")}`,
-      };
-      return;
+    const request = await signInRequest(target, true);
+    if (!request.added.freshLogin) {
+      result.prompt = { outcome: "not-asked", detail: noFreshLoginReason(target.s, request) };
+      return undefined;
     }
-    sent = ["login", ...carried].join(" ");
-    url.searchParams.set("prompt", sent);
-    state = url.searchParams.get("state");
-    answer = await sendAuthorize(url);
+    sent = request.url.searchParams.get("prompt") ?? undefined;
+    state = request.url.searchParams.get("state");
+    walked = await sendAsSignIn(request, target.redirectUri, leftOut);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     result.prompt = {
@@ -502,31 +477,58 @@ async function checkPrompt(
       outcome: "unverified",
       detail: message,
     };
-    return;
+    return leftOut.includes("identity-scopes") ? true : undefined;
   }
-  result.prompt = { sent, ...classifyPromptAnswer(answer, plain, redirectUri, state) };
+  const { redirectUri } = target;
+  result.prompt = { sent, ...classifyPromptAnswer(walked, plain, redirectUri, state) };
   if (result.prompt.outcome === "error-page") {
     result.pass = false;
-    result.failureReason = `/authorize answers prompt=${sent} with its own error page, which sign-in's retry never sees: ${describeAnswer(answer, redirectUri)}. Set a prompt the vendor accepts in the entry's additionalAuthorizationParams`;
+    result.failureReason = `/authorize answers prompt=${sent} with its own error page, which sign-in's retry never sees: ${describeAnswer(walked.answer, redirectUri)}. Set a prompt the vendor accepts in the entry's additionalAuthorizationParams`;
+  }
+  if (walked.leftOut.includes("identity-scopes")) return true;
+  return walked.answer.challenged ? undefined : false;
+}
+
+/** Why sign-in joins no `login` to an entry's request, in the report's words. */
+function noFreshLoginReason(s: ServerDetail, request: SignInRequest): string {
+  const meta = getNimbleBrainConnectorMeta(s);
+  switch (request.added.noFreshLogin) {
+    case "operator-prompt":
+      return `the entry's own prompt=${meta?.additionalAuthorizationParams?.prompt} is on the authorize request`;
+    case "prompt-set":
+      return `the request already carries prompt=${request.url.searchParams.get("prompt")}`;
+    case "not-openid":
+      return meta?.requiredScopes?.length
+        ? "requiredScopes leave out openid"
+        : "the server does not advertise openid";
+    default:
+      return "no person sees the request";
   }
 }
 
 /**
- * Read a vendor's answer to the request that carries sign-in's `login`. `state`
- * is the one that request sent.
+ * Read a vendor's answer to the request that carries sign-in's `login`, after
+ * sign-in's own retries. `state` is the one that request sent.
  */
 function classifyPromptAnswer(
-  answer: AuthorizeAnswer,
+  walked: Walked,
   plain: AuthorizeAnswer,
   redirectUri: string,
   state: string | null,
 ): Pick<PromptCheck, "outcome" | "detail"> {
+  const { answer } = walked;
   const got = describeAnswer(answer, redirectUri);
   const without = describeAnswer(plain, redirectUri);
   if (answer.challenged)
     return { outcome: "unverified", detail: "/authorize is behind a bot challenge" };
-  if (answer.status >= 400) return { outcome: "error-page", detail: got };
   const refusal = redirectError(answer, redirectUri);
+  // The vendor refused `login` and sign-in sent the request again without it.
+  if (walked.leftOut.includes("fresh-login")) {
+    return answer.status < 400 && !refusal
+      ? { outcome: "retried", detail: `without it, ${got}` }
+      : { outcome: "unverified", detail: `the retry without it got ${got}` };
+  }
+  if (answer.status >= 400) return { outcome: "error-page", detail: got };
   if (!refusal) {
     return {
       outcome: "accepted",
@@ -534,13 +536,12 @@ function classifyPromptAnswer(
     };
   }
   if (!refusal.toCallback) return { outcome: "error-page", detail: got };
-  // `login` is sign-in's own addition, so sign-in retries once without it.
-  if (refusal.error === "invalid_request") {
-    // The callback finds the flow to retry by the `state` it is handed.
-    if (state === null || answer.location?.searchParams.get("state") !== state) {
-      return { outcome: "refused", detail: `${got}, without the request's state` };
-    }
-    return { outcome: "retried", detail: `without it, ${without}` };
+  // The callback finds the flow to retry by the `state` it is handed.
+  if (
+    refusal.error === "invalid_request" &&
+    (state === null || answer.location?.searchParams.get("state") !== state)
+  ) {
+    return { outcome: "refused", detail: `${got}, without the request's state` };
   }
   return { outcome: "refused", detail: got };
 }
@@ -666,18 +667,55 @@ interface Discovered {
   metadata: AuthorizationServerMetadata;
   /** The RFC 8707 resource sign-in names: the protected-resource metadata's, when it has one. */
   resource?: string;
-  /** The scope the server's 401 asks for, else the scopes its metadata advertises. */
+  /** The scope the 401 sign-in sees asks for, else the scopes the resource's metadata names. */
   scope?: string;
 }
 
 /**
  * Discovery the way a connector's sign-in does it: the MCP SDK's
- * `discoverOAuthServerInfo`, the call `auth()` makes, given the
- * `resource_metadata` URL the server's 401 names. Undefined when it finds no
- * authorization-server metadata.
+ * `discoverOAuthServerInfo`, the call `auth()` makes, given what the 401 that
+ * starts sign-in names. Undefined when it finds no authorization-server
+ * metadata.
+ *
+ * `sendsFirstRequest` is whether sign-in's connection sends the server a
+ * request without a token. An entry that declares `auth: dcr` and binds no
+ * secret headers is OAuth-only (`catalogTransportOptions`): its transport
+ * answers that request itself with a 401 that names nothing
+ * (`createCredentialRequiredFetch`), so `auth()` runs with no challenge, and
+ * neither does this. A `scope` read from the server's own 401 would put a
+ * scope, and the identity scopes that join one, on a request sign-in sends
+ * without them. An entry that binds secret headers sends the request, and its
+ * server's 401 names the `resource_metadata` URL and `scope` sign-in uses; the
+ * probe holds no secret, so it reads the 401 its request without them gets.
  */
-async function discoverAuthServer(url: string): Promise<Discovered | undefined> {
-  let challenge: ReturnType<typeof extractWWWAuthenticateParams> = {};
+async function discoverAuthServer(
+  url: string,
+  sendsFirstRequest: boolean,
+): Promise<Discovered | undefined> {
+  const challenge = sendsFirstRequest ? await readChallenge(url) : {};
+  try {
+    const info = await discoverOAuthServerInfo(url, {
+      resourceMetadataUrl: challenge.resourceMetadataUrl,
+      fetchFn: timedFetch,
+    });
+    if (!info.authorizationServerMetadata) return undefined;
+    const advertised = info.resourceMetadata?.scopes_supported?.join(" ");
+    const scope = challenge.scope || advertised || undefined;
+    return {
+      authorizationServerUrl: info.authorizationServerUrl,
+      metadata: info.authorizationServerMetadata,
+      ...(info.resourceMetadata?.resource ? { resource: info.resourceMetadata.resource } : {}),
+      ...(scope ? { scope } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** What the server's 401 to an `initialize` without a token names: nothing, when there is none to read. */
+async function readChallenge(
+  url: string,
+): Promise<ReturnType<typeof extractWWWAuthenticateParams>> {
   try {
     const res = await timedFetch(url, {
       method: "POST",
@@ -696,27 +734,14 @@ async function discoverAuthServer(url: string): Promise<Discovered | undefined> 
         },
       }),
     });
-    challenge = extractWWWAuthenticateParams(res);
-    await res.body?.cancel();
+    const challenge = extractWWWAuthenticateParams(res);
+    // The headers are the whole answer; a body that already failed rejects its
+    // own cancellation, which must not replace them.
+    await res.body?.cancel().catch(() => {});
+    return challenge;
   } catch {
     // No 401 to read: discovery falls back to the well-known locations.
-  }
-  try {
-    const info = await discoverOAuthServerInfo(url, {
-      resourceMetadataUrl: challenge.resourceMetadataUrl,
-      fetchFn: timedFetch,
-    });
-    if (!info.authorizationServerMetadata) return undefined;
-    const advertised = info.resourceMetadata?.scopes_supported?.join(" ");
-    const scope = challenge.scope || advertised || undefined;
-    return {
-      authorizationServerUrl: info.authorizationServerUrl,
-      metadata: info.authorizationServerMetadata,
-      ...(info.resourceMetadata?.resource ? { resource: info.resourceMetadata.resource } : {}),
-      ...(scope ? { scope } : {}),
-    };
-  } catch {
-    return undefined;
+    return {};
   }
 }
 
@@ -780,25 +805,60 @@ interface AuthorizeAnswer {
   title?: string;
 }
 
+/** What both authorize requests for one entry are built from. */
+interface SignInTarget {
+  s: ServerDetail;
+  discovered: Discovered;
+  clientId: string;
+  redirectUri: string;
+  /** The server's identity metadata, read when sign-in reads it. */
+  identity: IdentityMetadata | undefined;
+}
+
+/** An authorize request and what sign-in added to it that a server may refuse. */
+interface SignInRequest {
+  url: URL;
+  added: AuthorizeAdditions;
+}
+
+/** A request's last answer, and what sign-in left out of it on the way there. */
+interface Walked {
+  answer: AuthorizeAnswer;
+  leftOut: ("identity-scopes" | "fresh-login")[];
+}
+
 /**
- * The authorization request sign-in sends for `s`, before the `login` sign-in
- * may join to its `prompt`, built in sign-in's order. The MCP SDK's
- * `startAuthorization` builds the URL, as `auth()` does, with the discovered
- * `resource`, a real PKCE pair, and the scope `auth()` resolves, which the SDK
- * pairs with `prompt=consent` when it carries `offline_access`. Then, as
- * `redirectToAuthorization` does, every `additionalAuthorizationParams` key is
- * set as written, `prompt` included, and `applyConfiguredScopes` makes
- * `requiredScopes` the scope and keeps the consent pairing. A vendor can refuse
- * the discovered scopes and grant the configured ones, or require or refuse a
- * parameter or a `prompt`, so a request built another way fails an entry
- * sign-in reaches or passes one it does not.
+ * Gather what an entry's authorize requests are built from. The server's
+ * identity metadata is read as `redirectToAuthorization` reads it: with
+ * sign-in's own `discoverIdentityMetadata`, and only for an entry that
+ * configures no scopes, since configured scopes decide the grant without it.
  */
-async function authorizeUrl(
+async function signInTarget(
   s: ServerDetail,
   discovered: Discovered,
   clientId: string,
   redirectUri: string,
-): Promise<URL> {
+): Promise<SignInTarget> {
+  const configured = !!getNimbleBrainConnectorMeta(s)?.requiredScopes?.length;
+  const identity = configured
+    ? undefined
+    : await discoverIdentityMetadata(discovered.metadata.issuer, timedFetch).catch(() => undefined);
+  return { s, discovered, clientId, redirectUri, identity };
+}
+
+/**
+ * The authorize request sign-in sends for an entry, for a sign-in a person
+ * will or will not see. The MCP SDK's `startAuthorization` builds the URL, as
+ * `auth()` does, with the discovered `resource`, a real PKCE pair, and the
+ * scope `auth()` resolves, which the SDK pairs with `prompt=consent` when it
+ * carries `offline_access`. Sign-in's own `buildSignInAuthorizeRequest` then
+ * makes it the request sign-in sends, so the probe cannot send one sign-in
+ * does not. A vendor can refuse the discovered scopes and grant the configured
+ * ones, or require or refuse a parameter or a `prompt`, so a request built
+ * another way fails an entry sign-in reaches or passes one it does not.
+ */
+async function signInRequest(target: SignInTarget, personWillSee: boolean): Promise<SignInRequest> {
+  const { s, discovered, clientId, redirectUri, identity } = target;
   const meta = getNimbleBrainConnectorMeta(s);
   // The scope `auth()` resolves (its `determineScope`, which the SDK does not
   // export): the discovered one, else the configured one, with `offline_access`
@@ -812,7 +872,7 @@ async function authorizeUrl(
   ) {
     scope = `${scope} offline_access`;
   }
-  const { authorizationUrl } = await startAuthorization(discovered.authorizationServerUrl, {
+  const { authorizationUrl: url } = await startAuthorization(discovered.authorizationServerUrl, {
     metadata: discovered.metadata,
     clientInformation: { client_id: clientId },
     redirectUrl: redirectUri,
@@ -823,11 +883,46 @@ async function authorizeUrl(
     ...(scope ? { scope } : {}),
     ...(discovered.resource ? { resource: discovered.resource } : {}),
   });
-  for (const [key, value] of Object.entries(meta?.additionalAuthorizationParams ?? {})) {
-    authorizationUrl.searchParams.set(key, value);
+  const added = buildSignInAuthorizeRequest(
+    url,
+    {
+      ...(meta?.requiredScopes ? { scopes: meta.requiredScopes } : {}),
+      ...(meta?.additionalAuthorizationParams
+        ? { additionalAuthorizationParams: meta.additionalAuthorizationParams }
+        : {}),
+    },
+    { personWillSee, identity },
+  );
+  return { url, added };
+}
+
+/**
+ * Send `request` and go on as sign-in does. A redirect back to our callback
+ * that carries the request's `state` and an error naming something sign-in
+ * added is not the end of a sign-in: the callback takes that addition out
+ * (`leaveOutRefused`, the function the flow's fallback calls) and sends the
+ * person to the same request without it. The probe sends that request too, and
+ * returns the last answer with what was left out. `leftOut` is filled as each
+ * addition goes, so a caller that passes its own still holds it when a later
+ * request throws.
+ */
+async function sendAsSignIn(
+  request: SignInRequest,
+  redirectUri: string,
+  leftOut: Walked["leftOut"] = [],
+): Promise<Walked> {
+  const remaining = { ...request.added };
+  for (;;) {
+    const answer = await sendAuthorize(request.url);
+    const refusal = redirectError(answer, redirectUri);
+    // The callback finds the flow to retry by the `state` it is handed.
+    const resumes =
+      refusal?.toCallback === true &&
+      answer.location?.searchParams.get("state") === request.url.searchParams.get("state");
+    const left = resumes ? leaveOutRefused(request.url, remaining, refusal.error) : null;
+    if (left === null) return { answer, leftOut };
+    leftOut.push(left);
   }
-  applyConfiguredScopes(authorizationUrl, meta?.requiredScopes);
-  return authorizationUrl;
 }
 
 /** GET an authorize URL without following its redirect. Throws when the request fails. */
@@ -868,26 +963,28 @@ async function sendAuthorize(url: URL): Promise<AuthorizeAnswer> {
  * failure's wording.
  */
 async function probeAuthorize(
-  s: ServerDetail,
-  discovered: Discovered,
-  clientId: string,
-  redirectUri: string,
+  target: SignInTarget,
   presented: "our redirect URI" | "our client metadata document",
-): Promise<{ ok: true; answer: AuthorizeAnswer } | { ok: false; reason: string }> {
+): Promise<
+  | { ok: true; answer: AuthorizeAnswer; identityScopesRefused: boolean }
+  | { ok: false; reason: string }
+> {
+  const { redirectUri } = target;
   try {
-    const answer = await sendAuthorize(await authorizeUrl(s, discovered, clientId, redirectUri));
+    const { answer, leftOut } = await sendAsSignIn(await signInRequest(target, false), redirectUri);
+    const identityScopesRefused = leftOut.includes("identity-scopes");
     // A bot challenge passes: the vendor never saw the request, so it is not a
     // rejection. For a registered client, registration already accepted the
     // redirect URI, which is the step most allowlists check.
-    if (answer.challenged) return { ok: true, answer };
+    if (answer.challenged) return { ok: true, answer, identityScopesRefused };
     if (answer.status >= 400) {
       return {
         ok: false,
         reason: `/authorize rejected ${presented}: HTTP ${answer.status}: ${answer.body}`,
       };
     }
-    // A redirect that carries `error` is a refusal wherever it goes: the request
-    // is the one a person's sign-in sends, and nothing retries it.
+    // A redirect that still carries `error` is a refusal wherever it goes: the
+    // request is the one sign-in sends, and sign-in has nothing left to leave out.
     const refusal = redirectError(answer, redirectUri);
     if (refusal) {
       const said = refusal.description ? `: ${refusal.description}` : "";
@@ -897,7 +994,7 @@ async function probeAuthorize(
       };
     }
     // 2xx (login page) or 3xx (redirect to vendor login) = pass.
-    return { ok: true, answer };
+    return { ok: true, answer, identityScopesRefused };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { ok: false, reason: `/authorize rejected ${presented}: ${message}` };
