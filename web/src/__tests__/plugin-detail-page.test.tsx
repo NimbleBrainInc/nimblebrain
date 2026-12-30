@@ -872,6 +872,7 @@ describe("PluginDetailPage — a person's plugin", () => {
     expect(dialog.textContent).toContain(
       "Granola stays in your account and on in every workspace it is on in. The agent can't use it until you sign in again.",
     );
+    expect(dialog.textContent).toContain("Sign out on Granola's own website too");
 
     await click(button(dialog, "Cancel"));
     expect(signOutPersonalConnector).not.toHaveBeenCalled();

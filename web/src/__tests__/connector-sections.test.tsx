@@ -384,6 +384,7 @@ describe("DisconnectDialog", () => {
       "stop working in chats and scheduled tasks until someone signs in again",
     );
     expect(text).toContain("stays installed, with its tool permissions");
+    expect(text).toContain("own website too, or Connect may bring back the same account");
     expect(text).toContain("use Remove");
     expect(disconnectConnector).not.toHaveBeenCalled();
   });
