@@ -556,6 +556,10 @@ export interface ChatStore {
   subscribeDraft(key: string, cb: () => void): () => void;
   /** Merge a patch into a conversation's draft, creating its slice if needed. */
   setDraft(key: string, patch: Partial<ComposerDraft>): void;
+  /** Mark an unsent draft key as reachable by a UI owner (the panel's New chat
+   *  or Overview's launcher), protecting any non-empty draft on it from LRU
+   *  eviction until the returned release function runs or the store resets. */
+  retainDraft(key: string): () => void;
   markActive(key: string): void;
   markInactive(key: string): void;
   /** Send a message: start a server turn, then watch its stream. */
@@ -598,6 +602,7 @@ export function createChatStore(): ChatStore {
   const listeners = new Map<string, Set<() => void>>();
   const draftListeners = new Map<string, Set<() => void>>();
   const activeCounts = new Map<string, number>();
+  const retainedDraftCounts = new Map<string, number>();
   const toolDoneListeners = new Set<(call: FinishedToolCall) => void>();
 
   // -- snapshot + notification --
@@ -656,6 +661,13 @@ export function createChatStore(): ChatStore {
     return false;
   }
 
+  function isRetainedDraft(slice: ConversationSlice): boolean {
+    for (const key of slice.keys) {
+      if ((retainedDraftCounts.get(key) ?? 0) > 0) return true;
+    }
+    return false;
+  }
+
   function removeSlice(slice: ConversationSlice): void {
     slice.connection?.close();
     slice.connection = null;
@@ -666,11 +678,17 @@ export function createChatStore(): ChatStore {
   function evict(): void {
     if (allSlices.size <= MAX_SLICES) return;
     const idle = [...allSlices]
-      // A draft is the user's words, not a cache entry, so a conversation holding
-      // one is kept. Only slices with a conversation id qualify, the ones Recent
-      // can reopen: an unsent chat is reached through the panel's New chat, which
-      // the store cannot see, and exempting it would pin text nothing may reach.
-      .filter((s) => !s.isStreaming && !isActive(s) && !(s.conversationId !== null && hasDraft(s)))
+      // A draft is the user's words, not a cache entry, so a slice holding one
+      // is kept whenever the user can still reach it — a conversation with an
+      // id (reopenable from Recent) or an unsent draft key retained by an
+      // active UI owner (the panel's New chat or Overview's launcher).
+      // Unretained unsent keys stay evictable so orphaned drafts cannot pin cache.
+      .filter(
+        (s) =>
+          !s.isStreaming &&
+          !isActive(s) &&
+          !((s.conversationId !== null || isRetainedDraft(s)) && hasDraft(s)),
+      )
       .sort((a, b) => a.lastActiveAt - b.lastActiveAt);
     let over = allSlices.size - MAX_SLICES;
     for (const s of idle) {
@@ -1484,6 +1502,7 @@ export function createChatStore(): ChatStore {
     byKey.clear();
     allSlices.clear();
     activeCounts.clear();
+    retainedDraftCounts.clear();
     for (const set of listeners.values()) {
       for (const cb of set) cb();
     }
@@ -1551,6 +1570,18 @@ export function createChatStore(): ChatStore {
       };
     },
     setDraft,
+    retainDraft(key) {
+      retainedDraftCounts.set(key, (retainedDraftCounts.get(key) ?? 0) + 1);
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        const n = (retainedDraftCounts.get(key) ?? 0) - 1;
+        if (n <= 0) retainedDraftCounts.delete(key);
+        else retainedDraftCounts.set(key, n);
+        evict();
+      };
+    },
     subscribeSlice(key, cb) {
       let set = listeners.get(key);
       if (!set) {

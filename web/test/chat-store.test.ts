@@ -931,6 +931,23 @@ describe("composer drafts", () => {
     expect(store.getDraft(unsent).text).toBe("");
   });
 
+  it("protects a retained unsent draft (text and files) beyond MAX_SLICES until released", () => {
+    const store = createChatStore();
+    const unsent = freshDraftKey();
+    const file = new File(["bytes"], "notes.md", { type: "text/markdown" });
+    const release = store.retainDraft(unsent);
+    store.setDraft(unsent, { text: "kept draft", files: [file] });
+    for (let i = 0; i < 40; i++) store.ensureSlice(`kFill${i}`);
+    expect(store.getDraft(unsent).text).toBe("kept draft");
+    expect(store.getDraft(unsent).files.map((f) => f.name)).toEqual(["notes.md"]);
+
+    release();
+    for (let i = 40; i < 80; i++) store.ensureSlice(`kFill${i}`);
+    expect(store.sliceCount()).toBeLessThanOrEqual(30);
+    expect(store.getDraft(unsent).text).toBe("");
+    expect(store.getDraft(unsent).files).toEqual([]);
+  });
+
   it("drops every draft on reset", () => {
     const store = createChatStore();
     store.setDraft("kA", { text: "gone" });

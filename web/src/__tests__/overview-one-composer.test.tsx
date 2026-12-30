@@ -135,7 +135,7 @@ function Probe() {
   return null;
 }
 
-async function mountApp(initialEntry = `/w/${SLUG_A}/`): Promise<void> {
+async function mountApp(initialEntry = `/w/${SLUG_A}/`, currentUserId = "u1"): Promise<void> {
   const c = document.createElement("div");
   document.body.appendChild(c);
   const r = ReactDOMClient.createRoot(c);
@@ -145,7 +145,10 @@ async function mountApp(initialEntry = `/w/${SLUG_A}/`): Promise<void> {
     r.render(
       <MemoryRouter initialEntries={[initialEntry]}>
         <WorkspaceProvider initialWorkspaces={[WS_A, WS_B]} initialActiveId={WS_A.id}>
-          <ChatProvider currentUserId="u1" initialConfig={{ configuredProviders: ["anthropic"] }}>
+          <ChatProvider
+            currentUserId={currentUserId}
+            initialConfig={{ configuredProviders: ["anthropic"] }}
+          >
             <ChatPanelProvider>
               <SidebarProvider>
                 <FocusedAppProvider>
@@ -461,5 +464,82 @@ describe("Overview and panel draft preservation & send ordering", () => {
     });
     expect(chatCtx.conversationId).toBe("conv_other");
     expect(chatCtx.conversationKey).toBe("conv_other");
+  });
+
+  test("Overview launcher and panel unsent drafts survive loading more than MAX_SLICES conversations", async () => {
+    await mountApp(`/w/${SLUG_A}/`);
+
+    // Seed both an Overview draft (text + attachment) and a panel unsent draft (text + attachment)
+    const panelDraftKey = chatCtx.conversationKey;
+    const panelFile = new win.File(["panel-bytes"], "panel.txt", { type: "text/plain" });
+    await act(async () => {
+      chatStore.setDraft(panelDraftKey, { text: "saved panel draft", files: [panelFile] });
+    });
+
+    await typeInto(overviewTextarea(), "overview survives eviction");
+    const fileInput = container?.querySelector<HTMLInputElement>(
+      '[data-testid="workspace-overview-ask"] input[type="file"]',
+    );
+    const overviewFile = new win.File(["overview-bytes"], "notes.md", { type: "text/markdown" });
+    await act(async () => {
+      const dt = new win.DataTransfer();
+      dt.items.add(overviewFile);
+      Object.defineProperty(fileInput, "files", { value: dt.files, configurable: true });
+      fileInput?.dispatchEvent(new win.Event("change", { bubbles: true }));
+    });
+
+    // Navigate away and load 35 distinct conversations (> MAX_SLICES = 30)
+    await act(async () => nav(`/w/${SLUG_A}/app/notes`));
+    for (let i = 1; i <= 35; i++) {
+      await act(async () => {
+        await chatCtx.loadConversation(`conv_lru_${i}`);
+      });
+    }
+    expect(chatStore.sliceCount()).toBeLessThanOrEqual(30);
+
+    // Return to Overview — launcher text and attachment both survive
+    await act(async () => nav(`/w/${SLUG_A}/`));
+    expect(overviewTextarea().value).toBe("overview survives eviction");
+    expect(overviewEl().textContent).toContain("notes.md");
+
+    // Choose New chat in the panel — panel unsent draft text and attachment both survive
+    await act(async () => chatCtx.newConversation());
+    expect(chatCtx.conversationKey).toBe(panelDraftKey);
+    expect(panelTextarea().value).toBe("saved panel draft");
+    expect(chatStore.getDraft(panelDraftKey).files.map((f) => f.name)).toEqual(["panel.txt"]);
+  });
+
+  test("unmounting providers and remounting as a different user does not leak Overview or panel drafts", async () => {
+    await mountApp(`/w/${SLUG_A}/`, "u1");
+
+    const u1PanelKey = chatCtx.conversationKey;
+    await act(async () => {
+      chatStore.setDraft(u1PanelKey, { text: "u1 private panel draft" });
+    });
+    await typeInto(overviewTextarea(), "u1 private overview draft");
+    const fileInput = container?.querySelector<HTMLInputElement>(
+      '[data-testid="workspace-overview-ask"] input[type="file"]',
+    );
+    const secretFile = new win.File(["secret"], "secret.md", { type: "text/markdown" });
+    await act(async () => {
+      const dt = new win.DataTransfer();
+      dt.items.add(secretFile);
+      Object.defineProperty(fileInput, "files", { value: dt.files, configurable: true });
+      fileInput?.dispatchEvent(new win.Event("change", { bubbles: true }));
+    });
+    expect(overviewTextarea().value).toBe("u1 private overview draft");
+    expect(overviewEl().textContent).toContain("secret.md");
+
+    // Unmount u1's root and mount fresh providers for u2 in the same document & workspace
+    await act(async () => root?.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+
+    await mountApp(`/w/${SLUG_A}/`, "u2");
+    expect(overviewTextarea().value).toBe("");
+    expect(overviewEl().textContent).not.toContain("secret.md");
+    expect(panelTextarea().value).toBe("");
+    expect(chatStore.getDraft(u1PanelKey).text).toBe("");
   });
 });

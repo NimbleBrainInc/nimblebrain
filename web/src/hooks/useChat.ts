@@ -84,8 +84,19 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
   // The panel's unsent chat. New chat returns to it rather than minting another
   // key, because nothing else reopens a draft key: text typed into a chat that
   // was never sent would otherwise be stranded by New chat, by a workspace
-  // switch, or by opening a conversation from Recent.
-  const unsentChatKeyRef = useRef<string | null>(isDraftKey(activeKey) ? activeKey : null);
+  // switch, or by opening a conversation from Recent. Retained in the store so
+  // LRU eviction cannot discard its unsent text or attachments while reachable.
+  const [unsentChatKey, setUnsentChatKey] = useState<string | null>(() =>
+    isDraftKey(activeKey) ? activeKey : null,
+  );
+  const unsentChatKeyRef = useRef<string | null>(unsentChatKey);
+  unsentChatKeyRef.current = unsentChatKey;
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: currentUserId re-retains after ChatProvider resets chatStore on in-place user switch
+  useEffect(() => {
+    if (!unsentChatKey) return;
+    return chatStore.retainDraft(unsentChatKey);
+  }, [unsentChatKey, currentUserId]);
 
   const subscribe = useCallback(
     (cb: () => void) => chatStore.subscribeSlice(activeKey, cb),
@@ -115,6 +126,10 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
         const { getAppState } = await import("../bridge/bridge");
         const appStateEntry = getAppState(appContext.serverName);
         if (appStateEntry) enrichedContext = { ...appContext, appState: appStateEntry };
+      }
+      if (activeKey === unsentChatKeyRef.current) {
+        unsentChatKeyRef.current = null;
+        setUnsentChatKey(null);
       }
       const hadConversation = !!chatStore.getSnapshot(activeKey).conversationId;
       await chatStore.sendTurn(
@@ -176,6 +191,7 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
     chatStore.ensureSlice(key);
     if (text !== undefined) chatStore.setDraft(key, { text });
     unsentChatKeyRef.current = key;
+    setUnsentChatKey(key);
     setActiveKey(key);
   }, []);
 

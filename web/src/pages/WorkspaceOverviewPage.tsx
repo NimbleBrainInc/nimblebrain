@@ -33,7 +33,6 @@ import { useChatPanelContext } from "../context/ChatPanelContext";
 import { useSession } from "../context/SessionContext";
 import { useWorkspaceAppIcons } from "../context/WorkspaceAppIconsContext";
 import { useWorkspaceContext } from "../context/WorkspaceContext";
-import { freshDraftKey } from "../hooks/chat-store";
 import { useComposerModel } from "../hooks/useComposerModel";
 import { useConversationStarters } from "../hooks/useConversationStarters";
 import { type RecentConversation, useRecentConversations } from "../hooks/useRecentConversations";
@@ -183,31 +182,9 @@ function useOverviewChat(workspaceId: string | undefined) {
 }
 
 /**
- * Workspace-scoped launcher draft keys, held above component mounts so typing
- * in Overview survives navigating away and back while staying isolated per
- * workspace and separate from the panel's own unsent draft. Rotated after a
- * send from Overview so the launcher starts fresh on return.
- */
-const overviewDraftKeys = new Map<string, string>();
-
-function getOverviewDraftKey(workspaceId: string): string {
-  let key = overviewDraftKeys.get(workspaceId);
-  if (!key) {
-    key = freshDraftKey();
-    overviewDraftKeys.set(workspaceId, key);
-  }
-  return key;
-}
-
-function rotateOverviewDraftKey(workspaceId: string): string {
-  const next = freshDraftKey();
-  overviewDraftKeys.set(workspaceId, next);
-  return next;
-}
-
-/**
  * The workspace overview launcher composer. It owns an isolated workspace-scoped
- * draft key (never shared with the chat panel's active conversation) and always
+ * draft key from `ChatProvider` (never shared with the chat panel's active
+ * conversation, and bounded to the authenticated provider lifetime) and always
  * begins a brand-new conversation on send, so typing here can never mirror into
  * or silently append to an existing thread.
  */
@@ -220,7 +197,7 @@ function OverviewComposer({
   workspaceName: string;
   onAsk: (text: string, files?: File[], model?: string, draftKey?: string) => void;
 }) {
-  const { fileLimits } = useChatConfigContext();
+  const { fileLimits, getOverviewDraftKey, rotateOverviewDraftKey } = useChatConfigContext();
   const { models, runsOn, defaultModel, pendingModel, setPendingModel } = useComposerModel({
     fresh: true,
   });
@@ -233,7 +210,7 @@ function OverviewComposer({
       rotateOverviewDraftKey(workspaceId);
       bumpDraft((n) => n + 1);
     },
-    [onAsk, draftKey, workspaceId],
+    [onAsk, draftKey, workspaceId, rotateOverviewDraftKey],
   );
 
   return (

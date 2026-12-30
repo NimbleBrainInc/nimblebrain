@@ -48,12 +48,15 @@ const { NoticeProvider } = await import("../components/notices");
 const withNotices = (el: React.ReactNode) => React.createElement(NoticeProvider, null, el);
 const ReactDOMClient = await import("react-dom/client");
 const { act } = await import("react");
-const { MemoryRouter } = await import("react-router-dom");
+const { MemoryRouter, Route, Routes, useNavigate } = await import("react-router-dom");
 const { ChatProvider } = await import("../context/ChatContext");
 const { ChatPanelProvider, useChatPanelContext } = await import("../context/ChatPanelContext");
+const { FocusedAppProvider } = await import("../context/FocusedAppContext");
+const { SidebarProvider } = await import("../context/SidebarContext");
 const { ThemeProvider } = await import("../context/ThemeContext");
 const { WorkspaceProvider } = await import("../context/WorkspaceContext");
 const { AppWithChat } = await import("../components/AppWithChat");
+const { ChatChrome } = await import("../components/ChatChrome");
 const { AppLocationProvider, useAppLocation } = await import("../context/AppLocationContext");
 const { LOCATION_METHOD } = await import("../bridge/extensions");
 const { getAppState } = realBridge;
@@ -314,5 +317,86 @@ describe("AppWithChat — the top bar's trail belongs to the app on screen", () 
     await settle();
 
     expect(location.appLocation).toBeNull();
+  });
+
+  test("navigating between sibling app routes with fullscreen chat collapses to sidebar once", async () => {
+    setHappyDomViewport(DESKTOP);
+    let nav!: ReturnType<typeof useNavigate>;
+    function NavProbe() {
+      nav = useNavigate();
+      panel = useChatPanelContext();
+      return null;
+    }
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = ReactDOMClient.createRoot(container);
+    await act(async () => {
+      root.render(
+        withNotices(
+          React.createElement(
+            MemoryRouter,
+            { initialEntries: ["/w/00079598e311c160/app/notes"] },
+            React.createElement(
+              ThemeProvider,
+              null,
+              React.createElement(WorkspaceProvider, {
+                initialWorkspaces: [WS_A],
+                initialActiveId: "ws_00079598e311c160",
+                children: React.createElement(ChatProvider, {
+                  currentUserId: "u1",
+                  initialConfig: { configuredProviders: ["anthropic"] },
+                  children: React.createElement(
+                    ChatPanelProvider,
+                    null,
+                    React.createElement(
+                      SidebarProvider,
+                      null,
+                      React.createElement(
+                        FocusedAppProvider,
+                        null,
+                        React.createElement(
+                          AppLocationProvider,
+                          null,
+                          React.createElement(NavProbe),
+                          React.createElement(
+                            Routes,
+                            null,
+                            React.createElement(Route, {
+                              path: "/w/:slug/app/notes",
+                              element: React.createElement(AppWithChat, { placement: PLACEMENT }),
+                            }),
+                            React.createElement(Route, {
+                              path: "/w/:slug/app/tasks",
+                              element: React.createElement(AppWithChat, { placement: PLACEMENT_B }),
+                            }),
+                          ),
+                          React.createElement(ChatChrome),
+                        ),
+                      ),
+                    ),
+                  ),
+                }),
+              }),
+            ),
+          ),
+        ),
+      );
+    });
+    await settle();
+
+    // Open fullscreen chat over Notes
+    await act(async () => panel.openFullscreen());
+    expect(panel.panelState).toBe("fullscreen");
+    expect(appArea().className).toContain("blur-sm");
+    expect(appArea().className).toContain("pointer-events-none");
+
+    // Navigate to sibling app Tasks (reuses AppWithChat alongside ChatChrome)
+    await act(async () => nav("/w/00079598e311c160/app/tasks"));
+    await settle();
+
+    expect(panel.panelState).toBe("sidebar");
+    expect(appArea().className).not.toContain("blur-sm");
+    expect(appArea().className).not.toContain("pointer-events-none");
   });
 });
