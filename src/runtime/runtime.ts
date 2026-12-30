@@ -374,7 +374,7 @@ import { createProcessLedger, type UsageLedger } from "../usage/ledger.ts";
 import { clearUsageLedger, recordLlmCall, setUsageLedger } from "../usage/record.ts";
 import { createToolUsageTally } from "../usage/tool-report.ts";
 import type { RunToolUsage, TokenUsage } from "../usage/types.ts";
-import { canWriteWorkspaceScoped } from "../workspace/authz.ts";
+import { can } from "../workspace/authz.ts";
 import { assertWorkspaceRootExists, WorkspaceContext } from "../workspace/context.ts";
 import { schedulePurgeReconcile } from "../workspace/purge-reconcile.ts";
 import type { Workspace } from "../workspace/types.ts";
@@ -5767,9 +5767,9 @@ export class Runtime {
    * admitted to, admins included.
    *
    * Every caller pays one catalog read (cached) per listing and per connector
-   * tool call. A workspace admin of a workspace whose catalog declares no
-   * lifecycle handler is admitted to everything. No principal means no admin,
-   * so declared admin tools are refused, as `canWriteWorkspaceScoped` refuses.
+   * tool call. A principal who holds every connector's `manage` permission, in
+   * a workspace whose catalog declares no lifecycle handler, is admitted to
+   * everything. No principal holds nothing, so declared admin tools are refused.
    *
    * Kernel identity sources and personal connectors are not in the workspace
    * registry and never reach this: a personal connector acts on its owner's
@@ -5789,16 +5789,21 @@ export class Runtime {
     declared: Map<string, ConnectorGates>,
   ): Promise<ConnectorAdmission> {
     const ws = principal ? await this._workspaceStore.get(wsId) : null;
-    const isAdmin = canWriteWorkspaceScoped(principal, ws).allowed;
     const gates = [...declared.values()];
     const anyHostOnly = gates.some((g) => g.lifecycle !== undefined);
     const anyAdminTools = gates.some((g) => g.adminTools !== undefined);
-    if (!anyHostOnly && (isAdmin || !anyAdminTools)) return ADMIT_ALL;
+    // Asked last: it reads the roster once per connector, and only a catalog
+    // with admin tools and no lifecycle handler turns on the answer.
+    const managesEvery = () =>
+      [...declared.keys()].every(
+        (connector) => can(principal, ws, { app: connector, permission: "manage" }).allowed,
+      );
+    if (!anyHostOnly && (!anyAdminTools || managesEvery())) return ADMIT_ALL;
     return {
       admits: (serverName, toolName) => {
         const gate = declared.get(serverName);
         if (isHostOnlyTool(gate?.lifecycle, toolName)) return false;
-        return isAdminToolAllowed(principal, ws, gate?.adminTools, toolName);
+        return isAdminToolAllowed(principal, ws, serverName, gate?.adminTools, toolName);
       },
     };
   }
