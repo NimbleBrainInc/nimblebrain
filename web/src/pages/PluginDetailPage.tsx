@@ -463,6 +463,7 @@ function WorkspaceTabPanels({
   wsId,
   slug,
   hasSkills,
+  keepPermissionsMounted,
 }: {
   hasSettingsTab: boolean;
   installed: InstalledConnector;
@@ -474,6 +475,7 @@ function WorkspaceTabPanels({
   wsId: string;
   slug: string;
   hasSkills: boolean;
+  keepPermissionsMounted: boolean;
 }) {
   return (
     <>
@@ -508,12 +510,25 @@ function WorkspaceTabPanels({
           <ConnectorSkillsSection workspaceId={wsId} servers={[installed.serverName]} hideHeading />
         </Tabs.Panel>
       )}
-      <Tabs.Panel value="permissions" className="focus-visible:outline-none">
-        <ToolPermissionsTable
-          serverName={installed.serverName}
-          scope="workspace"
-          canManage={canManage}
-        />
+      {/* Keep mounted once activated so an in-flight permission write or error
+          survives switching away and back, without fetching tools before the
+          tab is first opened. */}
+      <Tabs.Panel
+        value="permissions"
+        keepMounted={keepPermissionsMounted}
+        className="focus-visible:outline-none"
+      >
+        {installed.status === "ready" ? (
+          <ToolPermissionsTable
+            serverName={installed.serverName}
+            scope="workspace"
+            canManage={canManage}
+          />
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            Connect {installed.displayName} to see its tools.
+          </p>
+        )}
       </Tabs.Panel>
     </>
   );
@@ -552,6 +567,7 @@ function WorkspaceConnectorView({
 }) {
   const [confirmingUninstall, setConfirmingUninstall] = useState(false);
   const [chosenTab, setChosenTab] = useState<WorkspaceTab | null>(null);
+  const [permissionsOpened, setPermissionsOpened] = useState(false);
 
   const apps = isPrimary
     ? plugin.apps
@@ -569,7 +585,12 @@ function WorkspaceConnectorView({
   });
   const activeTab: WorkspaceTab =
     chosenTab && tabs.some((t) => t.id === chosenTab) ? chosenTab : (tabs[0]?.id ?? "permissions");
+  const keepPermissionsMounted = permissionsOpened || activeTab === "permissions";
   const firstRoutableApp = isPrimary ? apps.find((a) => a.route) : undefined;
+
+  useEffect(() => {
+    if (activeTab === "permissions") setPermissionsOpened(true);
+  }, [activeTab]);
 
   return (
     <div className="space-y-6">
@@ -612,7 +633,11 @@ function WorkspaceConnectorView({
 
       <Tabs.Root
         value={activeTab}
-        onValueChange={(value) => setChosenTab(value as WorkspaceTab)}
+        onValueChange={(value) => {
+          const next = value as WorkspaceTab;
+          setChosenTab(next);
+          if (next === "permissions") setPermissionsOpened(true);
+        }}
         className="space-y-5"
       >
         <PluginTabList tabs={tabs} ariaLabel={`${installed.displayName} sections`} />
@@ -627,6 +652,7 @@ function WorkspaceConnectorView({
           wsId={wsId}
           slug={slug}
           hasSkills={hasSkills}
+          keepPermissionsMounted={keepPermissionsMounted}
         />
       </Tabs.Root>
 
@@ -765,6 +791,7 @@ function PersonalPlugin({
   const [confirmingSignOut, setConfirmingSignOut] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [chosenTab, setChosenTab] = useState<PersonalTab | null>(null);
+  const [permissionsOpened, setPermissionsOpened] = useState(false);
 
   const loadConnectors = useCallback(async () => {
     try {
@@ -877,6 +904,11 @@ function PersonalPlugin({
   ];
   const activeTab: PersonalTab =
     chosenTab && tabs.some((t) => t.id === chosenTab) ? chosenTab : "workspaces";
+  const keepPermissionsMounted = permissionsOpened || activeTab === "permissions";
+
+  useEffect(() => {
+    if (activeTab === "permissions") setPermissionsOpened(true);
+  }, [activeTab]);
 
   return (
     <div className="space-y-6">
@@ -958,7 +990,11 @@ function PersonalPlugin({
 
       <Tabs.Root
         value={activeTab}
-        onValueChange={(value) => setChosenTab(value as PersonalTab)}
+        onValueChange={(value) => {
+          const next = value as PersonalTab;
+          setChosenTab(next);
+          if (next === "permissions") setPermissionsOpened(true);
+        }}
         className="space-y-5"
       >
         <PluginTabList tabs={tabs} ariaLabel={`${name} sections`} />
@@ -1022,7 +1058,14 @@ function PersonalPlugin({
           </Tabs.Panel>
         )}
 
-        <Tabs.Panel value="permissions" className="focus-visible:outline-none">
+        {/* Keep mounted once activated so an in-flight permission write or error
+            survives switching away and back, without fetching tools before the
+            tab is first opened. */}
+        <Tabs.Panel
+          value="permissions"
+          keepMounted={keepPermissionsMounted}
+          className="focus-visible:outline-none"
+        >
           <div className="space-y-6">
             {plugin.servers.map((server) =>
               server.status === "ready" ? (

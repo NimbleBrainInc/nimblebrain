@@ -86,6 +86,23 @@ const updatePlugin = mock<typeof ApiClient.updatePlugin>(async (address) => ({
   address,
   updated: true,
 }));
+const SEARCH_TOOL = { name: "search", description: "Search.", inputSchema: {} };
+
+const listConnectorToolsWithPermissions = mock<typeof ApiClient.listConnectorToolsWithPermissions>(
+  async (serverName, scope) => ({
+    scope: scope === "identity" ? "user" : "workspace",
+    serverName,
+    tools: [SEARCH_TOOL],
+    permissions: {},
+  }),
+);
+const setConnectorPermissions = mock<typeof ApiClient.setConnectorPermissions>(
+  async (serverName, scope) => ({
+    ok: true,
+    scope: scope === "identity" ? "user" : "workspace",
+    serverName,
+  }),
+);
 
 mock.module("../api/client", () => ({
   ...realClient,
@@ -101,12 +118,8 @@ mock.module("../api/client", () => ({
   removePersonalConnector,
   uninstallConnector,
   updatePlugin,
-  listConnectorToolsWithPermissions: async () => ({
-    scope: "workspace",
-    serverName: "github",
-    tools: [{ name: "search", description: "Search." }],
-    permissions: {},
-  }),
+  listConnectorToolsWithPermissions,
+  setConnectorPermissions,
   listWorkspaceSecretKeys: async () => ({ keys: [] }),
 }));
 
@@ -176,6 +189,7 @@ beforeEach(() => {
   location = "";
   for (const m of [
     listPlugins,
+    getInstalledConnector,
     listPersonalConnectors,
     grantConnector,
     revokeConnector,
@@ -185,10 +199,13 @@ beforeEach(() => {
     removePersonalConnector,
     uninstallConnector,
     updatePlugin,
+    listConnectorToolsWithPermissions,
+    setConnectorPermissions,
   ]) {
     m.mockClear();
   }
   listPlugins.mockImplementation(async (wsId) => ({ wsId, plugins }));
+  getInstalledConnector.mockImplementation(async () => ({ installed: installed() }));
   updatePlugin.mockImplementation(async (address) => ({ ok: true, address, updated: true }));
   uninstallConnector.mockImplementation(async () => ({
     ok: true,
@@ -202,6 +219,17 @@ beforeEach(() => {
   removePersonalConnector.mockImplementation(
     async () => ({}) as Awaited<ReturnType<typeof ApiClient.removePersonalConnector>>,
   );
+  listConnectorToolsWithPermissions.mockImplementation(async (serverName, scope) => ({
+    scope: scope === "identity" ? "user" : "workspace",
+    serverName,
+    tools: [SEARCH_TOOL],
+    permissions: {},
+  }));
+  setConnectorPermissions.mockImplementation(async (serverName, scope) => ({
+    ok: true,
+    scope: scope === "identity" ? "user" : "workspace",
+    serverName,
+  }));
 });
 
 async function settle(): Promise<void> {
@@ -405,6 +433,128 @@ describe("PluginDetailPage — a workspace plugin", () => {
       "This plugin is not installed in this workspace.",
     );
     expect(getInstalledConnector).not.toHaveBeenCalledWith("linear");
+  });
+
+  test("Permissions tab stays lazy before activation and keeps an in-flight permission write across tab switches", async () => {
+    const stored: { policy: "allow" | "disallow" } = { policy: "disallow" };
+    listConnectorToolsWithPermissions.mockImplementation(async (serverName) => ({
+      scope: "workspace",
+      serverName,
+      tools: [SEARCH_TOOL],
+      permissions: { search: stored.policy },
+    }));
+    let resolveWrite!: () => void;
+    setConnectorPermissions.mockImplementation(
+      (serverName, _scope, tools) =>
+        new Promise((resolve) => {
+          resolveWrite = () => {
+            if (tools.search) stored.policy = tools.search;
+            resolve({ ok: true, scope: "workspace", serverName });
+          };
+        }),
+    );
+
+    plugins = [GITHUB];
+    mounted = await mount(pagePath(GITHUB.id), "admin");
+    expect(listConnectorToolsWithPermissions).not.toHaveBeenCalled();
+
+    await click(mounted.container.querySelector('[data-tab="permissions"]'));
+    expect(listConnectorToolsWithPermissions).toHaveBeenCalledTimes(1);
+    const allowBtn = () =>
+      mounted!.container.querySelector<HTMLButtonElement>('button[aria-label="Allow"]')!;
+    const disallowBtn = () =>
+      mounted!.container.querySelector<HTMLButtonElement>('button[aria-label="Disallow"]')!;
+    expect(disallowBtn().getAttribute("aria-pressed")).toBe("true");
+
+    // Start the write, switch away and back before it resolves.
+    await act(async () => {
+      allowBtn().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    await click(mounted.container.querySelector('[data-tab="apps"]'));
+    await click(mounted.container.querySelector('[data-tab="permissions"]'));
+    expect(listConnectorToolsWithPermissions).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveWrite();
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(stored.policy).toBe("allow");
+    expect(allowBtn().getAttribute("aria-pressed")).toBe("true");
+    expect(disallowBtn().getAttribute("aria-pressed")).toBe("false");
+  });
+
+  test("Permissions tab preserves a rejected permission write error across tab switches", async () => {
+    let rejectWrite!: (err: Error) => void;
+    setConnectorPermissions.mockImplementation(
+      () =>
+        new Promise<Awaited<ReturnType<typeof ApiClient.setConnectorPermissions>>>(
+          (_resolve, reject) => {
+            rejectWrite = reject;
+          },
+        ),
+    );
+
+    plugins = [GITHUB];
+    mounted = await mount(pagePath(GITHUB.id), "admin");
+    await click(mounted.container.querySelector('[data-tab="permissions"]'));
+
+    const disallowBtn = mounted.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Disallow"]',
+    )!;
+    await act(async () => {
+      disallowBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    await click(mounted.container.querySelector('[data-tab="apps"]'));
+
+    await act(async () => {
+      rejectWrite(new Error("permission write refused"));
+      await Promise.resolve();
+    });
+    await settle();
+
+    await click(mounted.container.querySelector('[data-tab="permissions"]'));
+    expect(mounted.container.textContent).toContain("permission write refused");
+  });
+
+  test("workspace Permissions tab explains why tools are absent when not signed in or zero-tool", async () => {
+    const barePlugin: Plugin = {
+      ...GITHUB,
+      servers: [{ serverName: "github", status: "not_connected", account: null }],
+      skills: [],
+      apps: [],
+    };
+    getInstalledConnector.mockImplementation(async () => ({
+      installed: {
+        ...installed(),
+        status: "not_connected",
+        state: "not_authenticated",
+        toolCount: 0,
+      },
+    }));
+    plugins = [barePlugin];
+    mounted = await mount(pagePath(GITHUB.id), "admin");
+
+    expect(mounted.container.textContent).toContain("Connect GitHub to see its tools.");
+    expect(listConnectorToolsWithPermissions).not.toHaveBeenCalled();
+    mounted.unmount();
+
+    // Ready connector exposing zero tools still renders an explicit empty state.
+    getInstalledConnector.mockImplementation(async () => ({
+      installed: { ...installed(), toolCount: 0 },
+    }));
+    listConnectorToolsWithPermissions.mockImplementation(async (serverName) => ({
+      scope: "workspace",
+      serverName,
+      tools: [],
+      permissions: {},
+    }));
+    plugins = [{ ...GITHUB, skills: [], apps: [] }];
+    mounted = await mount(pagePath(GITHUB.id), "admin");
+    expect(mounted.container.textContent).toContain("No tools to show right now.");
   });
 });
 
@@ -789,6 +939,92 @@ describe("PluginDetailPage — a person's plugin", () => {
     await click(button(document.body.querySelector('[role="dialog"]')!, "Remove"));
     expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain("Remove failed");
     expect(location).toBe(pagePath("person:granola"));
+  });
+
+  test("personal Permissions tab stays lazy before activation and keeps an in-flight write across tab switches", async () => {
+    const stored: { policy: "allow" | "disallow" } = { policy: "disallow" };
+    listConnectorToolsWithPermissions.mockImplementation(async (serverName) => ({
+      scope: "user",
+      serverName,
+      tools: [SEARCH_TOOL],
+      permissions: { search: stored.policy },
+    }));
+    let resolveWrite!: () => void;
+    setConnectorPermissions.mockImplementation(
+      (serverName, _scope, tools) =>
+        new Promise((resolve) => {
+          resolveWrite = () => {
+            if (tools.search) stored.policy = tools.search;
+            resolve({ ok: true, scope: "user", serverName });
+          };
+        }),
+    );
+
+    plugins = [granola(true)];
+    personal = [granolaConnector([WS_ID])];
+    mounted = await mount(pagePath("person:granola"));
+    expect(listConnectorToolsWithPermissions).not.toHaveBeenCalled();
+
+    await click(mounted.container.querySelector('[data-tab="permissions"]'));
+    expect(listConnectorToolsWithPermissions).toHaveBeenCalledTimes(1);
+    const allowBtn = () =>
+      mounted!.container.querySelector<HTMLButtonElement>('button[aria-label="Allow"]')!;
+    const disallowBtn = () =>
+      mounted!.container.querySelector<HTMLButtonElement>('button[aria-label="Disallow"]')!;
+    expect(disallowBtn().getAttribute("aria-pressed")).toBe("true");
+
+    await act(async () => {
+      allowBtn().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    await click(mounted.container.querySelector('[data-tab="workspaces"]'));
+    await click(mounted.container.querySelector('[data-tab="permissions"]'));
+    expect(listConnectorToolsWithPermissions).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveWrite();
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(stored.policy).toBe("allow");
+    expect(allowBtn().getAttribute("aria-pressed")).toBe("true");
+    expect(disallowBtn().getAttribute("aria-pressed")).toBe("false");
+  });
+
+  test("personal Permissions tab preserves a rejected permission write error across tab switches", async () => {
+    let rejectWrite!: (err: Error) => void;
+    setConnectorPermissions.mockImplementation(
+      () =>
+        new Promise<Awaited<ReturnType<typeof ApiClient.setConnectorPermissions>>>(
+          (_resolve, reject) => {
+            rejectWrite = reject;
+          },
+        ),
+    );
+
+    plugins = [granola(true)];
+    personal = [granolaConnector([WS_ID])];
+    mounted = await mount(pagePath("person:granola"));
+    await click(mounted.container.querySelector('[data-tab="permissions"]'));
+
+    const disallowBtn = mounted.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Disallow"]',
+    )!;
+    await act(async () => {
+      disallowBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    await click(mounted.container.querySelector('[data-tab="workspaces"]'));
+
+    await act(async () => {
+      rejectWrite(new Error("personal write refused"));
+      await Promise.resolve();
+    });
+    await settle();
+
+    await click(mounted.container.querySelector('[data-tab="permissions"]'));
+    expect(mounted.container.textContent).toContain("personal write refused");
   });
 });
 
