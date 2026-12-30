@@ -22,6 +22,12 @@
  *      false` anywhere: the SDK client validates each success result against
  *      it and fails a call whose result it rejects (src/platform/AGENTS.md
  *      §2.1). Every platform app declares one on every tool.
+ *   7. In the input of a tool not marked read-only, every nested object with
+ *      declared `properties` says whether it takes others:
+ *      `additionalProperties: false`, or `true` where it is open on purpose.
+ *      Left unsaid, a misspelled nested field is ignored, and a write by
+ *      filter covers more than the caller meant. The unknown-argument check
+ *      (`src/execution/unknown-tool-args.ts`) reads top-level names only.
  *
  * Adding a new platform source: register its factory in the `SOURCES`
  * array below. Adding a new tool to an existing source: nothing to do —
@@ -177,6 +183,37 @@ function findClosedObjects(node: unknown, path = ""): string[] {
   ];
 }
 
+/**
+ * Nested write inputs that say nothing and may stay that way, each with what
+ * makes an ignored field safe there. An entry that no longer applies fails.
+ */
+const UNSAID_BY_DESIGN: Record<string, string> = {
+  "nb__set_model_config.models": "the handler refuses an unknown slot and names the valid ones",
+  "skills__create.manifest":
+    "the handler refuses `status` and says where it is set; frontmatter carries fields the tool does not take",
+  "skills__update.manifest":
+    "the handler refuses `status` and says where it is set; frontmatter carries fields the tool does not take",
+};
+
+/** Paths below the root of an input schema where an object does not say whether it takes other fields. */
+function findUnsaidObjects(node: SchemaNode, path: string, root = true): string[] {
+  const unsaid = !root && node.properties && node.additionalProperties === undefined;
+  const children: Array<[string, SchemaNode]> = [
+    ...Object.entries(node.properties ?? {}).map(([k, c]): [string, SchemaNode] => [`.${k}`, c]),
+    ...Object.entries(node.patternProperties ?? {}).map(([p, c]): [string, SchemaNode] => [
+      `[${p}]`,
+      c,
+    ]),
+    ...(node.items ? [["[]", node.items] as [string, SchemaNode]] : []),
+    ...(node.anyOf ?? []).map((c, i): [string, SchemaNode] => [`.anyOf[${i}]`, c]),
+    ...(node.oneOf ?? []).map((c, i): [string, SchemaNode] => [`.oneOf[${i}]`, c]),
+  ];
+  return [
+    ...(unsaid ? [path] : []),
+    ...children.flatMap(([step, child]) => findUnsaidObjects(child, `${path}${step}`, false)),
+  ];
+}
+
 // ── Test ─────────────────────────────────────────────────────────────────
 
 let workDir: string;
@@ -212,6 +249,7 @@ describe("platform tool schemas — convention shape", () => {
       const { tools } = await client.listTools();
 
       const allViolations: string[] = [];
+      const unsaid: string[] = [];
       for (const tool of tools) {
         // Every tool must declare an object-shaped input schema with properties.
         const schema = tool.inputSchema as SchemaNode;
@@ -225,6 +263,9 @@ describe("platform tool schemas — convention shape", () => {
         }
         const violations = findShapeViolations(schema, tool.name);
         allViolations.push(...violations);
+        if (tool.annotations?.readOnlyHint !== true) {
+          unsaid.push(...findUnsaidObjects(schema, `${name}__${tool.name}`));
+        }
 
         const output = tool.outputSchema as SchemaNode | undefined;
         if (!output) {
@@ -237,6 +278,15 @@ describe("platform tool schemas — convention shape", () => {
         allViolations.push(...findClosedObjects(output, `${tool.name} (output)`));
       }
 
+      for (const path of unsaid) {
+        if (path in UNSAID_BY_DESIGN) continue;
+        allViolations.push(`${path}: nested write input does not set additionalProperties`);
+      }
+      for (const path of Object.keys(UNSAID_BY_DESIGN)) {
+        if (!path.startsWith(`${name}__`) || unsaid.includes(path)) continue;
+        allViolations.push(`${path}: listed in UNSAID_BY_DESIGN but no longer applies; remove it`);
+      }
+
       // Detail-rich failure message — when a future tool drifts, the
       // message itself tells the contributor exactly which property at
       // which path needs `properties` or `items`.
@@ -245,6 +295,7 @@ describe("platform tool schemas — convention shape", () => {
           `Platform source "${name}" has ${allViolations.length} schema-shape violation(s):\n  ${allViolations.join("\n  ")}\n\n` +
             `Every \`object\`-typed property must declare \`properties\`. Every \`array\` must declare \`items\`. ` +
             `An output schema has an object root and stays open, and every platform tool declares one (§2.1). ` +
+            `A nested object in a write tool's input sets \`additionalProperties: false\`, so a misspelled field is refused rather than ignored (§1.2). ` +
             `A field clears with \`null\`, declared as \`anyOf\` with a \`{ type: "null" }\` branch (src/platform/AGENTS.md §1.3). ` +
             `Bare \`{ type: "object" }\` lets the model invent structure under-spec — see src/platform/skills/source.ts for the canonical pattern.`,
         );
