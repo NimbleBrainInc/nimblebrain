@@ -56,6 +56,12 @@ describe("findDispatches", () => {
     "const { execute } = source;",
     "const { execute: run } = source;",
     "const { startToolAsTask } = taskAware;",
+    'const { "execute": run } = source;',
+    'const { ["execute"]: run } = source;',
+    "({ execute } = source);",
+    "({ execute: run } = source);",
+    "({ callTool } = client);",
+    "({ wire: { callTool } } = clients);",
   ]) {
     test(`finds \`${reference}\``, () => {
       expect(lines(reference)).toEqual([1]);
@@ -70,9 +76,12 @@ describe("findDispatches", () => {
     expect(lines(text)).toEqual([1, 2]);
   });
 
+  // Text between tags is not code. Read as plain TypeScript, line 1 would count.
   test("reads a .tsx file as one", () => {
-    const text = "export const Run = () => <button onClick={() => source.execute('t', {})} />;";
-    expect(findDispatches("src/x.tsx", text).map((site) => site.line)).toEqual([1]);
+    const text = ["export const Run = () => <p>source.execute()", "  {other.callTool()}</p>;"].join(
+      "\n",
+    );
+    expect(findDispatches("src/x.tsx", text).map((site) => site.line)).toEqual([2]);
   });
 
   test("ignores a mention in a comment, a method's own definition and another method", () => {
@@ -86,6 +95,20 @@ describe("findDispatches", () => {
     ].join("\n");
     expect(lines(text)).toEqual([]);
   });
+
+  // The name written is a local one, or the key is another's.
+  for (const other of [
+    "const { ...execute } = source;",
+    "({ ...execute } = source);",
+    "const { run: execute } = source;",
+    "({ run: execute } = source);",
+    "const [execute] = sources;",
+    "source = { execute: run };",
+  ]) {
+    test(`ignores \`${other}\``, () => {
+      expect(lines(other)).toEqual([]);
+    });
+  }
 });
 
 describe("scan", () => {

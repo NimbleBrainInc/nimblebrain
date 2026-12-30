@@ -449,7 +449,8 @@ describe("what a door refuses before the handler runs", () => {
     for (const source of sources) {
       for (const tool of await source.tools()) {
         const requires = declared(tool.name);
-        if (typeof requires !== "string" || !requires.startsWith("workspace:")) continue;
+        if (typeof requires !== "string") continue;
+        if (["caller", "org-admin", "nobody"].includes(requires)) continue;
         const properties = (tool.inputSchema.properties ?? {}) as Record<string, unknown>;
         expect(Object.keys(properties), tool.name).not.toContain("workspaceId");
         expect(Object.keys(properties), tool.name).not.toContain("wsId");

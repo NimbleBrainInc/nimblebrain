@@ -12,8 +12,9 @@
  * What it counts, under `src/`: every place the code reaches one of the
  * methods a tool call is handed on with (`execute`, `startToolAsTask`, and the
  * wire-level `callTool` and `callToolStream`), written `x.execute`,
- * `x["execute"]` or `const { execute } = x`, whether or not it is called on
- * the spot. A reference handed on counts, because it is called somewhere.
+ * `x["execute"]`, or taken out of an object by its written name
+ * (`const { execute } = x`, `({ execute } = x)`), whether or not it is called
+ * on the spot. A reference handed on counts, because it is called somewhere.
  * Matching is syntactic, so it also counts the few places of that shape that
  * are not a tool call (a run on an agent runtime); those are listed with that
  * as their reason.
@@ -170,17 +171,54 @@ function dispatchName(node: ts.Node): ts.Node | null {
   ) {
     return node.argumentExpression;
   }
-  // `const { execute } = x` and `const { execute: run } = x`.
+  // `const { execute } = x` and `const { execute: run } = x`. A rest binding
+  // (`const { ...execute } = x`) names what is left over, not a method.
   if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
-    const key = node.propertyName ?? node.name;
-    if (ts.isIdentifier(key) && DISPATCH_METHODS.has(key.text)) return key;
+    if (node.dotDotDotToken) return null;
+    return writtenKey(node.propertyName ?? node.name);
+  }
+  // The same, assigned: `({ execute } = x)` and `({ execute: run } = x)`.
+  if (
+    (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) &&
+    isAssignedTo(node.parent)
+  ) {
+    return writtenKey(node.name);
   }
   return null;
 }
 
+/** A key that names a dispatch method as written: `execute`, `"execute"` or `["execute"]`. */
+function writtenKey(name: ts.PropertyName | ts.BindingName): ts.Node | null {
+  if (ts.isComputedPropertyName(name)) {
+    const key = name.expression;
+    return ts.isStringLiteralLike(key) && DISPATCH_METHODS.has(key.text) ? key : null;
+  }
+  if ((ts.isIdentifier(name) || ts.isStringLiteralLike(name)) && DISPATCH_METHODS.has(name.text)) {
+    return name;
+  }
+  return null;
+}
+
+/** Whether an object or array literal is the pattern an assignment takes apart. */
+function isAssignedTo(literal: ts.Node): boolean {
+  const parent = literal.parent;
+  if (ts.isBinaryExpression(parent)) {
+    return parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.left === literal;
+  }
+  if (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) {
+    return parent.initializer === literal;
+  }
+  // Nested: `({ a: { execute } } = x)` and `[{ execute }] = xs`.
+  if (ts.isPropertyAssignment(parent)) {
+    return parent.initializer === literal && isAssignedTo(parent.parent);
+  }
+  return ts.isArrayLiteralExpression(parent) && isAssignedTo(parent);
+}
+
 /**
- * Every place `text` reaches a dispatch method: `x.execute`, `x["execute"]`
- * and `const { execute } = x`, whether or not it is called there.
+ * Every place `text` reaches a dispatch method: `x.execute`, `x["execute"]`,
+ * `const { execute } = x` and `({ execute } = x)`, whether or not it is called
+ * there.
  */
 export function findDispatches(file: string, text: string): DispatchSite[] {
   // A cheap skip for files that name no dispatch method at all; the AST decides.
