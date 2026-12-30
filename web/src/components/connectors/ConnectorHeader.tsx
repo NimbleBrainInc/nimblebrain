@@ -305,6 +305,21 @@ function StatusBadge({ installed }: { installed: InstalledConnector }) {
 }
 
 /**
+ * How to connect as someone else, for a Sign out confirm. The vendor keeps its
+ * own sign-in in the browser, which Sign out cannot end, and not every vendor
+ * honors Connect's request for a fresh login, so signing out here alone can
+ * bring the same account back.
+ */
+export function SwitchAccountHint({ name }: { name: string }) {
+  return (
+    <p className="text-muted-foreground">
+      Switching accounts? Sign out on {name}'s own website too, or Connect may bring back the same
+      account.
+    </p>
+  );
+}
+
+/**
  * Sign out asks first, and says what it leaves: the account is shared, so it
  * goes for everyone, while the install, its tool permissions and its settings stay,
  * and Remove is what removes them. Without that, a signed-out connector reads
@@ -323,6 +338,9 @@ export function DisconnectDialog({
   onDisconnected: () => void;
 }) {
   const name = installed.displayName;
+  const cat = installed.catalog;
+  // With an API key, Connect opens no vendor sign-in that could bring the same account back.
+  const connectsWithApiKey = cat?.auth === "composio" && cat.composio?.authScheme === "API_KEY";
   return (
     <ConfirmDialog
       open={open}
@@ -340,6 +358,7 @@ export function DisconnectDialog({
       <p className="text-muted-foreground">
         {name} stays installed, with its tool permissions and settings. To remove it, use Remove.
       </p>
+      {!connectsWithApiKey && <SwitchAccountHint name={name} />}
     </ConfirmDialog>
   );
 }

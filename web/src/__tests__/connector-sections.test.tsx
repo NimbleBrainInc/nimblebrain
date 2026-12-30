@@ -384,8 +384,23 @@ describe("DisconnectDialog", () => {
       "stop working in chats and scheduled tasks until someone signs in again",
     );
     expect(text).toContain("stays installed, with its tool permissions");
+    expect(text).toContain("own website too, or Connect may bring back the same account");
     expect(text).toContain("use Remove");
     expect(disconnectConnector).not.toHaveBeenCalled();
+  });
+
+  test("a connector that connects with an API key gets no account-switching hint", async () => {
+    mounted = await mount(
+      <DisconnectDialog
+        installed={composioApiKeyConnector({ state: "running" })}
+        open={true}
+        onOpenChange={() => {}}
+        onDisconnected={() => {}}
+      />,
+    );
+    const text = dialog()?.textContent ?? "";
+    expect(text).toContain("use Remove");
+    expect(text).not.toContain("Switching accounts?");
   });
 
   test("confirming Sign out signs out and refreshes", async () => {

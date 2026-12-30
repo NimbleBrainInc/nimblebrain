@@ -16,7 +16,11 @@ import {
   signOutPersonalConnector,
   updatePlugin,
 } from "../api/client";
-import { ConnectorHeader, statusLabel } from "../components/connectors/ConnectorHeader";
+import {
+  ConnectorHeader,
+  SwitchAccountHint,
+  statusLabel,
+} from "../components/connectors/ConnectorHeader";
 import { ConnectorIcon } from "../components/connectors/ConnectorIcon";
 import { ConnectorSettingsSection } from "../components/connectors/ConnectorSettingsSection";
 import { OAuthClientSection } from "../components/connectors/OAuthClientSection";
@@ -1141,7 +1145,9 @@ function PersonalPlugin({
           await loadConnectors();
           onChanged();
         }}
-      />
+      >
+        <SwitchAccountHint name={name} />
+      </ConfirmDialog>
       <ConfirmDialog
         open={confirmingRemove}
         onOpenChange={setConfirmingRemove}
