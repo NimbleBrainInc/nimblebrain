@@ -62,6 +62,8 @@ describe("findDispatches", () => {
     "({ execute: run } = source);",
     "({ callTool } = client);",
     "({ wire: { callTool } } = clients);",
+    "for ({ execute } of sources) {}",
+    "[{ execute }] = sources;",
   ]) {
     test(`finds \`${reference}\``, () => {
       expect(lines(reference)).toEqual([1]);
