@@ -39,7 +39,7 @@ Open-source runtime for agents and MCP apps (Bun, Hono, React/Vite).
 
 ```bash
 bun install                      # Root deps
-cd web && bun install            # Web SPA deps (separate package.json)
+(cd web && bun install)          # Web SPA deps (separate package.json)
 bun run install:platform-apps    # App UI deps (src/platform/*/ui, packages/*/ui)
 bun run build:platform-apps      # Rebuild app UIs (dev server does NOT watch them)
 

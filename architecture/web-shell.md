@@ -44,8 +44,9 @@ with no Save button. `web/src/pages/settings/ModelTab.tsx` is the reference.
   A select commits on change, a text or number field on blur or Enter (Escape reverts
   it), and a textarea on blur only (never on a pause in typing or on Escape). An
   uncommitted edit is committed when the form leaves the page, including one typed
-  while its field's own save was in flight. Saves run one at a time per field, so the
-  form never locks and a re-read never overwrites an edit in progress.
+  while its field's own save was in flight. Saves run one at a time across the form
+  in commit order, and each save updates only its own field, so two writes never
+  race, the form never locks, and a save never overwrites another field being edited.
 - **A save sends that one field** through the tool's patch: the omitted field is left
   alone, `null` clears (`src/platform/AGENTS.md` §1.3). Keep the field-to-patch
   mapping pure in its own module so a server test can send the exact same payload

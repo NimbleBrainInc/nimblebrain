@@ -32,4 +32,4 @@ are locked by a shrink-only ratchet in that script:
 
 1. Extract subsystem architecture prose from `<dir>/AGENTS.md` into `architecture/<area>.md`.
 2. Leave `<dir>/AGENTS.md` thin (test traps, non-obvious local gotchas, and a 1-line pointer to `architecture/<area>.md`).
-3. Remove `<dir>/AGENTS.md` from `GRANDFATHERED_FILE_BYTES` in `scripts/check-agents-budget.ts` once its chain is ≤ 24 KiB.
+3. Lower its byte count in `GRANDFATHERED_FILE_BYTES` in `scripts/check-agents-budget.ts` after partial trims, and remove it once its chain is ≤ 24 KiB.

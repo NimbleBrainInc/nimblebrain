@@ -23,8 +23,6 @@ const ROOT = join(import.meta.dirname ?? __dirname, "..");
 
 export const MAX_ROOT_BYTES = 12 * 1024;
 export const MAX_CHAIN_BYTES = 24 * 1024;
-/** Cap on any non-grandfathered child under a grandfathered ancestor. */
-export const MAX_CHILD_UNDER_GRANDFATHERED_BYTES = 12 * 1024;
 
 const IGNORED_DIRS = new Set([
   ".claude",
@@ -32,15 +30,17 @@ const IGNORED_DIRS = new Set([
   ".git",
   ".nimblebrain-worktree",
   ".tasks",
+  ".worktrees",
   "dist",
   "node_modules",
 ]);
 
 /**
- * Pre-existing oversized nested `AGENTS.md` files, locked at their current byte
- * counts as a shrink-only ratchet. Move their architecture prose into
- * `architecture/<area>.md`, trim the guide, and delete its entry here once its
- * chain fits within `MAX_CHAIN_BYTES`.
+ * Pre-existing nested `AGENTS.md` files whose chains currently exceed
+ * `MAX_CHAIN_BYTES`, locked at their exact byte counts as a shrink-only
+ * ratchet. Every partial shrink must lower the recorded byte count here, and
+ * once a guide's chain fits within `MAX_CHAIN_BYTES` (after extracting prose to
+ * `architecture/<area>.md`), delete its entry.
  */
 export const GRANDFATHERED_FILE_BYTES: Readonly<Record<string, number>> = {
   "src/execution/AGENTS.md": 35171,
@@ -51,8 +51,9 @@ export const GRANDFATHERED_FILE_BYTES: Readonly<Record<string, number>> = {
   "src/platform/AGENTS.md": 23937,
   "packages/tasks/AGENTS.md": 22010,
   "src/tools/AGENTS.md": 19205,
-  "web/src/bridge/AGENTS.md": 17396,
+  "web/src/bridge/AGENTS.md": 17387,
   "packages/files/AGENTS.md": 14986,
+  "src/platform/views/AGENTS.md": 4278,
 };
 
 export interface BudgetFinding {
@@ -63,7 +64,6 @@ export interface BudgetFinding {
     | "chain-over-budget"
     | "grandfathered-grew"
     | "grandfathered-stale"
-    | "child-over-budget"
     | "symlink-parity";
   message: string;
 }
@@ -71,7 +71,6 @@ export interface BudgetFinding {
 export interface AuditOptions {
   maxRootBytes?: number;
   maxChainBytes?: number;
-  maxChildUnderGrandfatheredBytes?: number;
   grandfathered?: Readonly<Record<string, number>>;
 }
 
@@ -191,19 +190,26 @@ function auditGrandfathered(
       });
       continue;
     }
-    if (guide.bytes > ceiling) {
-      findings.push({
-        path: relPath,
-        kind: "grandfathered-grew",
-        message: `${relPath} grew to ${fmtKiB(guide.bytes)} (ratchet ceiling ${fmtKiB(ceiling)}) — extract architecture prose to architecture/ instead of growing AGENTS.md`,
-      });
-    }
     const chainBytes = chainTotalBytes(buildChain(relPath, byPath), byPath);
     if (chainBytes <= maxChain) {
       findings.push({
         path: relPath,
         kind: "grandfathered-stale",
         message: `${relPath} now fits within ${fmtKiB(maxChain)} (chain ${fmtKiB(chainBytes)}) — remove it from GRANDFATHERED_FILE_BYTES`,
+      });
+      continue;
+    }
+    if (guide.bytes > ceiling) {
+      findings.push({
+        path: relPath,
+        kind: "grandfathered-grew",
+        message: `${relPath} grew to ${fmtKiB(guide.bytes)} (ratchet ceiling ${fmtKiB(ceiling)}) — extract architecture prose to architecture/ instead of growing AGENTS.md`,
+      });
+    } else if (guide.bytes < ceiling) {
+      findings.push({
+        path: relPath,
+        kind: "grandfathered-stale",
+        message: `${relPath} shrank to ${fmtKiB(guide.bytes)} (ratchet ceiling ${fmtKiB(ceiling)}) — lower its entry in GRANDFATHERED_FILE_BYTES to ${guide.bytes}`,
       });
     }
   }
@@ -214,29 +220,18 @@ function auditChains(
   byPath: ReadonlyMap<string, DiscoveredGuide>,
   grandfathered: Readonly<Record<string, number>>,
   maxChain: number,
-  maxChild: number,
   findings: BudgetFinding[],
 ): void {
   for (const guide of guides) {
     if (guide.relPath === "AGENTS.md") continue;
+    if (guide.relPath in grandfathered) continue;
     const chain = buildChain(guide.relPath, byPath);
-    const hasGrandfatheredInChain = chain.some((p) => p in grandfathered);
-    if (!hasGrandfatheredInChain) {
-      const chainBytes = chainTotalBytes(chain, byPath);
-      if (chainBytes > maxChain) {
-        findings.push({
-          path: guide.relPath,
-          kind: "chain-over-budget",
-          message: `chain [${chain.join(" + ")}] is ${fmtKiB(chainBytes)}, exceeding ${fmtKiB(maxChain)} — extract deep architecture into architecture/`,
-        });
-      }
-      continue;
-    }
-    if (!(guide.relPath in grandfathered) && guide.bytes > maxChild) {
+    const chainBytes = chainTotalBytes(chain, byPath);
+    if (chainBytes > maxChain) {
       findings.push({
         path: guide.relPath,
-        kind: "child-over-budget",
-        message: `${guide.relPath} is ${fmtKiB(guide.bytes)}, exceeding child cap ${fmtKiB(maxChild)}`,
+        kind: "chain-over-budget",
+        message: `chain [${chain.join(" + ")}] is ${fmtKiB(chainBytes)}, exceeding ${fmtKiB(maxChain)} — extract deep architecture into architecture/`,
       });
     }
   }
@@ -246,7 +241,6 @@ function auditChains(
 export function auditAgentsBudget(rootDir: string, opts: AuditOptions = {}): AuditResult {
   const maxRoot = opts.maxRootBytes ?? MAX_ROOT_BYTES;
   const maxChain = opts.maxChainBytes ?? MAX_CHAIN_BYTES;
-  const maxChild = opts.maxChildUnderGrandfatheredBytes ?? MAX_CHILD_UNDER_GRANDFATHERED_BYTES;
   const grandfathered = opts.grandfathered ?? GRANDFATHERED_FILE_BYTES;
 
   const guides = collectGuides(rootDir);
@@ -278,7 +272,7 @@ export function auditAgentsBudget(rootDir: string, opts: AuditOptions = {}): Aud
   }
 
   auditGrandfathered(byPath, grandfathered, maxChain, findings);
-  auditChains(guides, byPath, grandfathered, maxChain, maxChild, findings);
+  auditChains(guides, byPath, grandfathered, maxChain, findings);
 
   return { filesChecked: guides.length, rootBytes: rootGuide.bytes, findings };
 }

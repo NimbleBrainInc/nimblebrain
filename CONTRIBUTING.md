@@ -82,6 +82,9 @@ Before submitting a PR, run the full verification suite. It is what CI runs, and
 bun run verify     # format check, lint, typecheck and checks → unit, web, platform app and CLI tests → integration tests
 ```
 
+- **Changing CI checks:** `.github/workflows/ci.yml` runs the `verify:*` subscripts in `package.json`. To add or change a check, edit the matching subscript; if CI catches something `verify` missed, fix the subscript rather than a checklist.
+- **Frozen lockfiles:** CI, Dockerfiles, and `install:platform-apps` pass `--frozen-lockfile`. If a frozen install fails, a `package.json` moved without its `bun.lock` — run `bun install` in that package directory and commit the lockfile.
+
 Individual steps:
 
 ```bash

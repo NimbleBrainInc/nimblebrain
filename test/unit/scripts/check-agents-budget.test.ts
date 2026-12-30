@@ -63,24 +63,104 @@ describe("auditAgentsBudget", () => {
     expect(res.findings[0]?.path).toBe("web/src/bridge/AGENTS.md");
   });
 
-  test("enforces shrink-only ratchet and flags stale grandfathered entries", () => {
+  test("flags missing root AGENTS.md", () => {
+    const dir = makeTree();
+    writeGuide(dir, "web", "web guide");
+    const res = auditAgentsBudget(dir, {
+      maxRootBytes: 100,
+      maxChainBytes: 200,
+      grandfathered: {},
+    });
+    expect(res.rootBytes).toBe(0);
+    expect(res.findings.map((f) => [f.path, f.kind])).toEqual([["AGENTS.md", "missing-root"]]);
+  });
+
+  test("enforces shrink-only ratchet across partial trims, regrowth, and stale entries", () => {
     const dir = makeTree();
     writeGuide(dir, "", "x".repeat(80));
     writeGuide(dir, "src/big", "y".repeat(160));
+    writeGuide(dir, "src/partial", "p".repeat(130));
     writeGuide(dir, "src/shrunk", "z".repeat(50));
 
-    const grown = auditAgentsBudget(dir, {
+    const first = auditAgentsBudget(dir, {
       maxRootBytes: 100,
       maxChainBytes: 200,
       grandfathered: {
         "src/big/AGENTS.md": 150,
+        "src/partial/AGENTS.md": 150,
         "src/shrunk/AGENTS.md": 150,
+        "src/gone/AGENTS.md": 150,
       },
     });
-    expect(grown.findings.map((f) => [f.path, f.kind])).toEqual([
+    expect(first.findings.map((f) => [f.path, f.kind])).toEqual([
       ["src/big/AGENTS.md", "grandfathered-grew"],
+      ["src/partial/AGENTS.md", "grandfathered-stale"],
       ["src/shrunk/AGENTS.md", "grandfathered-stale"],
+      ["src/gone/AGENTS.md", "grandfathered-stale"],
     ]);
+    expect(first.findings[1]?.message).toContain(
+      "lower its entry in GRANDFATHERED_FILE_BYTES to 130",
+    );
+
+    // Once lowered to 130, matching passes and subsequent regrowth to 140 fails.
+    const lowered = auditAgentsBudget(dir, {
+      maxRootBytes: 100,
+      maxChainBytes: 200,
+      grandfathered: {
+        "src/big/AGENTS.md": 160,
+        "src/partial/AGENTS.md": 130,
+      },
+    });
+    expect(lowered.findings).toEqual([]);
+
+    writeGuide(dir, "src/partial", "p".repeat(140), false);
+    const regrew = auditAgentsBudget(dir, {
+      maxRootBytes: 100,
+      maxChainBytes: 200,
+      grandfathered: {
+        "src/big/AGENTS.md": 160,
+        "src/partial/AGENTS.md": 130,
+      },
+    });
+    expect(regrew.findings.map((f) => [f.path, f.kind])).toEqual([
+      ["src/partial/AGENTS.md", "grandfathered-grew"],
+    ]);
+  });
+
+  test("does not exempt unlisted descendants under a grandfathered ancestor", () => {
+    const dir = makeTree();
+    writeGuide(dir, "", "x".repeat(80));
+    writeGuide(dir, "src/platform", "y".repeat(150));
+    writeGuide(dir, "src/platform/views", "v".repeat(30));
+    writeGuide(dir, "src/platform/new-sub", "n".repeat(10));
+
+    const res = auditAgentsBudget(dir, {
+      maxRootBytes: 100,
+      maxChainBytes: 200,
+      grandfathered: {
+        "src/platform/AGENTS.md": 150,
+        "src/platform/views/AGENTS.md": 30,
+      },
+    });
+    expect(res.findings.map((f) => [f.path, f.kind])).toEqual([
+      ["src/platform/new-sub/AGENTS.md", "chain-over-budget"],
+    ]);
+  });
+
+  test("ignores nested checkouts under .worktrees", () => {
+    const dir = makeTree();
+    writeGuide(dir, "", "x".repeat(80));
+    writeGuide(dir, "web", "y".repeat(50));
+    writeGuide(dir, ".worktrees/other", "r".repeat(150));
+    writeGuide(dir, ".worktrees/other/web", "w".repeat(150));
+
+    const res = auditAgentsBudget(dir, {
+      maxRootBytes: 100,
+      maxChainBytes: 200,
+      grandfathered: {},
+    });
+    expect(res.findings).toEqual([]);
+    expect(res.filesChecked).toBe(2);
   });
 
   test("flags missing or non-symlink CLAUDE.md and inverted symlinks", () => {
