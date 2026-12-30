@@ -15,22 +15,31 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NoopEventSink } from "../../../src/adapters/noop-events.ts";
+import { isToolVisibleToRole } from "../../../src/config/features.ts";
 import type { UserIdentity } from "../../../src/identity/provider.ts";
 import { resolvePollConfig } from "../../../src/notifications/poll-config.ts";
 import {
+  type DoorCaller,
   type KernelRequirement,
+  kernelToolDenial,
   meets,
+  refusedAtDoor,
   requirementRows,
   type ToolRequirements,
 } from "../../../src/permissions/kernel-requirement.ts";
 import { createPlatformSources } from "../../../src/platform/index.ts";
 import type { Runtime } from "../../../src/runtime/runtime.ts";
-import { defineInProcessApp, kernelToolRequirements } from "../../../src/tools/in-process-app.ts";
+import {
+  defineInProcessApp,
+  kernelToolAnswersPerAction,
+  kernelToolRequirements,
+} from "../../../src/tools/in-process-app.ts";
 import { ToolRegistry } from "../../../src/tools/registry.ts";
 import { createSystemTools } from "../../../src/tools/system-tools.ts";
 import type { ToolSource } from "../../../src/tools/types.ts";
 import type { ManageUsersContext } from "../../../src/tools/user-tools.ts";
 import type { ManageWorkspacesContext } from "../../../src/tools/workspace-mgmt-tools.ts";
+import { isWorkspaceOptional } from "../../../src/tools/workspace-optional.ts";
 import type { Workspace } from "../../../src/workspace/types.ts";
 
 // What reading and writing a skill need, by the tier its file sits in.
@@ -204,23 +213,28 @@ function runtimeStub(workDir: string): Runtime {
   return stub as unknown as Runtime;
 }
 
+/** Every source the kernel serves in-process, started. */
+async function kernelSources(workDir: string): Promise<ToolSource[]> {
+  const runtime = runtimeStub(workDir);
+  // biome-ignore lint/plugin/double-cast: only `getIdentity` is read while the tool is built
+  const users = { getIdentity: () => null } as unknown as ManageUsersContext;
+  // biome-ignore lint/plugin/double-cast: only `getIdentity` and `runtime` are read while the tools are built
+  const workspaces = { getIdentity: () => null, runtime } as unknown as ManageWorkspacesContext;
+  const nb = await createSystemTools(() => new ToolRegistry(), {
+    runtime,
+    manageUsersCtx: users,
+    manageWorkspacesCtx: workspaces,
+  });
+  return [nb, ...(await createPlatformSources(runtime, new NoopEventSink()))];
+}
+
 describe("what every kernel tool needs", () => {
   let workDir: string;
   let sources: ToolSource[];
 
   beforeEach(async () => {
     workDir = mkdtempSync(join(tmpdir(), "kernel-requirements-"));
-    const runtime = runtimeStub(workDir);
-    // biome-ignore lint/plugin/double-cast: only `getIdentity` is read while the tool is built
-    const users = { getIdentity: () => null } as unknown as ManageUsersContext;
-    // biome-ignore lint/plugin/double-cast: only `getIdentity` and `runtime` are read while the tools are built
-    const workspaces = { getIdentity: () => null, runtime } as unknown as ManageWorkspacesContext;
-    const nb = await createSystemTools(() => new ToolRegistry(), {
-      runtime,
-      manageUsersCtx: users,
-      manageWorkspacesCtx: workspaces,
-    });
-    sources = [nb, ...(await createPlatformSources(runtime, new NoopEventSink()))];
+    sources = await kernelSources(workDir);
   });
 
   afterEach(async () => {
@@ -265,13 +279,16 @@ describe("what every kernel tool needs", () => {
           | Record<string, { enum?: string[] }>
           | undefined;
         const action = properties?.action;
+        const bare = tool.name.slice(source.name.length + 2);
+        // A door narrows by the action a call names for these tools only.
+        expect(kernelToolAnswersPerAction(source, bare), tool.name).toBe(action !== undefined);
         if (!action) continue;
         // An action argument that lists no values would leave every answer
         // under it unchecked against what the tool takes.
         const actions = action.enum ?? [];
         expect(actions.length, `${tool.name} lists its actions`).toBeGreaterThan(0);
         withActions.push(tool.name);
-        const requires = requirements?.get(tool.name.slice(source.name.length + 2));
+        const requires = requirements?.get(bare);
         // One answer for the whole tool would cover an action nobody decided.
         expect(typeof requires, `${tool.name} answers per action`).toBe("object");
         expect(Object.keys(requires ?? {}).sort()).toEqual([...actions].sort());
@@ -286,6 +303,166 @@ describe("what every kernel tool needs", () => {
       new NoopEventSink(),
     );
     expect(kernelToolRequirements(plain)).toBeUndefined();
+  });
+});
+
+// ── What a door refuses before the handler runs ──────────────────────
+
+const DOOR_WS: Workspace = {
+  id: "ws_0123456789abcdef",
+  name: "Acme",
+  members: [
+    { userId: "admin", role: "admin" },
+    { userId: "member", role: "member" },
+    { userId: "org-admin", role: "member" },
+    // biome-ignore lint/plugin/never-cast: a stored role outside the type, as a hand-edited or newer file could hold
+    { userId: "stranger-role", role: "auditor" as never },
+  ],
+  connectors: [],
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+};
+
+const ORG_ADMIN_ONLY = ["nb__manage_users", "nb__set_model_config", "nb__set_telemetry"];
+const MANAGE_ONLY = [
+  "hooks__list_webhooks",
+  "hooks__rotate_webhook",
+  "notifications__send_test",
+  "notifications__set_routes",
+  "notifications__set_source_level",
+  "notifications__settings",
+];
+
+// Each caller, and the tools a door refuses it with no action named. Every
+// other tool goes on to its handler, which asks the row the call comes under.
+const DOOR_REFUSES: Array<[string, DoorCaller | null, string[]]> = [
+  // With no one signed in there is no one a workspace's role could belong to,
+  // so the roster tool has no row to come under either.
+  ["no one signed in", null, [...MANAGE_ONLY, ...ORG_ADMIN_ONLY, "nb__manage_workspaces"]],
+  ["a member", { id: "member", orgRole: "member" }, [...MANAGE_ONLY, ...ORG_ADMIN_ONLY]],
+  [
+    "a seat with a role the kernel does not know",
+    { id: "stranger-role", orgRole: "member" },
+    [...MANAGE_ONLY, ...ORG_ADMIN_ONLY],
+  ],
+  ["a workspace admin", { id: "admin", orgRole: "member" }, ORG_ADMIN_ONLY],
+  ["an org admin seated as a member", { id: "org-admin", orgRole: "admin" }, MANAGE_ONLY],
+  // A run made for someone by id carries no org role: the door cannot rule an
+  // org admin out, so the handler asks.
+  ["a member known by id alone", { id: "member" }, MANAGE_ONLY],
+  ["a workspace admin known by id alone", { id: "admin" }, []],
+];
+
+describe("what a door refuses before the handler runs", () => {
+  let workDir: string;
+  let sources: ToolSource[];
+  let requirements: Map<string, ToolRequirements>;
+
+  beforeEach(async () => {
+    workDir = mkdtempSync(join(tmpdir(), "kernel-door-"));
+    sources = await kernelSources(workDir);
+    requirements = new Map();
+    for (const source of sources) {
+      for (const [tool, requires] of kernelToolRequirements(source) ?? []) {
+        requirements.set(`${source.name}__${tool}`, requires);
+      }
+    }
+  });
+
+  afterEach(async () => {
+    for (const source of sources) await source.stop();
+    rmSync(workDir, { recursive: true, force: true });
+  });
+
+  function declared(name: string): ToolRequirements {
+    const requires = requirements.get(name);
+    if (requires === undefined) throw new Error(`${name} states no requirement`);
+    return requires;
+  }
+
+  for (const [who, caller, refused] of DOOR_REFUSES) {
+    test(`${who} is refused ${refused.length === 0 ? "nothing" : `${refused.length} tools`}`, () => {
+      const actual = [...requirements]
+        .filter(([, requires]) => refusedAtDoor(requires, caller, DOOR_WS) !== null)
+        .map(([name]) => name)
+        .sort();
+      expect(actual).toEqual([...refused].sort());
+    });
+  }
+
+  test("a call that names an action is asked that action's rows", () => {
+    const requires = declared("nb__manage_workspaces");
+    const member = { id: "member", orgRole: "member" } as const;
+    const refusedActions = [
+      "create",
+      "update",
+      "delete",
+      "list",
+      "list_deleted",
+      "restore",
+      "purge",
+      "add_member",
+      "remove_member",
+      "update_member",
+      "list_members",
+    ].filter((action) => refusedAtDoor(requires, member, DOOR_WS, action) !== null);
+    // The rest are decided in the workspace the action names, by the handler.
+    expect(refusedActions).toEqual([
+      "create",
+      "delete",
+      "list",
+      "list_deleted",
+      "restore",
+      "purge",
+    ]);
+    expect(refusedAtDoor(requires, member, DOOR_WS, "create")).toEqual(["org-admin"]);
+
+    const orgAdmin = { id: "org-admin", orgRole: "admin" } as const;
+    expect(refusedAtDoor(requires, orgAdmin, DOOR_WS, "create")).toBeNull();
+    // An action the table does not hold is the handler's to reject.
+    expect(refusedAtDoor(requires, member, DOOR_WS, "no_such_action")).toBeNull();
+    expect(refusedAtDoor(requires, member, DOOR_WS)).toBeNull();
+  });
+
+  test("a tool with one answer about a workspace is refused where there is none", () => {
+    const requires = declared("hooks__list_webhooks");
+    const admin = { id: "admin", orgRole: "member" } as const;
+    expect(refusedAtDoor(requires, admin, DOOR_WS)).toBeNull();
+    expect(refusedAtDoor(requires, admin, null)).toEqual(["workspace:manage"]);
+  });
+
+  test("a tool that works with no workspace never has one answer about a workspace", async () => {
+    for (const source of sources) {
+      for (const tool of await source.tools()) {
+        if (!isWorkspaceOptional(tool)) continue;
+        const requires = declared(tool.name);
+        if (typeof requires !== "string") continue;
+        expect(["caller", "org-admin", "nobody"], tool.name).toContain(requires);
+      }
+    }
+  });
+
+  test("the refusal says what the permission allows and names no role", () => {
+    const refusal = kernelToolDenial("hooks", "list_webhooks", ["workspace:manage"]);
+    expect(refusal.isError).toBe(true);
+    expect(refusal.structuredContent).toEqual({
+      error: "permission_denied",
+      tool: "hooks__list_webhooks",
+      requires: ["workspace:manage"],
+    });
+    const text = refusal.content.map((block) => ("text" in block ? block.text : "")).join("");
+    expect(text).toBe(
+      '"hooks__list_webhooks" needs permission to manage this workspace (`workspace:manage`).',
+    );
+    expect(text).not.toMatch(/admin|member/i);
+  });
+
+  test("every tool the org-role list hides from a member is one the door refuses a member", () => {
+    const member = { id: "member", orgRole: "member" } as const;
+    for (const [name, requires] of requirements) {
+      if (isToolVisibleToRole(name, "member")) continue;
+      expect(refusedAtDoor(requires, member, DOOR_WS), name).not.toBeNull();
+    }
   });
 });
 

@@ -31,6 +31,19 @@ export const WORKSPACE_PERMISSIONS = [
 
 export type WorkspacePermission = (typeof WORKSPACE_PERMISSIONS)[number];
 
+/**
+ * What each workspace permission lets its holder do, in the words a refusal
+ * uses after "permission to". A refusal names the permission by what it
+ * allows and never names a role, so it stays true when roles change.
+ */
+export const WORKSPACE_PERMISSION_ALLOWS: Readonly<Record<WorkspacePermission, string>> = {
+  "workspace:automate": "create and run unattended work in this workspace",
+  "workspace:install": "install connectors in this workspace",
+  "workspace:connect": "sign an account in to a connector in this workspace",
+  "workspace:own-connectors": "use your own connectors in this workspace",
+  "workspace:manage": "manage this workspace",
+};
+
 /** The permissions every app has without declaring them. */
 export const APP_BASE_PERMISSIONS = ["read", "write", "manage"] as const;
 

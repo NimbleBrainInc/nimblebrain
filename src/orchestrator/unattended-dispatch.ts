@@ -41,8 +41,9 @@
  * The classification is READ OFF the door's own structured errors rather than
  * re-derived: `IdentityToolRouter` already renders every orchestrator refusal
  * as `structuredContent.error === "orchestrator_error"` with a `reason`
- * discriminator, and `assertToolAllowed` renders its own. A second taxonomy
- * here would be a copy that drifts from the door it describes.
+ * discriminator, and `assertToolAllowed` and the access decision
+ * (`Runtime.toolCallDenial`) render their own. A second taxonomy here would be
+ * a copy that drifts from the door it describes.
  */
 
 import type { UserIdentity } from "../identity/provider.ts";
@@ -132,9 +133,8 @@ export interface UnattendedDispatchRuntime extends OrchestratorRuntime {
 
 /**
  * Map the door's structured refusals onto this door's outcomes. Keyed on the
- * `reason` discriminator `mapOrchestratorErrorToToolResult` emits and on
- * `assertToolAllowed`'s own `tool_permission_denied` and the connector gate's
- * `workspace_admin_required` and `host_only_tool` — never on message text.
+ * `reason` discriminator `mapOrchestratorErrorToToolResult` emits and on the
+ * gates' own codes ({@link classify}) — never on message text.
  */
 const CLASSIFICATION_BY_REASON: Readonly<
   Record<string, { outcome: UnattendedDispatchOutcome; as: UnattendedDispatchClassification }>
@@ -285,8 +285,10 @@ export async function dispatchUnattended(
 /**
  * Turn what came back into an outcome, reading the door's OWN structured
  * errors — `mapOrchestratorErrorToToolResult`'s `reason` discriminator,
- * `assertToolAllowed`'s `tool_permission_denied`, and the connector gate's
- * `workspace_admin_required` and `host_only_tool` — never the message text.
+ * `assertToolAllowed`'s `tool_permission_denied`, the connector gate's
+ * `workspace_admin_required` and `host_only_tool`, and `permission_denied`,
+ * which a kernel tool's stated requirement and its handler both answer —
+ * never the message text.
  */
 function classify(result: ToolResult): UnattendedDispatchResult {
   if (!result.isError) return { outcome: "ok", result };
@@ -302,6 +304,15 @@ function classify(result: ToolResult): UnattendedDispatchResult {
     refusal === "host_only_tool"
   ) {
     return { outcome: "denied", classification: refusal, error: resultText(result) };
+  }
+  // The principal lacks a permission the tool needs. Retrying changes nothing
+  // until their role does, so it is a gate's refusal and not a tool failure.
+  if (refusal === "permission_denied") {
+    return {
+      outcome: "denied",
+      classification: "tool_permission_denied",
+      error: resultText(result),
+    };
   }
   // The tool ran and reported failure. The result rides along: a caller
   // deciding whether to retry needs what the tool actually said.

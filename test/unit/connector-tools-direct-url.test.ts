@@ -116,7 +116,7 @@ function buildHarness(hostLoopback: string | null): Harness {
     getLifecycle: () => lifecycle,
     getCredentialStore: () => credStore,
     getUserStore: () => stub<UserStore>({ get: async () => null }),
-    connectorAdmission: async () => ADMIT_ALL,
+    toolAdmission: async () => ADMIT_ALL,
     getRegistryForWorkspace: () => registry,
     getEventSink: () => new NoopEventSink(),
     getConnectorMcpDeps: () => undefined,

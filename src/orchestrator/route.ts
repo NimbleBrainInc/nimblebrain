@@ -253,15 +253,18 @@ export interface OrchestratorRuntime {
   getPermissionStore?(): PermissionStore;
 
   /**
-   * The connector gate: the `host_only_tool` refusal when the connector's
-   * server binds `toolName` as a lifecycle handler, whoever calls; the
-   * `workspace_admin_required` refusal when `principal` is not a workspace
-   * admin of `wsId` and the connector declares `toolName` in its catalog
-   * `adminTools`; else `null`. Callers run it beside
+   * The access decision for one workspace tool call. For a kernel tool, the
+   * `permission_denied` refusal when no row of the tool's stated requirement
+   * could admit the call. For a connector tool, the `host_only_tool` refusal
+   * when the connector's server binds `toolName` as a lifecycle handler,
+   * whoever calls, and the `workspace_admin_required` refusal when
+   * `principal` does not hold the connector's `manage` in `wsId` and the
+   * connector declares `toolName` in its catalog `adminTools`. Else `null`.
+   * Callers run it beside
    * `assertToolAllowed` for a workspace-routed tool. Optional on the same terms
    * as {@link getPermissionStore}: the production `Runtime` always provides it.
    */
-  connectorAdminDenial?(
+  toolCallDenial?(
     wsId: string,
     principal: { id: string } | null | undefined,
     serverName: string,
