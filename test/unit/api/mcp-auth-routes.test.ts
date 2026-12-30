@@ -39,6 +39,7 @@ import {
   resolveWithCode,
   setFlowReturnWorkspace,
 } from "../../../src/tools/oauth-flow-registry.ts";
+import type { WorkspaceRole } from "../../../src/workspace/types.ts";
 import type { WorkspaceStore } from "../../../src/workspace/workspace-store.ts";
 import { assertConversationInWorkspaceOver } from "../../helpers/conversation-ownership.ts";
 import { readJson } from "../../helpers/http.ts";
@@ -182,7 +183,12 @@ function makeStubLifecycle(): StubLifecycle {
   return lifecycle;
 }
 
-function makeApp(lifecycle: StubLifecycle, workDir = "/tmp/nb-test"): Hono<AppEnv> {
+function makeApp(
+  lifecycle: StubLifecycle,
+  workDir = "/tmp/nb-test",
+  /** The role on the calling (dev) user's seat. */
+  callerRole: WorkspaceRole = "admin",
+): Hono<AppEnv> {
   const ctx = stub<AppContext>({
     runtime: stub<Runtime>({
       getLifecycle: () => stub<ConnectorLifecycleManager>(lifecycle),
@@ -203,7 +209,7 @@ function makeApp(lifecycle: StubLifecycle, workDir = "/tmp/nb-test"): Hono<AppEn
           ? makeWorkspace({
               id,
               members: [
-                { userId: DEV_USER_ID, role: "admin" },
+                { userId: DEV_USER_ID, role: callerRole },
                 { userId: USER_ID, role: "member" },
               ],
             })
@@ -324,6 +330,52 @@ describe("POST /v1/workspaces/:wsId/mcp-auth/initiate", () => {
       error: "connector_already_connected",
       message: "This connector is already connected. Sign out before connecting another account.",
     });
+    expect(res.headers.get("Set-Cookie")).toBeNull();
+  });
+
+  // Signing a first account in asks `workspace:connect` (ADR-0092), which a
+  // member's role holds.
+  test("a member starts the flow", async () => {
+    const authUrl = "https://granola.test/oauth/authorize?state=member-state&client_id=cid";
+    lifecycle.instances.set(`granola|${WS_ID}`, { oauthScope: "workspace" });
+    lifecycle.authUrls.set(`granola|${WS_ID}|_workspace`, authUrl);
+
+    const res = await makeApp(lifecycle, "/tmp/nb-test", "member").request(
+      `http://localhost${INITIATE_PATH}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ serverName: "granola" }),
+      },
+    );
+
+    expect(res.status).toBe(200);
+    expect((await readJson<OAuthInitiateResponse>(res)).authorizationUrl).toBe(authUrl);
+  });
+
+  test("a seat with a role the kernel does not know is refused, and no flow starts", async () => {
+    lifecycle.instances.set(`granola|${WS_ID}`, { oauthScope: "workspace" });
+    lifecycle.authUrls.set(`granola|${WS_ID}|_workspace`, "https://granola.test/a?state=s");
+    const startAuth = spyOn(lifecycle, "startAuth");
+
+    // biome-ignore lint/plugin/never-cast: a stored role outside the type, as a hand-edited or newer file could hold
+    const res = await makeApp(lifecycle, "/tmp/nb-test", "auditor" as never).request(
+      `http://localhost${INITIATE_PATH}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ serverName: "granola" }),
+      },
+    );
+
+    expect(res.status).toBe(403);
+    expect(await readJson<ApiErrorBody>(res)).toEqual({
+      error: "permission_denied",
+      message:
+        "This needs permission to sign an account in to a connector in this workspace (`workspace:connect`).",
+      details: { requires: ["workspace:connect"] },
+    });
+    expect(startAuth).not.toHaveBeenCalled();
     expect(res.headers.get("Set-Cookie")).toBeNull();
   });
 

@@ -19,6 +19,7 @@ import {
 import { mcpAuthCallbackUrl } from "../../oauth/mcp-callback-url.ts";
 import { assertFleetIdentityProvisioned } from "../../oauth/tenant-key-mint.ts";
 import { log } from "../../observability/log.ts";
+import { CONNECT_ACCOUNT_REQUIRES } from "../../permissions/route-requirements.ts";
 import {
   addBrowserBinding,
   type FlowOwner,
@@ -31,6 +32,7 @@ import {
 } from "../../tools/oauth-flow-registry.ts";
 import { requireAuth } from "../middleware/auth.ts";
 import { requireWorkspace, WORKSPACE_ROUTE_PREFIX } from "../middleware/workspace.ts";
+import { workspacePermissionRefusal } from "../middleware/workspace-permission.ts";
 import type {
   OAuthClientMetadataDocumentResponse,
   OAuthInitiateResponse,
@@ -116,6 +118,16 @@ export function mcpAuthRoutes(ctx: AppContext) {
       if (!instance) {
         return apiError(404, "connector_not_found", `Connector "${serverName}" not installed.`);
       }
+
+      // This route only ever connects a first account: a connector that is
+      // connected answers `409` below until it is signed out.
+      const refused = await workspacePermissionRefusal(
+        ctx,
+        c.var.identity,
+        wsId,
+        CONNECT_ACCOUNT_REQUIRES.first,
+      );
+      if (refused) return refused;
 
       // Every URL connector is workspace-scoped, so the workspace principal
       // is the only legal value here. `instance.oauthScope` is always

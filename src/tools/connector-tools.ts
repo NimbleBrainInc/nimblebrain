@@ -64,6 +64,7 @@ import { log } from "../observability/log.ts";
 import { filterAdmittedTools, type ToolAdmission } from "../permissions/admin-tools.ts";
 import type { RequirementCases } from "../permissions/kernel-requirement.ts";
 import type { PermissionOwner, ToolPolicy } from "../permissions/permission-store.ts";
+import { CONNECT_ACCOUNT_REQUIRES } from "../permissions/route-requirements.ts";
 import type { PluginAccount, PluginsListOutput } from "../platform/schemas/plugins.ts";
 import { ArtifactError, obtainArtifact, readArtifact } from "../plugins/installed/artifact.ts";
 import type { InstalledPluginRecord, PluginOwner } from "../plugins/installed/record.ts";
@@ -348,7 +349,7 @@ export const MANAGE_CONNECTORS_REQUIRES = {
     personalWithGrant: "workspace:own-connectors",
   },
   update_plugin: { workspace: "workspace:manage", personal: "caller" },
-  connect_api_key: { first: "workspace:connect", replace: "workspace:manage" },
+  connect_api_key: CONNECT_ACCOUNT_REQUIRES,
   disconnect: { workspace: "workspace:manage", personal: "caller" },
   uninstall: { workspace: "workspace:manage", personal: "caller" },
   get_permissions: { workspace: "seat", personal: "caller" },

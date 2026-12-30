@@ -27,6 +27,7 @@ import { log } from "../observability/log.ts";
 import { resolveGrantedPersonalConnector } from "../orchestrator/index.ts";
 import type { EventSink, ToolResult } from "../run/types.ts";
 import {
+  ChatRoleRequiredError,
   ConversationAccessDeniedError,
   ConversationCorruptedError,
   ConversationNotFoundError,
@@ -98,6 +99,9 @@ function mapChatTurnError(err: unknown): Response | null {
   }
   if (err instanceof ConversationCorruptedError) {
     return conversationCorruptedResponse(err);
+  }
+  if (err instanceof ChatRoleRequiredError) {
+    return apiError(403, err.code, err.message, { workspaceId: err.workspaceId });
   }
   if (err instanceof ModelNotAllowedError) {
     return modelNotAllowedResponse(err);

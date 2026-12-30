@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { type Context, Hono } from "hono";
 import { requireAuth } from "../../../api/middleware/auth.ts";
 import { requireWorkspace, WORKSPACE_ROUTE_PREFIX } from "../../../api/middleware/workspace.ts";
+import { workspacePermissionRefusal } from "../../../api/middleware/workspace-permission.ts";
 import {
   connectorReturnUrl,
   type ReturnTarget,
@@ -20,6 +21,7 @@ import {
   mintBrowserBinding,
 } from "../../../oauth/flow-binding.ts";
 import { log } from "../../../observability/log.ts";
+import { CONNECT_ACCOUNT_REQUIRES } from "../../../permissions/route-requirements.ts";
 import type { CatalogOwner } from "../../catalog/binding.ts";
 import type { ConnectorCatalogEntry } from "../../catalog/types.ts";
 import { composioAuthConfigId, validateComposioConfig } from "./config.ts";
@@ -143,9 +145,21 @@ export function composioAuthRoutes(ctx: AppContext) {
 
       // Connecting writes the workspace's connection for this connector, so it
       // must be installed here first — mirrors the OAuth `/initiate`.
-      if (!ctx.runtime.getLifecycle().getInstance(slugifyServerName(connectorId), wsId)) {
+      const instance = ctx.runtime.getLifecycle().getInstance(slugifyServerName(connectorId), wsId);
+      if (!instance) {
         return apiError(404, "connector_not_found", `Connector "${connectorId}" not installed.`);
       }
+
+      // A connector that is connected is in use by every member; this route
+      // would give it an account again, so it asks what replacing one asks.
+      const connected = instance.connections?.get(WORKSPACE_PRINCIPAL_ID)?.state === "running";
+      const refused = await workspacePermissionRefusal(
+        ctx,
+        c.var.identity,
+        wsId,
+        CONNECT_ACCOUNT_REQUIRES[connected ? "replace" : "first"],
+      );
+      if (refused) return refused;
 
       const entry = await loadInitiateCatalogEntry(ctx, connectorId, { kind: "workspace", wsId });
       if (entry instanceof Response) return entry;

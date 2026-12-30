@@ -80,6 +80,27 @@ export function can(
 }
 
 /**
+ * Whether `identity` is seated in `ws` with a role the kernel knows: the
+ * first two conditions of `can`, with no permission named.
+ *
+ * What starting or continuing a chat asks. No permission would draw a line
+ * there, since every role the kernel knows would hold it, but a chat spends,
+ * so a seat whose role holds nothing starts none.
+ */
+export function holdsKnownRole(
+  identity: Pick<UserIdentity, "id"> | null | undefined,
+  ws: Workspace | null | undefined,
+): AccessDecision {
+  if (!identity) return { allowed: false, refusal: "unauthenticated" };
+  if (!ws) return { allowed: false, refusal: "no_workspace" };
+  if (!Array.isArray(ws.members)) return { allowed: false, refusal: "not_member" };
+  const seat = ws.members.find((m) => m.userId === identity.id);
+  if (!seat) return { allowed: false, refusal: "not_member" };
+  if (baseRoleOfSeat(seat.role) === null) return { allowed: false, refusal: "missing_permission" };
+  return { allowed: true };
+}
+
+/**
  * Decide whether `identity` may perform a workspace-scoped write in `ws`.
  *
  * Allowed only when the user holds `workspace:manage` there, which of the

@@ -69,6 +69,23 @@ export class ConversationNotFoundError extends Error {
 }
 
 /**
+ * Thrown when a person starts or continues a chat in a workspace where their
+ * seat carries no role the kernel knows (ADR-0092). A chat asks for no
+ * permission by name, but it spends, so a seat whose role holds nothing starts
+ * none. The HTTP layer answers it `403 permission_denied`.
+ */
+export class ChatRoleRequiredError extends Error {
+  readonly code = "permission_denied";
+  constructor(
+    public readonly userId: string,
+    public readonly workspaceId: string,
+  ) {
+    super("Chatting in this workspace needs a seat with a role the workspace recognises.");
+    this.name = "ChatRoleRequiredError";
+  }
+}
+
+/**
  * Thrown when a chat is asked of an instance that offers none: no plugin
  * implements the conversations contract, so there is nowhere to keep a
  * conversation (ADR-0076, chat is derived from the contract). The HTTP layer
