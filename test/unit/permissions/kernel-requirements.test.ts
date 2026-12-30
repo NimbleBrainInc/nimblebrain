@@ -29,7 +29,11 @@ import {
 } from "../../../src/permissions/kernel-requirement.ts";
 import { createPlatformSources } from "../../../src/platform/index.ts";
 import type { Runtime } from "../../../src/runtime/runtime.ts";
-import { defineInProcessApp, kernelToolRequirements } from "../../../src/tools/in-process-app.ts";
+import {
+  defineInProcessApp,
+  kernelToolAnswersPerAction,
+  kernelToolRequirements,
+} from "../../../src/tools/in-process-app.ts";
 import { ToolRegistry } from "../../../src/tools/registry.ts";
 import { createSystemTools } from "../../../src/tools/system-tools.ts";
 import type { ToolSource } from "../../../src/tools/types.ts";
@@ -275,13 +279,16 @@ describe("what every kernel tool needs", () => {
           | Record<string, { enum?: string[] }>
           | undefined;
         const action = properties?.action;
+        const bare = tool.name.slice(source.name.length + 2);
+        // A door narrows by the action a call names for these tools only.
+        expect(kernelToolAnswersPerAction(source, bare), tool.name).toBe(action !== undefined);
         if (!action) continue;
         // An action argument that lists no values would leave every answer
         // under it unchecked against what the tool takes.
         const actions = action.enum ?? [];
         expect(actions.length, `${tool.name} lists its actions`).toBeGreaterThan(0);
         withActions.push(tool.name);
-        const requires = requirements?.get(tool.name.slice(source.name.length + 2));
+        const requires = requirements?.get(bare);
         // One answer for the whole tool would cover an action nobody decided.
         expect(typeof requires, `${tool.name} answers per action`).toBe("object");
         expect(Object.keys(requires ?? {}).sort()).toEqual([...actions].sort());

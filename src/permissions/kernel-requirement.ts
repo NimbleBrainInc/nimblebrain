@@ -116,8 +116,11 @@ export type DoorCaller = Pick<UserIdentity, "id"> & Partial<Pick<UserIdentity, "
 /**
  * The rows a call can come under: every row of a tool with one answer or with
  * cases, and the rows of the action the call names for a tool that answers per
- * action. A call that names no action the table holds comes under every row,
- * so narrowing never admits a call the whole table would refuse.
+ * action. `action` is given only for a tool whose input takes one
+ * (`kernelToolAnswersPerAction`): a table of cases has the same shape, and an
+ * argument that happens to spell a case does not pick it. A call that names no
+ * action the table holds comes under every row, so narrowing never admits a
+ * call the whole table would refuse.
  */
 function rowsForCall(requires: ToolRequirements, action: string | undefined): RequirementRow[] {
   if (typeof requires === "string") return requirementRows(requires);
@@ -129,8 +132,8 @@ function rowsForCall(requires: ToolRequirements, action: string | undefined): Re
  * What a door refuses before a tool's handler runs, as the requirements the
  * call could have met, or `null` when the call goes on to its handler.
  *
- * A door knows who is calling, which workspace the call is made in, and the
- * action it names. That decides:
+ * A door knows who is calling, which workspace the call is made in, and, for
+ * a tool that takes an `action`, the action it names. That decides:
  *
  *  - a tool with one answer, in the workspace the call is made in, since a
  *    tool with one answer acts there. `seat` is the workspace wall every door

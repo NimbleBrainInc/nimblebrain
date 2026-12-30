@@ -31,6 +31,19 @@ describe("findDispatches", () => {
     expect(lines(text)).toEqual([1, 2, 3, 4, 7]);
   });
 
+  // Each alone in its text, so nothing else in the file spells `execute(`.
+  for (const call of [
+    'source.execute?.("t", {});',
+    'source?.execute("t", {});',
+    'source.execute ("t", {});',
+    'source.execute /* call */ ("t", {});',
+    'taskAware.startToolAsTask?.("t", {}, {});',
+  ]) {
+    test(`finds \`${call}\``, () => {
+      expect(lines(call)).toEqual([1]);
+    });
+  }
+
   test("ignores a mention in a comment, a method's own definition and another method", () => {
     const text = [
       "// `source.execute(...)` runs the tool.",

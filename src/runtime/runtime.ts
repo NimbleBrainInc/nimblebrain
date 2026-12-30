@@ -342,7 +342,7 @@ import {
   isIdentitySource,
   personalConnectorWireName,
 } from "../tools/identity-sources.ts";
-import { kernelToolRequirements } from "../tools/in-process-app.ts";
+import { kernelToolAnswersPerAction, kernelToolRequirements } from "../tools/in-process-app.ts";
 import {
   resolveInstanceCredentialRefs,
   type WithCredentialRefs,
@@ -5832,10 +5832,17 @@ export class Runtime {
     toolName: string,
     input: Record<string, unknown>,
   ): Promise<ToolResult | null> {
-    const requires = this.kernelRequirementsOf(serverName)?.get(toolName);
-    if (requires === undefined) return null;
+    const source = this.getKernelSource(serverName);
+    const requires = source ? kernelToolRequirements(source)?.get(toolName) : undefined;
+    if (source === undefined || requires === undefined) return null;
     const ws = principal && wsId ? await this._workspaceStore.get(wsId) : null;
-    const action = typeof input.action === "string" ? input.action : undefined;
+    // Only a tool that takes an `action` is asked the rows of the action the
+    // call names. A table of cases is the handler's to pick from, whatever
+    // the arguments are called.
+    const action =
+      kernelToolAnswersPerAction(source, toolName) && typeof input.action === "string"
+        ? input.action
+        : undefined;
     const unmet = refusedAtDoor(requires, principal, ws, action);
     return unmet === null ? null : kernelToolDenial(serverName, toolName, unmet);
   }

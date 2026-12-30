@@ -135,7 +135,9 @@ export interface DispatchSite {
 
 /** Every `<x>.execute(...)` and `<x>.startToolAsTask(...)` call in `text`. */
 export function findDispatches(file: string, text: string): DispatchSite[] {
-  if (![...DISPATCH_METHODS].some((m) => text.includes(`${m}(`))) return [];
+  // A cheap skip for a file that never spells a method name. The name alone,
+  // since a call may put `?.`, a space or a comment before its parenthesis.
+  if (![...DISPATCH_METHODS].some((m) => text.includes(m))) return [];
   const sourceFile = ts.createSourceFile(
     file,
     text,
