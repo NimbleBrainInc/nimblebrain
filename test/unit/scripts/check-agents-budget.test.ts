@@ -80,7 +80,7 @@ describe("auditAgentsBudget", () => {
     writeGuide(dir, "", "x".repeat(80));
     writeGuide(dir, "src/big", "y".repeat(160));
     writeGuide(dir, "src/partial", "p".repeat(130));
-    writeGuide(dir, "src/shrunk", "z".repeat(50));
+    writeGuide(dir, "src/shrunk", "z".repeat(120));
 
     const first = auditAgentsBudget(dir, {
       maxRootBytes: 100,
@@ -88,7 +88,7 @@ describe("auditAgentsBudget", () => {
       grandfathered: {
         "src/big/AGENTS.md": 150,
         "src/partial/AGENTS.md": 150,
-        "src/shrunk/AGENTS.md": 150,
+        "src/shrunk/AGENTS.md": 120,
         "src/gone/AGENTS.md": 150,
       },
     });
@@ -101,6 +101,7 @@ describe("auditAgentsBudget", () => {
     expect(first.findings[1]?.message).toContain(
       "lower its entry in GRANDFATHERED_FILE_BYTES to 130",
     );
+    expect(first.findings[2]?.message).toContain("remove it from GRANDFATHERED_FILE_BYTES");
 
     // Once lowered to 130, matching passes and subsequent regrowth to 140 fails.
     const lowered = auditAgentsBudget(dir, {
