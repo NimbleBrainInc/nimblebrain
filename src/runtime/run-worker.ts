@@ -169,6 +169,10 @@ export interface RunNotice {
   title: string;
   body: string;
   level: "info" | "attention" | "urgent";
+  /** What it is about, as a URI the implementation's screen opens. */
+  resource?: string;
+  /** Whose task it is about. */
+  ownerId?: string;
 }
 
 /** The outcome `end_run` carries (`run_outcome`). */

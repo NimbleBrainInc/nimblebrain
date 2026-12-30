@@ -44,6 +44,11 @@ defineHappyDomErrorClasses();
 
 let listed: NotificationView[] = [];
 let listArgs: Array<Record<string, unknown>> = [];
+/** What the server's resolver (`nb__open_app`) answers, by URI. Anything else it refuses. */
+const opens: Record<string, { app: string; name: string; target?: string }> = {
+  "ui://acme/campaigns": { app: "campaigns", name: "Campaigns" },
+  "tasks://runs/run_1": { app: "@acme/tasks", name: "Scheduled", target: "tasks://runs/run_1" },
+};
 /** Set, a mark by filter marks only the items it accepts, then fails. */
 let marksBeforeFailing: ((n: NotificationView) => boolean) | null = null;
 /** The page's own list reads — one page each — apart from the needs-attention count's. */
@@ -52,6 +57,12 @@ const pageReads = () => listArgs.filter((a) => a.limit === 25);
 mock.module("../api/client", () => ({
   ...realClient,
   callTool: mock(async (_source: string, tool: string, args: Record<string, unknown>) => {
+    if (tool === "open_app") {
+      const dest = opens[args.uri as string];
+      return dest
+        ? { content: [], structuredContent: dest }
+        : { isError: true, content: [{ type: "text", text: "Nothing opens it." }] };
+    }
     if (tool === "list") listArgs.push(args);
     // Pages the way the store does — newest first, `before`, `limit`,
     // `hasMore` — and honours the filters whose answer a test depends on:
@@ -312,6 +323,28 @@ describe("a link is a link only where the shell can open it", () => {
     expect(open?.getAttribute("href")).toBe("/w/ws-outbound/app/campaigns");
     // The raw URI is not also printed — the affordance replaces it.
     expect(container.textContent).not.toContain("ui://acme/campaigns");
+  });
+
+  test("a task's run opens on that run, and the row names the app by its sidebar label", async () => {
+    const { container } = await mount(
+      { items: [item({ source: "tasks", link: { resource: "tasks://runs/run_1" } })] },
+      [
+        {
+          serverName: "tasks",
+          slot: "sidebar",
+          resourceUri: "ui://tasks/panel",
+          priority: 3,
+          route: "@acme/tasks",
+          label: "Scheduled",
+        },
+      ],
+    );
+    expect(rows(container)[0]?.textContent).toContain("Scheduled");
+    await click(rows(container)[0]!);
+    const open = Array.from(container.querySelectorAll("a")).find(
+      (a) => a.textContent === "Open in Scheduled",
+    );
+    expect(open?.getAttribute("href")).toBe("/w/ws-outbound/tasks");
   });
 
   test("the same URI is text when this workspace mounts no such placement", async () => {

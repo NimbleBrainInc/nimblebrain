@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Black-box conformance runner for `ai.nimblebrain.tasks` 1.1.
+ * Black-box conformance runner for `ai.nimblebrain.tasks` 1.2.
  *
  * It speaks only MCP (Streamable HTTP) to the URL it is given and reads only the contract's
  * published document (`schemas/contracts/tasks/v1/contract.json`: tools, visibility,

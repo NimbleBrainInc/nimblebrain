@@ -1,7 +1,7 @@
 # Tasks plugin
 
 Scope: `packages/tasks/`. An implementation of the tasks contract
-(`contracts/tasks/CONTRACT.md`, `ai.nimblebrain.tasks` 1.1): an Agent Plugin with one MCP
+(`contracts/tasks/CONTRACT.md`, `ai.nimblebrain.tasks` 1.2): an Agent Plugin with one MCP
 server, on the local filesystem, its screen and its skill. The runtime binds it by default as
 a system plugin (`src/config/plugins.ts`), starts its server over stdio, and runs its due work
 through its run worker (`src/runtime/AGENTS.md`, "The run worker"). How to run it standalone is
@@ -237,6 +237,11 @@ the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
   `enabled: true` turns it back on. The screen's switch states the task's tools when it turns one on, and its editor
   always saves them, with "All tools" an explicit choice (`["*"]`), never an empty field.
 - **Every auto-disable raises a notice** (failure streak, budget, consent, fire ceiling).
+- **A notice's words are for a person and carry no id** (CONTRACT.md §11): `resource` is what it
+  is about (`src/uris.ts`: `tasks://runs|tasks|batches/<id>`) and `ownerId` whose. Each shape is
+  advertised as a resource template, so the host opens it on the screen (`stackAt`,
+  `ui/src/components/trail.ts`); a read of one answers what `run_result`, `status` or `batch`
+  answers its owner, else not found. A new record a notice names needs all three.
 - **The fire ceiling is judged when an event arrives**, on the offer's context `now`, and refuses that event
   (`denied`, `event_fire_ceiling`).
 - **Event runs carry their events as `notes`** (data); the host frames them.

@@ -81,7 +81,7 @@ const aliasOf = (name: string) =>
 const idOf = (name: string) => ids.get(aliasOf(name)) ?? name;
 
 /** The contract version the host binds the server under, stamped on every call; none when undefined. */
-let boundAt: string | undefined = "1.1";
+let boundAt: string | undefined = "1.2";
 
 /**
  * A call as the host makes it: a person's names a saved task by the name this test gave it,
@@ -699,7 +699,7 @@ describe("an interrupted run", () => {
 
 describe("what end_run recorded (CONTRACT.md §5.4)", () => {
   afterEach(() => {
-    boundAt = "1.1";
+    boundAt = "1.2";
   });
 
   const interrupted = (at: number) =>
@@ -1406,8 +1406,19 @@ describe("delivery (CONTRACT.md §5.9)", () => {
     expect(first.notices).toHaveLength(1);
     expect(JSON.stringify(first.notices)).not.toContain("Brief");
     expect(JSON.stringify(first.notices)).not.toContain(send.tool);
+    // What it is about and whose are fields; the words carry no id.
+    expect(first.notices[0].resource).toBe(`tasks://runs/${runId}`);
+    expect(first.notices[0].ownerId).toBeTruthy();
+    const words = first.notices[0].title + first.notices[0].body;
+    expect(words).not.toContain(runId);
+    expect(words).not.toContain(first.notices[0].ownerId);
     const repeat = await ok("record_delivery", { ...failedOnce, status: "delivered" }, "host");
     expect(repeat.notices).toEqual(first.notices);
+    // A host bound before 1.2 would refuse a field it does not know.
+    boundAt = "1.1";
+    const older = await ok("record_delivery", failedOnce, "host");
+    boundAt = "1.2";
+    expect(Object.keys(older.notices[0]).sort()).toEqual(["body", "id", "level", "title"]);
     const beyond = await call("record_delivery", { ...failedOnce, index: 1 }, "host");
     expect(errorOf(beyond).code).toBe("invalid_input");
     const read = await ok("run_result", { runId });

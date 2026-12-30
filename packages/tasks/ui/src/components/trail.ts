@@ -62,6 +62,22 @@ function stepFor(screen: Screen, stack: Screen[]): TrailStep {
 }
 
 /**
+ * The stack a record's address opens on, or null when it is no address of ours. The host hands
+ * one over to open a record named elsewhere (a notice in the inbox); the server writes them
+ * (`packages/tasks/src/uris.ts`).
+ */
+export function stackAt(
+  uri: string,
+  nameOf: (taskId: string) => string | undefined,
+): Screen[] | null {
+  const [, kind, id] = /^tasks:\/\/(runs|tasks|batches)\/([^/]+)$/.exec(uri) ?? [];
+  if (!kind || !id) return null;
+  if (kind === "runs") return [{ kind: "result", runId: id }];
+  if (kind === "batches") return [{ kind: "batch", batchId: id }];
+  return [{ kind: "task", taskId: id, taskName: nameOf(id) ?? "Scheduled task" }];
+}
+
+/**
  * The stack after opening a run: a run already on top gives way to it (a
  * re-run, or a run it links to), and a run of a known task sits under that
  * task's page (added when the stack holds none), so a crumb leads to the task

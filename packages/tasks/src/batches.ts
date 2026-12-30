@@ -29,6 +29,7 @@ import { executionOf, isAssessable } from "./runs.ts";
 import { BUDGET_ACCOUNT_PREFIX } from "./schedule.ts";
 import type { Tx } from "./store.ts";
 import { sumToolUsage, type ToolUsageRow } from "./tool-usage.ts";
+import { batchUri } from "./uris.ts";
 
 export const BATCH_ACCOUNT_PREFIX = "task-batch:";
 
@@ -231,15 +232,17 @@ function pausedNotice(batch: Batch): Notice {
   const done = batch.items.length - counts.pending - counts.queued - counts.running;
   const why =
     batch.pause?.reason === "pass_rate"
-      ? "its pass rate fell below its stop rule"
-      : "its budget has too little left for another item";
+      ? "too few of its runs were passing"
+      : "its budget has too little left for another run";
   return {
     id: `batch-paused:${batch.id}:${batch.pause?.at ?? batch.updatedAt}`,
     title: "A batch of scheduled task runs paused",
     body:
-      `Batch ${batch.id} of owner ${batch.ownerId} paused because ${why} (${done} of ` +
-      `${batch.items.length} done: ${counts.pass} pass, ${counts.fail} fail). Its owner can resume or cancel it in Scheduled.`,
+      `It paused because ${why}. ${done} of ${batch.items.length} are done: ${counts.pass} ` +
+      `passed and ${counts.fail} failed. The person who set it up can resume or cancel it.`,
     level: "attention",
+    resource: batchUri(batch.id),
+    ownerId: batch.ownerId,
   };
 }
 
