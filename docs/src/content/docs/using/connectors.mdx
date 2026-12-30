@@ -70,6 +70,10 @@ If a sealed OAuth credential can no longer be opened, Sign out still clears the 
 
 If the workspace connector is already connected, sign out before connecting a different account. A Connect request made while it is still connected is refused without changing the existing connection.
 
+### Choosing the account
+
+The vendor keeps its own sign-in in your browser, which Sign out and Remove cannot end. So that the account is your choice and not the browser's, **Connect** asks a vendor that supports OpenID Connect to show its sign-in every time, including a reconnect after its access lapsed. A vendor that does not support the request ignores it and may sign you in as the account your browser already holds there; sign out on the vendor's own site first to change it. An operator can set a connector's own behavior with [`additionalAuthorizationParams`](/config/connectors-catalog/#choosing-the-account-at-sign-in).
+
 ## The auth kinds
 
 Every connector declares how it authenticates. As a user you rarely need to care — the **Install / Connect** button does the right thing — but it explains what each one asks of you, and who had to set it up first.

@@ -261,7 +261,7 @@ export class UserStore {
  * A user's human-readable label for a vendor's OAuth consent screen — their
  * `displayName`, else `email`, else `undefined`. The identity-plane analog of
  * `resolveWorkspaceDisplayName`: a personal connector's OAuth client registers
- * as `NimbleBrain (<this>)`, and a missing/unreadable profile falls back to the
+ * as `<brand> - <this>` (`registeredClientName`), and a missing/unreadable profile falls back to the
  * raw `user:<id>` rather than failing. Best-effort — never throws.
  */
 export async function resolveUserDisplayName(

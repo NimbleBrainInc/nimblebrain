@@ -27,7 +27,7 @@ import {
   refuseFlow,
   resolveWithCode,
   setFlowReturnWorkspace,
-  takeScopeFallback,
+  takeFallback,
 } from "../../tools/oauth-flow-registry.ts";
 import { requireAuth } from "../middleware/auth.ts";
 import { requireWorkspace, WORKSPACE_ROUTE_PREFIX } from "../middleware/workspace.ts";
@@ -440,6 +440,7 @@ function answerWithBinding(
 type CallbackOutcome =
   | "resolved"
   | "scope_fallback"
+  | "login_fallback"
   | "unknown_flow"
   | "cookie_mismatch"
   | "missing_params"
@@ -483,8 +484,11 @@ function flowId(state: string): string {
 function logCallbackOutcome(outcome: CallbackOutcome, fields: Record<string, unknown> = {}): void {
   const message = `[mcp-auth] callback ${outcome}`;
   const structured = { event: "mcp_auth.callback", outcome, ...fields };
-  if (outcome === "resolved" || outcome === "scope_fallback") log.info(message, structured);
-  else log.warn(message, structured);
+  if (outcome === "resolved" || outcome === "scope_fallback" || outcome === "login_fallback") {
+    log.info(message, structured);
+    return;
+  }
+  log.warn(message, structured);
 }
 
 /** Log a refusal and return its response — the handler's one-line exit for every failure branch. */
@@ -526,9 +530,9 @@ function readCallbackParams(
 /**
  * Answer a callback the authorization server refused (`?error=`).
  *
- * The session that began the flow settles it: an `invalid_scope` refusal is
- * retried once on the flow's fallback, and any other refusal, or a refusal of
- * the fallback, ends the flow. Ending it is what frees the connector: its
+ * The session that began the flow settles it: a refusal the flow has a fallback
+ * for (`RETRIED_REFUSALS`) is retried on it, and any other refusal, or one with
+ * no fallback left, ends the flow. Ending it is what frees the connector: its
  * start waits on the flow, so a flow left pending holds the connection in
  * "connecting", and a personal connector's Connect at 409, until the TTL.
  *
@@ -547,12 +551,12 @@ function answerProviderRefusal(c: Context<AppEnv>, refusal: CallbackFailure): Re
     }
     // Which check failed is the diagnosis only where the callback asked for
     // something (the fallback); otherwise the provider's refusal is.
-    return refuse(flow !== null && error === "invalid_scope" ? flow : refusal);
+    return refuse(flow !== null && fallbackOutcome(error) ? flow : refusal);
   }
 
-  const retry = error === "invalid_scope" ? retryWithoutIdentityScopes(flow) : null;
+  const retry = retryOnFallback(flow, error);
   if (retry && !isCallbackFailure(retry)) {
-    logCallbackOutcome("scope_fallback", { flow: flowId(flow) });
+    logCallbackOutcome(retry.outcome, { flow: flowId(flow) });
     return c.redirect(retry.authorizationUrl, 302);
   }
   const flowEnded = refuseFlow(flow, error);
@@ -570,28 +574,48 @@ function sessionFlow(c: Context<AppEnv>, state: string): string | CallbackFailur
 }
 
 /**
- * The retry for an `invalid_scope` refusal: the flow's fallback, the same
- * authorize request without the identity scopes the provider added (`openid`,
- * `email`), which a server may advertise and still refuse to this client. Same
- * state and PKCE challenge, so the same cookie and pending flow carry on, and
- * the fallback is taken once, so a second refusal ends the flow. Returns null
- * when there is no fallback to take, and the failure when the one taken could
- * not be sent.
+ * The refusals a flow may hold a fallback for, and the outcome logged when one
+ * is taken. `invalid_scope`: the identity scopes the provider added (`openid`,
+ * `email`), which a server may advertise and still refuse to this client.
+ * `invalid_request`: the fresh login it asked for (`prompt=login`), which a
+ * server may not accept.
  */
-function retryWithoutIdentityScopes(
+const RETRIED_REFUSALS = {
+  invalid_scope: "scope_fallback",
+  invalid_request: "login_fallback",
+} as const satisfies Record<string, CallbackOutcome>;
+
+type FallbackOutcome = (typeof RETRIED_REFUSALS)[keyof typeof RETRIED_REFUSALS];
+
+function fallbackOutcome(error: string): FallbackOutcome | null {
+  if (!Object.hasOwn(RETRIED_REFUSALS, error)) return null;
+  return RETRIED_REFUSALS[error as keyof typeof RETRIED_REFUSALS];
+}
+
+/**
+ * The retry for a refusal the flow has a fallback for: the same authorize
+ * request without the part the provider added and the server refused. Same
+ * state and PKCE challenge, so the same cookie and pending flow carry on, and
+ * each part is left out once, so a refusal of what is left ends the flow.
+ * Returns null when there is no fallback to take, and the failure when the one
+ * taken could not be sent.
+ */
+function retryOnFallback(
   state: string,
-): { authorizationUrl: string; state: string } | CallbackFailure | null {
-  const url = takeScopeFallback(state);
-  if (!url) return null;
+  error: string,
+): { authorizationUrl: string; state: string; outcome: FallbackOutcome } | CallbackFailure | null {
+  const outcome = fallbackOutcome(error);
+  const url = outcome ? takeFallback(state, error) : null;
+  if (!outcome || !url) return null;
   const prepared = prepareAuthorization(url);
   if (prepared instanceof Response) {
     return {
       outcome: "provider_error",
-      fields: { providerError: "invalid_scope" },
+      fields: { providerError: error },
       response: prepared,
     };
   }
-  return prepared;
+  return { ...prepared, outcome };
 }
 
 /**

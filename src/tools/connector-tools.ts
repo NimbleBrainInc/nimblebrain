@@ -3009,7 +3009,7 @@ function validateSecretHeaders(
  *
  * Returns the action, or an error.
  */
-function validateRemoteOAuthInstall(
+export function validateRemoteOAuthInstall(
   entry: CatalogListing,
   action: RemoteOAuthInstall,
 ): { action: RemoteOAuthInstall } | { error: string } {
@@ -3380,7 +3380,7 @@ async function putWorkspaceConnector(
  * transport, or static client credentials). Constructed on the fresh-install
  * branch only; the dedup branches re-use the existing persisted ref.
  */
-function buildRemoteConnectorRef(
+export function buildRemoteConnectorRef(
   action: RemoteOAuthInstall,
   serverName: string,
   trustedUi: ConnectorCatalogEntry["ui"],

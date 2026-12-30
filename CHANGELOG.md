@@ -5,9 +5,12 @@
 ### Changed
 
 - **Plugins** groups pending catalog updates and items needing attention above installed plugins with inline **Update** / **Update all** and sidebar update indicators, and plugin pages separate settings, apps, skills, and filterable tool permissions into tabs ([connectors](https://docs.nimblebrain.ai/using/connectors/#where-connectors-live)).
+- Connect and Reconnect ask an OpenID Connect server to show its sign-in, so the person picks the account instead of the browser's session at the vendor; a catalog entry's own `prompt` turns that off for its connector ([docs](https://docs.nimblebrain.ai/using/connectors/#choosing-the-account)).
 
 ### Fixed
 
+- Signing out of a connector, or removing it, and connecting again no longer signs back in as the account just left, on a vendor that honors the fresh login ([#2580](https://github.com/NimbleBrainInc/nimblebrain/issues/2580)).
+- A connector whose vendor allows only letters, digits, spaces and hyphens in a registered client's name can be connected: the name sent is `<brand> - <workspace>` with nothing else in it ([#2591](https://github.com/NimbleBrainInc/nimblebrain/issues/2591)).
 - Installed workspace connectors whose record comes from an unpinned AI Catalog listing reconcile their host UI placements on `refreshMinutes` and refresh open web shells live without a restart or reinstall ([#2587](https://github.com/NimbleBrainInc/nimblebrain/issues/2587)).
 
 ## [0.104.0] - 2026-12-29
