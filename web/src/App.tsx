@@ -30,6 +30,7 @@ import { ChatPanelProvider, useChatPanelContext } from "./context/ChatPanelConte
 import { FocusedAppProvider } from "./context/FocusedAppContext";
 import { NotificationsProvider } from "./context/NotificationsProvider";
 import { PaletteProvider } from "./context/PaletteContext";
+import { PluginUpdatesProvider } from "./context/PluginUpdatesProvider";
 import { SessionProvider } from "./context/SessionContext";
 import { ShellProvider } from "./context/ShellContext";
 import { SidebarProvider } from "./context/SidebarContext";
@@ -280,27 +281,32 @@ function BootstrappedShell({
         workspaceId={activeWorkspace?.id}
         viewerRole={activeWorkspace?.userRole}
       >
-        <NotificationsProvider workspaceId={activeWorkspace?.id}>
-          <ChatProvider initialConfig={initialConfig} currentUserId={currentUserId}>
-            <ChatPanelProvider>
-              <ArtifactPanelProvider>
-                <PaletteProvider>
-                  <FocusedAppProvider>
-                    <AppLocationProvider>
-                      <AuthenticatedAppContent
-                        forSlot={forSlot}
-                        mainRoutes={mainRoutes}
-                        shellWorkspaceId={shellWorkspaceId}
-                        refreshShell={refreshShell}
-                        onLogout={onLogout}
-                      />
-                    </AppLocationProvider>
-                  </FocusedAppProvider>
-                </PaletteProvider>
-              </ArtifactPanelProvider>
-            </ChatPanelProvider>
-          </ChatProvider>
-        </NotificationsProvider>
+        <PluginUpdatesProvider
+          workspaceId={activeWorkspace?.id}
+          viewerRole={activeWorkspace?.userRole}
+        >
+          <NotificationsProvider workspaceId={activeWorkspace?.id}>
+            <ChatProvider initialConfig={initialConfig} currentUserId={currentUserId}>
+              <ChatPanelProvider>
+                <ArtifactPanelProvider>
+                  <PaletteProvider>
+                    <FocusedAppProvider>
+                      <AppLocationProvider>
+                        <AuthenticatedAppContent
+                          forSlot={forSlot}
+                          mainRoutes={mainRoutes}
+                          shellWorkspaceId={shellWorkspaceId}
+                          refreshShell={refreshShell}
+                          onLogout={onLogout}
+                        />
+                      </AppLocationProvider>
+                    </FocusedAppProvider>
+                  </PaletteProvider>
+                </ArtifactPanelProvider>
+              </ChatPanelProvider>
+            </ChatProvider>
+          </NotificationsProvider>
+        </PluginUpdatesProvider>
       </WorkspaceAppIconsProvider>
     </SidebarProvider>
   );

@@ -1,5 +1,5 @@
 import { Menu } from "@base-ui/react/menu";
-import { MoreHorizontal } from "lucide-react";
+import { MoreVertical } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
 import {
   disconnectConnector,
@@ -54,6 +54,7 @@ export function ConnectorHeader({
   onUninstall,
   removable = true,
   meta,
+  actions,
 }: {
   installed: InstalledConnector;
   canManage: boolean;
@@ -64,6 +65,8 @@ export function ConnectorHeader({
   removable?: boolean;
   /** What the page adds about the connector under its description (whose account it uses, its apps). */
   meta?: ReactNode;
+  /** Optional primary/secondary action rendered beside the ⋯ menu (e.g. Open app). */
+  actions?: ReactNode;
 }) {
   const [acting, setActing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -180,6 +183,7 @@ export function ConnectorHeader({
         installed={installed}
         name={name}
         meta={meta}
+        actions={actions}
         menu={
           <ConnectorMenu
             installed={installed}
@@ -240,41 +244,44 @@ export function ConnectorHeader({
 
 // ── Hero sections ───────────────────────────────────────────────────
 
-/** Identity row — icon, display name, status badge and description, with the
- *  connector's menu at the right. Always present; the page's title block. */
+/** Identity row — icon, display name, status badge and description, with optional
+ *  actions and the connector's menu at the right. Always present; the page's title block. */
 function IdentityRow({
   installed,
   name,
   meta,
+  actions,
   menu,
 }: {
   installed: InstalledConnector;
   name: string;
   meta?: ReactNode;
+  actions?: ReactNode;
   menu: ReactNode;
 }) {
   return (
-    // Centred on the icon: with or without a description, the name sits level with it.
-    <div className="flex items-center gap-4">
-      {/* The icon falls back to a letter avatar with a deterministic tint
-          when no iconUrl is set (or the URL 404s — Asana's vendor link does
-          without auth), matching the Browse cards' treatment. */}
+    <div className="flex items-start gap-4">
       <ConnectorIcon
         name={name}
         iconUrl={installed.iconUrl}
-        className="h-12 w-12 rounded-sm text-base"
+        className="mt-0.5 h-11 w-11 rounded-sm text-base"
       />
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-3 flex-wrap">
-          <h1 className="text-xl font-semibold tracking-tight">{name}</h1>
+          <h1 className="text-2xl font-semibold tracking-tight leading-tight">{name}</h1>
           <StatusBadge installed={installed} />
         </div>
-        {installed.catalog?.description && (
-          <p className="text-sm text-muted-foreground mt-1">{installed.catalog.description}</p>
-        )}
         {meta}
+        {installed.catalog?.description && (
+          <p className="mt-2 max-w-[58ch] text-sm text-muted-foreground leading-relaxed">
+            {installed.catalog.description}
+          </p>
+        )}
       </div>
-      <div className="shrink-0">{menu}</div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        {actions}
+        {menu}
+      </div>
     </div>
   );
 }
@@ -395,7 +402,7 @@ function ConnectorMenu({
         aria-label={`${installed.displayName} options`}
         className="rounded-sm p-1.5 text-muted-foreground hover:bg-foreground/5 hover:text-foreground data-[popup-open]:bg-foreground/10"
       >
-        <MoreHorizontal className="h-4 w-4" aria-hidden />
+        <MoreVertical className="h-4 w-4" aria-hidden />
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner align="end" sideOffset={4} className="z-50">

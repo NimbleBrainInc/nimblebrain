@@ -292,20 +292,26 @@ describe("PluginDetailPage — the connector's settings section", () => {
     expect(container.textContent).not.toContain("Provided by");
   });
 
-  test("renders before the tool permissions, which come last", async () => {
-    // How the connector behaves is read more often than which tools the agent may call,
-    // and the tool list is the longest thing on the page.
+  test("opens on Settings by default, with Permissions as a separate tab", async () => {
     const { container } = await mountPage(workspace("admin"), [placement({})]);
 
-    // happy-dom's selector parser rejects `closest("section")`; walk up instead.
-    let section: HTMLElement | null = container.getElementsByTagName("iframe")[0] ?? null;
-    while (section && section.tagName !== "SECTION") section = section.parentElement;
-    const sections = Array.from(container.getElementsByTagName("section"));
-    const tools = sections.find((s) => s.textContent?.includes("Tool permissions"));
-    expect(section).toBeTruthy();
-    expect(tools).toBeTruthy();
-    expect(sections.indexOf(section as HTMLElement)).toBe(sections.length - 2);
-    expect(sections.at(-1)).toBe(tools as HTMLElement);
+    const tabs = Array.from(container.querySelectorAll('[role="tab"]')).map((t) =>
+      t.getAttribute("data-tab"),
+    );
+    expect(tabs).toEqual(["settings", "permissions"]);
+    expect(container.querySelector('[data-tab="settings"]')?.getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    expect(container.getElementsByTagName("iframe").length).toBe(1);
+
+    // Switching to Permissions shows Tool permissions cleanly without cluttering Settings.
+    await act(async () => {
+      container
+        .querySelector('[data-tab="permissions"]')
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await settle();
+    expect(container.textContent).toContain("Tool permissions");
   });
 
   test("renders nothing when the connector declares no settings placement", async () => {

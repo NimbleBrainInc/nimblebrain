@@ -283,33 +283,47 @@ function row(scope: ParentNode, name: string): HTMLElement {
 
 const dialog = () => document.body.querySelector<HTMLElement>('[role="dialog"]');
 
-/** Open the connector's ⋯ menu and read what it offers. */
-async function menuItems(container: HTMLElement): Promise<string[]> {
-  await click(container.querySelector('[aria-label="GitHub options"]'));
+/** Open a plugin's ⋯ menu and read what it offers. */
+async function menuItems(container: HTMLElement, name = "GitHub"): Promise<string[]> {
+  await click(container.querySelector(`[aria-label="${name} options"]`));
   return [...document.body.querySelectorAll('[role="menuitem"]')].map(
     (el) => el.textContent?.trim() ?? "",
   );
 }
 
+/** Open a plugin's ⋯ menu and click the item matching `label`. */
+async function clickMenuItem(container: HTMLElement, name: string, label: string): Promise<void> {
+  await click(container.querySelector(`[aria-label="${name} options"]`));
+  const item = [...document.body.querySelectorAll('[role="menuitem"]')].find(
+    (el) => el.textContent?.trim() === label,
+  );
+  await click(item);
+}
+
 describe("PluginDetailPage — a workspace plugin", () => {
-  test("shows the connector's sections, its skills, whose account it uses and its apps", async () => {
+  test("shows its apps, skills, and tool permissions across focused underline tabs", async () => {
     plugins = [GITHUB];
     mounted = await mount(pagePath(GITHUB.id));
-    const text = mounted.container.textContent ?? "";
 
     expect(getInstalledConnector).toHaveBeenCalledWith("github");
     expect(mounted.container.querySelector("h1")?.textContent).toBe("GitHub");
     expect(testId(mounted.container, "plugin-owner")?.textContent).toBe(
       "Uses the workspace's account",
     );
+    // Opens on Apps when the plugin has no settings placement.
     const app = testId(mounted.container, "plugin-apps")?.querySelector("a");
-    expect(app?.textContent).toBe("Issues");
+    expect(app?.textContent).toContain("Issues");
     expect(app?.getAttribute("href")).toBe(`/w/${SLUG}/app/issues`);
-    // The plugin's own skills, read for this workspace.
+
+    // Switching to Skills reads the plugin's own skills for this workspace.
+    await click(mounted.container.querySelector('[data-tab="skills"]'));
     expect(listConnectorSkills).toHaveBeenCalledWith(WS_ID);
-    expect(text).toContain("usage");
-    expect(text).not.toContain("triage");
-    expect(text).toContain("Tool permissions");
+    expect(mounted.container.textContent).toContain("usage");
+    expect(mounted.container.textContent).not.toContain("triage");
+
+    // Switching to Permissions renders the tool permissions table expanded.
+    await click(mounted.container.querySelector('[data-tab="permissions"]'));
+    expect(mounted.container.textContent).toContain("Tool permissions");
   });
 
   test("a workspace admin may remove it", async () => {
@@ -318,9 +332,10 @@ describe("PluginDetailPage — a workspace plugin", () => {
     expect(await menuItems(mounted.container)).toContain("Remove…");
   });
 
-  test("a member sees it without Remove", async () => {
+  test("a member sees its permissions tab without Remove", async () => {
     plugins = [GITHUB];
     mounted = await mount(pagePath(GITHUB.id), "member");
+    await click(mounted.container.querySelector('[data-tab="permissions"]'));
     expect(mounted.container.textContent).toContain("Tool permissions");
     expect(await menuItems(mounted.container)).not.toContain("Remove…");
   });
@@ -619,7 +634,7 @@ describe("PluginDetailPage — a person's plugin", () => {
     plugins = [granola(true)];
     personal = [granolaConnector([WS_ID])];
     mounted = await mount(pagePath("person:granola"));
-    await click(button(mounted.container, "Sign out"));
+    await clickMenuItem(mounted.container, "Granola", "Sign out");
     const dialog = document.body.querySelector('[role="dialog"]')!;
     expect(dialog.textContent).toContain("Sign out of Granola?");
     expect(dialog.textContent).toContain(
@@ -647,7 +662,7 @@ describe("PluginDetailPage — a person's plugin", () => {
       return { ok: true, scope: "identity", serverName };
     });
     mounted = await mount(pagePath("person:granola"));
-    await click(button(mounted.container, "Sign out"));
+    await clickMenuItem(mounted.container, "Granola", "Sign out");
     await click(button(document.body.querySelector('[role="dialog"]')!, "Sign out"));
     await settle();
 
@@ -657,15 +672,16 @@ describe("PluginDetailPage — a person's plugin", () => {
     expect(testId(mounted.container, "plugin-status")?.textContent).toBe("Not signed in");
     expect(buttonLabels(mounted.container)).toContain("Connect");
     // Nothing left to sign out of; Remove still is.
-    expect(buttonLabels(mounted.container)).not.toContain("Sign out");
-    expect(buttonLabels(mounted.container)).toContain("Remove");
+    const items = await menuItems(mounted.container, "Granola");
+    expect(items).not.toContain("Sign out");
+    expect(items).toContain("Remove…");
   });
 
   test("Remove asks first, naming the workspaces it turns off in, and Cancel leaves it", async () => {
     plugins = [granola(true)];
     personal = [granolaConnector([WS_ID])];
     mounted = await mount(pagePath("person:granola"));
-    await click(button(mounted.container, "Remove"));
+    await clickMenuItem(mounted.container, "Granola", "Remove…");
     const dialog = document.body.querySelector('[role="dialog"]')!;
     expect(dialog.textContent).toContain("Remove Granola?");
     expect(dialog.textContent).toContain("It turns off in the 1 workspace it is on in.");
@@ -679,7 +695,7 @@ describe("PluginDetailPage — a person's plugin", () => {
     plugins = [granola(true)];
     personal = [granolaConnector([WS_ID])];
     mounted = await mount(pagePath("person:granola"));
-    await click(button(mounted.container, "Remove"));
+    await clickMenuItem(mounted.container, "Granola", "Remove…");
     await click(button(document.body.querySelector('[role="dialog"]')!, "Remove"));
     expect(removePersonalConnector).toHaveBeenCalledWith("granola");
     expect(signOutPersonalConnector).not.toHaveBeenCalled();
@@ -693,7 +709,7 @@ describe("PluginDetailPage — a person's plugin", () => {
       throw new Error("Remove failed");
     });
     mounted = await mount(pagePath("person:granola"));
-    await click(button(mounted.container, "Remove"));
+    await clickMenuItem(mounted.container, "Granola", "Remove…");
     await click(button(document.body.querySelector('[role="dialog"]')!, "Remove"));
     expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain("Remove failed");
     expect(location).toBe(pagePath("person:granola"));

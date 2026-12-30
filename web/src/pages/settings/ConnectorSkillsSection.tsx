@@ -105,9 +105,12 @@ const rowKey = (row: { server: string; name: string }) => `${row.server}\u0000${
 export function ConnectorSkillsSection({
   workspaceId,
   servers,
+  hideHeading = false,
 }: {
   workspaceId: string;
   servers: readonly string[];
+  /** Omit the redundant "Skills" heading when rendered inside a tab already titled Skills. */
+  hideHeading?: boolean;
 }) {
   const serverKey = servers.join("\u0000");
   const [groups, setGroups] = useState<ReturnType<typeof connectorSkillGroups> | null>(null);
@@ -161,41 +164,58 @@ export function ConnectorSkillsSection({
     };
   }, [openKey, openRow, workspaceId, needsBody]);
 
-  return (
-    // A plugin's page rules its sections itself, so the section brings no rule of its own there.
-    <Section
-      flush
-      title="Skills"
-      description="Guidance this plugin puts into the agent's context. It ships with the plugin, so it is read-only here."
-    >
+  const multiServer = (groups?.length ?? 0) > 1;
+  const content = (
+    <div className="space-y-4">
+      {hideHeading && (
+        <p className="text-xs text-muted-foreground">
+          Read-only guidance this plugin puts into the agent&apos;s context when its tools run.
+        </p>
+      )}
       {groups === null && <p className="py-2 text-sm text-muted-foreground">Loading…</p>}
       {error && <InlineError message={error} />}
       {groups !== null && !error && groups.length === 0 && (
         <EmptyState message="This plugin brings no skills." />
       )}
       {groups !== null && groups.length > 0 && (
-        <div className="overflow-hidden rounded-lg border border-border bg-card divide-y divide-border">
+        <div className="space-y-5">
           {groups.map((group) => (
-            <div key={group.server} className="divide-y divide-border">
-              <h4 className="bg-secondary/40 px-3.5 py-2 font-mono text-2xs font-semibold text-muted-foreground">
-                {group.server}
-              </h4>
-              {group.skills.map((row) => {
-                const key = rowKey(row);
-                return (
-                  <ConnectorSkillRow
-                    key={key}
-                    row={row}
-                    expanded={openKey === key}
-                    body={openKey === key ? bodies[key] : undefined}
-                    onToggle={() => setOpenKey((prev) => (prev === key ? null : key))}
-                  />
-                );
-              })}
+            <div key={group.server}>
+              {multiServer && (
+                <h4 className="pb-2 font-mono text-2xs font-medium text-muted-foreground">
+                  {group.server}
+                </h4>
+              )}
+              <ul className="border-t border-border/60 divide-y divide-border/60">
+                {group.skills.map((row) => {
+                  const key = rowKey(row);
+                  return (
+                    <ConnectorSkillRow
+                      key={key}
+                      row={row}
+                      expanded={openKey === key}
+                      body={openKey === key ? bodies[key] : undefined}
+                      onToggle={() => setOpenKey((prev) => (prev === key ? null : key))}
+                    />
+                  );
+                })}
+              </ul>
             </div>
           ))}
         </div>
       )}
+    </div>
+  );
+
+  if (hideHeading) return <section aria-label="Skills">{content}</section>;
+
+  return (
+    <Section
+      flush
+      title="Skills"
+      description="Guidance this plugin puts into the agent's context. It ships with the plugin, so it is read-only here."
+    >
+      {content}
     </Section>
   );
 }
@@ -213,38 +233,40 @@ function ConnectorSkillRow({
 }) {
   const bodyId = useId();
   return (
-    <div>
+    <li>
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={expanded}
         aria-controls={bodyId}
         className={cn(
-          "flex w-full min-w-0 items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-secondary",
-          "focus-visible:bg-secondary focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2",
+          "group flex w-full min-w-0 items-baseline justify-between gap-4 py-3 text-left transition-colors",
+          "focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2",
         )}
       >
-        <span
-          aria-hidden
-          className="h-8 w-0.5 shrink-0 rounded-full"
-          style={{ background: "var(--scope-connector)" }}
-        />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm leading-snug text-foreground">
-            <span className="font-mono">{row.name}</span>
-            {row.description && <span className="text-muted-foreground"> · {row.description}</span>}
+        <span className="min-w-0 flex-1 space-y-1">
+          <span className="block text-sm font-medium leading-snug text-foreground group-hover:text-primary transition-colors">
+            {row.name}
           </span>
+          {row.description && (
+            <span className="block text-xs leading-relaxed text-muted-foreground">
+              {row.description}
+            </span>
+          )}
           <span
             title={row.loads}
-            className="mt-0.5 block truncate text-xs text-muted-foreground"
+            className="block truncate text-xs text-muted-foreground"
             data-testid="connector-skill-loads"
           >
             {row.loads}
           </span>
         </span>
+        <span className="shrink-0 text-xs text-muted-foreground group-hover:text-foreground">
+          {expanded ? "Close" : "Read"}
+        </span>
       </button>
       {expanded && (
-        <div id={bodyId} className="px-3.5 pt-1 pb-3 pl-6">
+        <div id={bodyId} className="pb-4 pt-1">
           {body?.status === "loading" && <p className="text-xs text-muted-foreground">Loading…</p>}
           {body?.status === "error" && <InlineError message={body.message} />}
           {body?.status === "ok" && (
@@ -270,6 +292,6 @@ function ConnectorSkillRow({
           </div>
         </div>
       )}
-    </div>
+    </li>
   );
 }

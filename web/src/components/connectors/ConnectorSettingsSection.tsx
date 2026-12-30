@@ -23,11 +23,14 @@ export function ConnectorSettingsSection({
   serverName,
   canManage,
   allowedTools,
+  hideVisualHeading = false,
 }: {
   serverName: string;
   canManage: boolean;
   /** The connector's tools the viewer may call, from its installed entry. */
   allowedTools: readonly string[];
+  /** Keep the heading accessible (`sr-only`) when rendered inside a tab already titled Settings. */
+  hideVisualHeading?: boolean;
 }) {
   const shell = useShellContext();
   const { activeWorkspace } = useWorkspaceContext();
@@ -43,7 +46,13 @@ export function ConnectorSettingsSection({
   return (
     <section className="space-y-2">
       {/* "Settings", not the connector's name: the page is already headed by it. */}
-      <h2 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+      <h2
+        className={
+          hideVisualHeading
+            ? "sr-only"
+            : "text-xs font-semibold text-muted-foreground uppercase tracking-wide"
+        }
+      >
         Settings
       </h2>
       <SlotRenderer

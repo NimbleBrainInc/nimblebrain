@@ -41,11 +41,12 @@ const SEGMENTS: { id: Segment; label: string }[] = [
   { id: "personal", label: "Personal" },
 ];
 
-/** Workspace | Personal with each one's count, and a search beside it. */
+/** Workspace | Personal with each one's count, optional update dots, and a search beside it. */
 export function SegmentBar({
   segment,
   onSegment,
   counts,
+  updateDots,
   query,
   onQuery,
   searchLabel,
@@ -53,6 +54,8 @@ export function SegmentBar({
   segment: Segment;
   onSegment: (next: Segment) => void;
   counts: Record<Segment, number>;
+  /** Optional count of actionable updates per segment; renders a quiet dot when > 0. */
+  updateDots?: Record<Segment, number>;
   query: string;
   onQuery: (next: string) => void;
   /** The search's placeholder and accessible name: "Search plugins". */
@@ -68,26 +71,44 @@ export function SegmentBar({
         className="flex shrink-0 gap-0.5 rounded-sm bg-foreground/5 p-0.5"
         data-testid="segment"
       >
-        {SEGMENTS.map(({ id, label }) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={segment === id}
-            onClick={() => onSegment(id)}
-            data-segment={id}
-            className={cn(
-              "flex h-11 flex-1 items-center justify-center rounded-xs px-3 text-sm transition-colors @min-[40rem]/main:h-7 @min-[40rem]/main:flex-none @min-[40rem]/main:text-xs",
-              segment === id
-                ? "bg-background font-medium text-foreground shadow-sm"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {label}
-            <span className="ml-1.5 text-muted-foreground tabular-nums" data-testid="segment-count">
-              {counts[id]}
-            </span>
-          </button>
-        ))}
+        {SEGMENTS.map(({ id, label }) => {
+          const updates = updateDots?.[id] ?? 0;
+          return (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={segment === id}
+              onClick={() => onSegment(id)}
+              data-segment={id}
+              className={cn(
+                "flex h-11 flex-1 items-center justify-center rounded-xs px-3 text-sm transition-colors @min-[40rem]/main:h-7 @min-[40rem]/main:flex-none @min-[40rem]/main:text-xs",
+                segment === id
+                  ? "bg-background font-medium text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {label}
+              <span
+                className="ml-1.5 text-muted-foreground tabular-nums"
+                data-testid="segment-count"
+              >
+                {counts[id]}
+              </span>
+              {updates > 0 && (
+                <>
+                  <span
+                    aria-hidden="true"
+                    data-testid="segment-update-dot"
+                    className="ml-1.5 size-1.5 shrink-0 rounded-full bg-primary"
+                  />
+                  <span className="sr-only">
+                    ({updates} {updates === 1 ? "update" : "updates"} available)
+                  </span>
+                </>
+              )}
+            </button>
+          );
+        })}
       </fieldset>
       <label className="relative min-w-0 flex-1">
         <span className="sr-only">{searchLabel}</span>

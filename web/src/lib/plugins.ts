@@ -51,6 +51,17 @@ export function catalogLine(plugin: Plugin): string | null {
   return null;
 }
 
+/**
+ * Whether a plugin has a catalog update that the current viewer may apply.
+ * Workspace plugin updates require workspace write permission (`canManage`);
+ * personal plugins belong to the viewer. Required plugins are reconciled by
+ * their catalog and never offer a manual Update control.
+ */
+export function isActionableUpdate(plugin: Plugin, canManage: boolean): boolean {
+  if (!plugin.updateAvailable || plugin.required || !plugin.address) return false;
+  return plugin.owner.kind === "person" || canManage;
+}
+
 /** A skill's scope as it appears in its page's URL: the tiers a person authors in. */
 export type AuthoredSkillScope = "workspace" | "user" | "org";
 

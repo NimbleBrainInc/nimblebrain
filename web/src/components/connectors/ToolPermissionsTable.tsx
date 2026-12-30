@@ -61,6 +61,7 @@ export function ToolPermissionsTable({
   const [error, setError] = useState<string | null>(null);
   const [savingTool, setSavingTool] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [filter, setFilter] = useState("");
   const listId = useId();
   const open = !collapsible || expanded;
 
@@ -197,6 +198,13 @@ export function ToolPermissionsTable({
   }
 
   const blocked = tools.filter((t) => policyFor(t.name) === "disallow").length;
+  const q = filter.trim().toLowerCase();
+  const visibleTools = q
+    ? tools.filter(
+        (t) => t.name.toLowerCase().includes(q) || (t.description ?? "").toLowerCase().includes(q),
+      )
+    : tools;
+
   return (
     <section className="space-y-3">
       {header}
@@ -215,18 +223,35 @@ export function ToolPermissionsTable({
         </div>
       )}
       {open && (
-        <ul id={listId} className="border-t border-border/60">
-          {tools.map((tool) => (
-            <ToolPermissionRow
-              key={tool.name}
-              tool={tool}
-              policy={policyFor(tool.name)}
-              saving={savingTool === tool.name}
-              canManage={canManage}
-              onSetPolicy={updatePolicy}
+        <>
+          {tools.length > 8 && (
+            <input
+              type="search"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Filter tools"
+              aria-label="Filter tools"
+              className="h-8 w-full max-w-xs rounded-sm border border-border bg-transparent px-2.5 text-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
             />
-          ))}
-        </ul>
+          )}
+          <ul id={listId} className="border-t border-border/60">
+            {visibleTools.map((tool) => (
+              <ToolPermissionRow
+                key={tool.name}
+                tool={tool}
+                policy={policyFor(tool.name)}
+                saving={savingTool === tool.name}
+                canManage={canManage}
+                onSetPolicy={updatePolicy}
+              />
+            ))}
+          </ul>
+          {visibleTools.length === 0 && q && (
+            <p className="py-3 text-xs text-muted-foreground">
+              No tools match &ldquo;{filter}&rdquo;.
+            </p>
+          )}
+        </>
       )}
     </section>
   );
