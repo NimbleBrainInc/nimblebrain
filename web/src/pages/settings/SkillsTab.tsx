@@ -707,13 +707,15 @@ function TierGroup({
  * The body is rendered as full markdown in the expanded view, so using
  * the body's first sentence as the label duplicates content the moment
  * the row opens. Instead: prefer the (short) description if the author
- * wrote one, otherwise fall back to the skill's name, as a reader sees it.
+ * wrote one, otherwise fall back to the skill's name, as a reader sees it. A
+ * skill created with no description stores its name as one, which says nothing
+ * more.
  * The author-controlled name is the closest thing to a meaningful label
  * for rules without a description.
  */
 function rowLabel(skill: ListedSkill): string {
   const desc = skill.description?.trim();
-  if (desc && desc.length > 0 && desc.length <= 140) return desc;
+  if (desc && desc.length <= 140 && desc !== skill.name) return desc;
   return skillDisplayName(skill.name);
 }
 

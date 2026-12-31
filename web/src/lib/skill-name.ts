@@ -36,13 +36,31 @@ const INITIALISMS = new Set([
  * this is for display only. The name a plugin's skill loads under also carries
  * where it came from, as `plugin:<address>:<name>`, `connector:<server>:<name>`
  * or `my_<server>:<name>`; that is said beside it (`PluginLabel`), so only the
- * last part, the skill's own name, is shown. A name in any other form is shown
- * as it is.
+ * last part, the skill's own name, is shown. A server may publish skills at
+ * paths (`billing/usage`), and the path is what tells two apart, so it stays:
+ * "Billing / Usage". A name in any other form is shown as it is.
  */
 export function skillDisplayName(name: string): string {
   const own = name.slice(name.lastIndexOf(":") + 1);
-  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(own)) return name;
-  const words = own.split("-").map((w) => (INITIALISMS.has(w) ? w.toUpperCase() : w));
+  const parts = own.split("/");
+  if (!parts.every((p) => /^[a-z0-9]+(-[a-z0-9]+)*$/.test(p))) return name;
+  return parts.map(asWords).join(" / ");
+}
+
+function asWords(name: string): string {
+  const words = name.split("-").map((w) => (INITIALISMS.has(w) ? w.toUpperCase() : w));
   const text = words.join(" ");
   return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/**
+ * The plugin that brought a skill, as a reader sees it, from the name the skill
+ * loads under when it is bound to none of its plugin's servers
+ * (`plugin:<plugin>@<catalog>:<name>`), or undefined for any other name. A
+ * recorded name keeps it after the plugin is removed. A listed plugin has a
+ * better name, its own (`PluginLabel`).
+ */
+export function pluginNameInSkillName(name: string): string | undefined {
+  const plugin = /^plugin:([^@:]+)@[^:]+:.+$/.exec(name)?.[1];
+  return plugin ? skillDisplayName(plugin) : undefined;
 }

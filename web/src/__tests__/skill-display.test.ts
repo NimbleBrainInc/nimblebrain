@@ -29,6 +29,14 @@ describe("skillProvenanceLabel", () => {
   // name.
   test("falls back to the tier, which reads `plugin` for the provided tier", () => {
     expect(skillProvenanceLabel({ scope: "provided" })).toBe("plugin");
+  });
+
+  test("names the plugin a recorded name carries, for a skill bound to no connector", () => {
+    const from = (name: string) => skillProvenanceLabel({ scope: "provided", name });
+    // Two plugins' skills of one name are told apart.
+    expect(from("plugin:asana-playbooks@acme:usage")).toBe("Asana playbooks");
+    expect(from("plugin:notes@acme:usage")).toBe("Notes");
+    expect(from("usage")).toBe("plugin");
     expect(skillProvenanceLabel({ scope: "org" })).toBe("org");
     expect(skillProvenanceLabel({ scope: "workspace" })).toBe("workspace");
     expect(skillProvenanceLabel({ scope: "user" })).toBe("user");

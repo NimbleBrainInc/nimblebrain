@@ -59,6 +59,19 @@ mock.module("../src/api/client", () => ({
               source: { path: "/tmp/org/b.md" },
               loading: { wouldLoad: true, mechanism: "always" },
             },
+            {
+              // Created with no description: the form stored the name as one.
+              id: "/tmp/org/refund-rules.md",
+              name: "refund-rules",
+              description: "refund-rules",
+              scope: "org",
+              layer: 3,
+              status: "active",
+              priority: 50,
+              tokens: 30,
+              source: { path: "/tmp/org/refund-rules.md" },
+              loading: { wouldLoad: true, mechanism: "always" },
+            },
           ],
         },
         isError: false,
@@ -142,6 +155,16 @@ describe("SkillsBrowser with lockedScope='org' (org-admin /org/skills surface)",
   test("does not render a scope filter", async () => {
     mounted = await mount(React.createElement(SkillsBrowser, { lockedScope: "org" }));
     expect(mounted.container.querySelector('select[aria-label="Filter by scope"]')).toBeNull();
+  });
+
+  test("a row reads its description, or its name as words when they are the same", async () => {
+    mounted = await mount(React.createElement(SkillsBrowser, { lockedScope: "org" }));
+    const labels = [...mounted.container.querySelectorAll("button[aria-expanded] span.block")].map(
+      (el) => el.textContent,
+    );
+    expect(labels).toContain("Org rule A.");
+    expect(labels).toContain("Refund rules");
+    expect(labels).not.toContain("refund-rules");
   });
 
   test("submitting + Add a skill sends scope='org' regardless of internal state", async () => {

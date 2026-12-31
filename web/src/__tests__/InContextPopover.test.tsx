@@ -182,7 +182,7 @@ describe("InContextPopover", () => {
     const scope = Array.from(container.getElementsByTagName("span")).find((el) =>
       el.classList.contains("ledger-line__scope"),
     );
-    expect(scope?.textContent).toBe("plugin");
+    expect(scope?.textContent).toBe("Notes");
     expect(container.textContent).not.toContain("connector");
   });
 

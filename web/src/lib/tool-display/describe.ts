@@ -77,7 +77,7 @@ function genericDescribe(call: ToolCallDisplay): ToolDescription {
   const headSubject = asksForPlugin
     ? null
     : skill
-      ? skillDisplayName(skill.includes("/") ? nameFromSkillId(skill) : skill)
+      ? skillDisplayName(isSkillFile(skill) ? nameFromSkillId(skill) : skill)
       : extractHeadSubject(call.input);
   const input = describeInput(call.input);
   const resultText = extractResultText(call.result);
@@ -99,6 +99,11 @@ function genericDescribe(call: ToolCallDisplay): ToolDescription {
     errorText,
     durationMs,
   };
+}
+
+/** Whether a skill is named by its file or entrypoint, not by its catalog name. */
+function isSkillFile(skill: string): boolean {
+  return skill.startsWith("/") || /\.md$/i.test(skill);
 }
 
 function toneFromStatus(call: ToolCallDisplay): Tone {

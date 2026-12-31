@@ -16,6 +16,11 @@ describe("skillDisplayName", () => {
     expect(skillDisplayName("my_gmail:drafting")).toBe("Drafting");
   });
 
+  test("keeps the path that tells two of a server's skills apart", () => {
+    expect(skillDisplayName("connector:acme:billing/usage")).toBe("Billing / Usage");
+    expect(skillDisplayName("connector:acme:crm/usage")).toBe("CRM / Usage");
+  });
+
   test("leaves a name in any other form as it is", () => {
     expect(skillDisplayName("Release Notes")).toBe("Release Notes");
     expect(skillDisplayName("SKILL_v2")).toBe("SKILL_v2");
@@ -33,6 +38,10 @@ describe("a call that loads a skill", () => {
     expect(d.input[0]?.display).toBe("plugin:notes@acme:meeting-recaps");
     expect(call("skills__activate", { id: "/work/skills/house-style.md" }).headSubject).toBe(
       "House style",
+    );
+    // A catalog name with a path is not a file: its path stays.
+    expect(call("nb__use_skill", { name: "connector:acme:billing/usage" }).headSubject).toBe(
+      "Billing / Usage",
     );
   });
 

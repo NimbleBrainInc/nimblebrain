@@ -82,8 +82,8 @@ export type LedgerSkillScope = "org" | "workspace" | "user" | "provided";
  * that reaches this type resolves it — the live event carries it from
  * `buildSkillsLoadedPayload`, and both read paths (the `compose` tool and the
  * conversations app's replay projection) fill it in for runs recorded before
- * the field existed. That is what lets a renderer print `skill.name` instead of
- * picking a name out of `id`.
+ * the field existed. That is what lets a renderer show `skill.name`, through
+ * `skillDisplayName`, instead of picking a name out of `id`.
  */
 export interface LedgerSkill {
   id: string;
