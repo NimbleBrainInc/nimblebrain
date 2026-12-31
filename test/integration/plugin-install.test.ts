@@ -378,13 +378,20 @@ describe("plugin install", () => {
       publish("notion", notionPlugin()),
       publish("notes", skill, { type: "application/agent-skills+md" }),
     ]);
-    const { call } = await boot();
+    const { wsId, call } = await boot();
     for (const address of ["notion@test", "notes@test"]) {
       expect((await call({ action: "install", address })).isError).toBe(false);
     }
 
     const { plugins } = (await call({ action: "list_plugins" }))
       .structuredContent as PluginsListOutput;
+    // An unbound skill says what its pool file does: where `skills__read`
+    // reads it, the name it loads under, and when it loads.
+    const pooled = (address: string, name: string) => ({
+      id: join(workDir, "workspaces", wsId, "plugin-skills", address, `${name}.md`),
+      loadsAs: `plugin:${address}:${name}`,
+      loading: { mechanism: "on_request" as const },
+    });
     expect(plugins.map((p) => [p.id, p.servers.map((s) => s.serverName), p.skills])).toEqual([
       [
         "workspace:plugin:notion@test",
@@ -396,13 +403,25 @@ describe("plugin install", () => {
             kind: "overlay",
             serverName: NOTION_SERVER,
           },
-          { name: "writing", description: "How to use writing.", kind: "unbound" },
+          {
+            name: "writing",
+            description: "How to use writing.",
+            kind: "unbound",
+            ...pooled("notion@test", "writing"),
+          },
         ],
       ],
       [
         "workspace:plugin:notes@test",
         [],
-        [{ name: "notes", description: "How to use notes.", kind: "unbound" }],
+        [
+          {
+            name: "notes",
+            description: "How to use notes.",
+            kind: "unbound",
+            ...pooled("notes@test", "notes"),
+          },
+        ],
       ],
     ]);
     // No server shows a skill-only plugin as itself, so its catalog entry does.
@@ -430,14 +449,33 @@ describe("plugin install", () => {
       .structuredContent as PluginsListOutput;
     // The bound skill is not a person's to list; the unbound ones are read
     // from the person's pool, which no workspace holds.
+    const pooled = (address: string, name: string) => ({
+      id: join(workDir, "users", ADMIN.id, "plugin-skills", address, `${name}.md`),
+      loadsAs: `plugin:${address}:${name}`,
+      loading: { mechanism: "on_request" as const },
+    });
     expect(plugins.map((p) => [p.id, p.skills])).toEqual([
       [
         "person:plugin:notion@test",
-        [{ name: "writing", description: "How to use writing.", kind: "unbound" }],
+        [
+          {
+            name: "writing",
+            description: "How to use writing.",
+            kind: "unbound",
+            ...pooled("notion@test", "writing"),
+          },
+        ],
       ],
       [
         "person:plugin:notes@test",
-        [{ name: "notes", description: "How to use notes.", kind: "unbound" }],
+        [
+          {
+            name: "notes",
+            description: "How to use notes.",
+            kind: "unbound",
+            ...pooled("notes@test", "notes"),
+          },
+        ],
       ],
     ]);
   }, 30_000);

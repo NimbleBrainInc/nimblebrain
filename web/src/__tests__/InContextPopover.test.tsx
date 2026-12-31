@@ -143,15 +143,47 @@ describe("InContextPopover", () => {
     expect(text).toContain("Always on");
     expect(text).toContain("Matched your tools");
 
-    expect(text).toContain("drafting-craft");
+    expect(text).toContain("Drafting craft");
     expect(text).toContain("workspace");
 
     // The connector skill renders its own name (its id ends in `/SKILL.md`)
     // and attributes the publisher instead of showing the wire tier.
-    expect(text).toContain("usage");
+    expect(text).toContain("Usage");
     expect(text).toContain("acme-mcp");
     expect(text).not.toContain("SKILL.md");
     expect(text).not.toContain("provided");
+  });
+
+  test("a plugin's skill bound to none of its connectors reads as a plugin's, not a connector's", async () => {
+    digest = {
+      ...DIGEST,
+      skills: [
+        {
+          id: "/work/users/pat/plugin-skills/notes@acme/notes.md",
+          name: "plugin:notes@acme:notes",
+          scope: "provided" as const,
+          tokens: 300,
+          loadedBy: "trigger" as const,
+          reason: 'trigger matched "take notes"',
+        },
+      ],
+    };
+    const { container } = renderPopover();
+    open(container);
+
+    await waitFor(() => expect(container.textContent).toContain("Notes"));
+    // Its own name is shown; the name it loads under is there on hover.
+    expect(container.textContent).not.toContain("plugin:notes@acme");
+    expect(
+      Array.from(container.getElementsByTagName("span")).some(
+        (el) => el.title === "plugin:notes@acme:notes",
+      ),
+    ).toBe(true);
+    const scope = Array.from(container.getElementsByTagName("span")).find((el) =>
+      el.classList.contains("ledger-line__scope"),
+    );
+    expect(scope?.textContent).toBe("Notes");
+    expect(container.textContent).not.toContain("connector");
   });
 
   test("shows an empty state when no run has recorded context yet", async () => {

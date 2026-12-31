@@ -10,7 +10,7 @@ import type {
 } from "../_generated/connector-catalog/connectors/catalog/types";
 import type { ToolInput } from "../_generated/platform-schemas/catalog";
 import type { PluginsListOutput } from "../_generated/platform-schemas/plugins";
-import type { SkillsSetHereOutput } from "../_generated/platform-schemas/skills";
+import type { SkillDetail, SkillsSetHereOutput } from "../_generated/platform-schemas/skills";
 import { addAuthBreadcrumb, captureLogout, setSentryWorkspace } from "../sentry";
 import type {
   ApiErrorBody,
@@ -865,6 +865,24 @@ export async function readConnectorSkill(
     { workspaceId },
   );
   return unwrapStructured(result, "read_bound_skill");
+}
+
+/**
+ * One skill's stored body, by the id a listing gives it: `skills__list`'s `id`,
+ * or a plugin listing's for a skill bound to none of its servers. `overLimitBy`
+ * is set when the body is longer than the platform delivers, by that many
+ * characters: its last sections are cut when the skill loads.
+ */
+export async function readSkillBody(
+  workspaceId: string,
+  id: string,
+): Promise<{ body: string; overLimitBy?: number }> {
+  const result = await callTool("skills", "read", { id }, { workspaceId });
+  const detail = unwrapStructured<SkillDetail>(result, "read");
+  return {
+    body: detail.content,
+    ...(detail.overLimitBy ? { overLimitBy: detail.overLimitBy } : {}),
+  };
 }
 
 /**

@@ -207,7 +207,7 @@ describe("ContextInspectorPage", () => {
     // Composition layers. File-backed skills are named by their skill (not the
     // generic kind, and not the raw path), with the kind as a muted descriptor.
     expect(text).toContain("Identity (default)");
-    expect(text).toContain("voice-and-tone"); // the skill's name, from its file
+    expect(text).toContain("Voice and tone"); // the skill's name, from its file
     expect(text).toContain("User context skill"); // the kind, as a descriptor
     expect(text).not.toContain("/workspaces/tenant-a"); // raw path is never shown
     expect(text).toContain("Layer-3 skills");

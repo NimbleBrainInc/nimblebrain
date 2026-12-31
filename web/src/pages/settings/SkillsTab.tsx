@@ -15,6 +15,7 @@ import { Card, CardContent } from "../../components/ui/card";
 import { useWorkspaceContext } from "../../context/WorkspaceContext";
 import { roleAtLeast, useCanWriteActiveWorkspace, useScopedRole } from "../../hooks/useScopedRole";
 import { skillMechanismLabel } from "../../lib/skill-display";
+import { ownDescription, skillDisplayName } from "../../lib/skill-name";
 import { linkSafety, rehypePlugins } from "../../lib/streamdown-config";
 import { parseToolResponse } from "../../lib/tool-response";
 import { cn } from "../../lib/utils";
@@ -706,14 +707,16 @@ function TierGroup({
  * The body is rendered as full markdown in the expanded view, so using
  * the body's first sentence as the label duplicates content the moment
  * the row opens. Instead: prefer the (short) description if the author
- * wrote one, otherwise fall back to the on-disk identifier (kebab-name).
+ * wrote one, otherwise fall back to the skill's name, as a reader sees it. A
+ * skill created with no description stores its name as one, which says nothing
+ * more.
  * The author-controlled name is the closest thing to a meaningful label
  * for rules without a description.
  */
 function rowLabel(skill: ListedSkill): string {
-  const desc = skill.description?.trim();
-  if (desc && desc.length > 0 && desc.length <= 140) return desc;
-  return skill.name;
+  const desc = ownDescription(skill);
+  if (desc && desc.length <= 140) return desc;
+  return skillDisplayName(skill.name);
 }
 
 function SkillRow({
@@ -762,12 +765,10 @@ function SkillRow({
   }, [expanded, detail]);
 
   const label = rowLabel(skill);
-  const labelIsName = label === skill.name;
   // How the skill loads, stated at rest under the name, so the discriminator
   // is visible without expanding the row. Same vocabulary as the
   // in-chat ledger's "Using …" line.
   const mechanism = skillMechanismLabel(skill);
-  const hasExpandedMeta = skill.priority != null || !labelIsName;
 
   return (
     <div>
@@ -807,14 +808,7 @@ function SkillRow({
             style={{ background: `var(--scope-${skill.scope})` }}
           />
           <span className="min-w-0 flex-1">
-            <span
-              className={cn(
-                "block truncate text-sm leading-snug text-foreground",
-                labelIsName && "font-mono",
-              )}
-            >
-              {label}
-            </span>
+            <span className="block truncate text-sm leading-snug text-foreground">{label}</span>
             {mechanism && (
               <span
                 // The line truncates to keep rows one height; a long trigger
@@ -841,7 +835,7 @@ function SkillRow({
           onChange={onToggle}
           disabled={!editable}
           disabledNote={disabledNote}
-          label={skill.name}
+          label={skillDisplayName(skill.name)}
         />
       </div>
 
@@ -867,12 +861,10 @@ function SkillRow({
                   {detail.content}
                 </Streamdown>
               </div>
-              {hasExpandedMeta && (
-                <div className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                  {skill.priority != null && <span>priority {skill.priority}</span>}
-                  {!labelIsName && <span className="font-mono">{skill.name}</span>}
-                </div>
-              )}
+              <div className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                {skill.priority != null && <span>priority {skill.priority}</span>}
+                <span className="font-mono">{skill.name}</span>
+              </div>
               {editable && (
                 <div className="mt-3 flex gap-4">
                   <Button

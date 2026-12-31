@@ -479,7 +479,9 @@ describe("Skills tab", () => {
         granted: false,
         skills: [
           { name: "granola-notes", kind: "overlay", serverName: "granola" },
-          { name: "meeting-recaps", kind: "unbound" },
+          // Bound to no server: it goes where its owner does, on here or not.
+          // It loads when the agent asks, the default a list does not spell out.
+          { name: "meeting-recaps", kind: "unbound", loading: { mechanism: "on_request" } },
         ],
       }),
       // A skill installed on its own: a plugin with no server.
@@ -489,14 +491,32 @@ describe("Skills tab", () => {
         owner: { kind: "workspace" },
         address: "house-notes@acme",
         servers: [],
-        skills: [{ name: "house-notes", kind: "unbound" }],
+        skills: [
+          {
+            name: "house-notes",
+            kind: "unbound",
+            loading: { mechanism: "trigger" },
+            triggers: ["take notes"],
+          },
+        ],
       }),
       plugin({
         id: "workspace:plugin:suite@acme",
         displayName: "Suite",
         owner: { kind: "workspace" },
         address: "suite@acme",
-        skills: [{ name: "writing", kind: "unbound" }],
+        skills: [
+          // Its tool patterns are its own, so they may reach another plugin's tools.
+          {
+            name: "writing",
+            kind: "unbound",
+            loading: { mechanism: "tool_affinity" },
+            toolAffinity: ["notion__*"],
+          },
+          { name: "tone", kind: "unbound", loading: { mechanism: "always" } },
+          // Its file is not in its owner's pool: the listing says nothing of how it loads.
+          { name: "stray", kind: "unbound" },
+        ],
       }),
     ];
     listConnectorSkills.mockImplementation(async () => ({
@@ -524,7 +544,7 @@ describe("Skills tab", () => {
       [...(group()?.querySelectorAll('[data-testid="plugin-skill-row"]') ?? [])].map((r) =>
         r.getAttribute("data-skill-name"),
       );
-    expect(names()).toEqual(["house-notes", "notion-pages", "writing"]);
+    expect(names()).toEqual(["house-notes", "notion-pages", "stray", "tone", "writing"]);
     const notion = group()!.querySelector('[data-skill-name="notion-pages"]')!;
     const line = (row: Element) =>
       row.querySelector('[data-testid="plugin-skill-line"]')?.textContent;
@@ -534,13 +554,16 @@ describe("Skills tab", () => {
       `/w/${SLUG}/plugins/workspace%3Anotion`,
     );
 
-    // A skill bound to no server names its plugin, and opens it.
-    for (const [skill, pluginName, id] of [
-      ["house-notes", "House notes", "workspace:plugin:house-notes@acme"],
-      ["writing", "Suite", "workspace:plugin:suite@acme"],
+    // A skill bound to no server names its plugin, says when it loads as an
+    // authored skill's row does, from what the listing reports, and opens it.
+    for (const [skill, said, id] of [
+      ["house-notes", 'House notes · On trigger "take notes"', "workspace:plugin:house-notes@acme"],
+      ["writing", "Suite · When Notion is used", "workspace:plugin:suite@acme"],
+      ["tone", "Suite · Always on", "workspace:plugin:suite@acme"],
+      ["stray", "Suite", "workspace:plugin:suite@acme"],
     ] as const) {
       const unbound = group()!.querySelector(`[data-skill-name="${skill}"]`)!;
-      expect(line(unbound)).toBe(pluginName);
+      expect(line(unbound)).toBe(said);
       expect(unbound.querySelector("a")?.getAttribute("href")).toBe(
         `/w/${SLUG}/plugins/${encodeURIComponent(id)}`,
       );
@@ -594,6 +617,50 @@ describe("Skills tab", () => {
     expect(empty()?.textContent).toBe('No skills match "zzz".');
   });
 
+  test("a segment counts what its plugins bring, and the page opens on the one that has something", async () => {
+    skills = [];
+    plugins = [
+      plugin({
+        id: "person:plugin:notes@acme",
+        displayName: "Notes",
+        owner: { kind: "person" },
+        address: "notes@acme",
+        servers: [],
+        skills: [{ name: "notes", kind: "unbound", loading: { mechanism: "on_request" } }],
+      }),
+      // Not on here: the listing names no bound skill for it, so it adds nothing.
+      plugin({
+        id: "person:slack",
+        displayName: "Slack",
+        owner: { kind: "person" },
+        granted: false,
+        skills: [],
+      }),
+    ];
+    mounted = await mount(`/w/${SLUG}/skills`);
+    expect(segment(mounted.container, "workspace").textContent).toBe("Workspace0");
+    expect(segment(mounted.container, "personal").textContent).toBe("Personal1");
+    // Only Personal lists anything, so it is the segment shown.
+    expect(segment(mounted.container, "personal").getAttribute("aria-pressed")).toBe("true");
+    expect(
+      [...mounted.container.querySelectorAll('[data-testid="plugin-skill-row"]')].map((r) =>
+        r.getAttribute("data-skill-name"),
+      ),
+    ).toEqual(["notes"]);
+  });
+
+  test("a skill's name reads as words, and is found by them or by the name it is stored under", async () => {
+    mounted = await mount(`/w/${SLUG}/skills`);
+    const link = rowFor(mounted.container, "house-style")!.querySelector("a");
+    expect(link?.textContent).toBe("House style");
+    const input = mounted.container.querySelector<HTMLInputElement>('[data-testid="list-search"]')!;
+    for (const query of ["house style", "house-style"]) {
+      await type(input, query);
+      await settle();
+      expect(rows(mounted.container)).toEqual(["workspace/house-style"]);
+    }
+  });
+
   test("with no plugin skills, the group is absent", async () => {
     mounted = await mount(`/w/${SLUG}/plugins/skills`);
     expect(mounted.container.querySelector('[data-testid="skills-from-plugins"]')).toBeNull();
@@ -641,7 +708,7 @@ describe("A skill's page", () => {
     expect(body?.value).toBe("Body of house-style");
     expect(button(mounted.container, "Delete skill")).toBeDefined();
 
-    await click(mounted.container.querySelector('button[aria-label="Turn off house-style"]'));
+    await click(mounted.container.querySelector('button[aria-label="Turn off House style"]'));
     const status = calls(callTool, "set_status")[0];
     expect(status?.[2]).toEqual({ id: WORKSPACE_SKILL.id, status: "disabled" });
     expect(status?.[3]).toEqual({ workspaceId: WS_ID });
@@ -655,7 +722,7 @@ describe("A skill's page", () => {
     expect(button(mounted.container, "Delete skill")).toBeUndefined();
     expect(
       mounted.container.querySelector(
-        '[aria-label="house-style — on, managed by workspace admins"]',
+        '[aria-label="House style — on, managed by workspace admins"]',
       ),
     ).not.toBeNull();
   });
@@ -663,7 +730,7 @@ describe("A skill's page", () => {
   test("a member edits their own skill, which is written with no workspace", async () => {
     mounted = await mount(`/w/${SLUG}/plugins/skills/user/my-voice`, "member");
     expect(mounted.container.querySelector("#rule-body")).not.toBeNull();
-    await click(mounted.container.querySelector('button[aria-label="Turn off my-voice"]'));
+    await click(mounted.container.querySelector('button[aria-label="Turn off My voice"]'));
     expect(calls(callToolWithoutWorkspace, "set_status")).toHaveLength(1);
     expect(calls(callTool, "set_status")).toHaveLength(0);
   });
@@ -808,7 +875,7 @@ describe("On here", () => {
     const mine = onHere(mounted.container, "my-voice");
     // No visible label: the switch's name says what it switches.
     expect(mine?.textContent).toBe("");
-    expect(switchIn(mine)?.getAttribute("aria-label")).toBe("On here: my-voice");
+    expect(switchIn(mine)?.getAttribute("aria-label")).toBe("On here: My voice");
     expect(switchIn(mine)?.getAttribute("aria-checked")).toBe("true");
     expect(rowFor(mounted.container, "my-voice")?.textContent).not.toContain("On here");
     expect(state(mounted.container, "my-voice")).toBeUndefined();
@@ -867,7 +934,7 @@ describe("On here", () => {
     const mine = onHere(mounted.container, "my-voice");
     expect(state(mounted.container, "my-voice")).toBeUndefined();
     expect(switchIn(mine)?.getAttribute("aria-checked")).toBe("true");
-    expect(document.body.textContent).toContain("Couldn't turn my-voice off here");
+    expect(document.body.textContent).toContain("Couldn't turn My voice off here");
     expect(document.body.textContent).toContain("Not yours to change");
   });
 

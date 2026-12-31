@@ -34,8 +34,9 @@ export interface ToolDescription {
   object: string;
   tone: Tone;
   /**
-   * Full "key: value" input preview, e.g. "query: latest AI news".
-   * Used in expanded rows. Null when no useful summary.
+   * What the call's row says in an open group: a "key: value" input preview,
+   * e.g. "query: latest AI news", or the skill's displayed name for a call that
+   * loads one. `input` keeps the arguments as sent. Null when no useful summary.
    */
   summary: string | null;
   /**
@@ -45,6 +46,11 @@ export interface ToolDescription {
    * subject (e.g. input has many keys, or a nested object).
    */
   headSubject: string | null;
+  /**
+   * The skill the call loads or activates, as its input names it. Two skills
+   * may show one name, so a group agrees on its subject only when this agrees.
+   */
+  skill?: string;
   input: InputField[];
   /** First MCP `content[].text` entry, if any. */
   resultText: string | null;

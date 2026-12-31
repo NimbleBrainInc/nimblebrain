@@ -256,7 +256,16 @@ describe("projectPlugins", () => {
         workspace: [ready("hand-added")],
         workspaceRecords: [notes],
         displays: new Map([["notes@test", { displayName: "Notes", description: "Short notes" }]]),
-        workspacePool: [{ name: "plugin:notes@test:notes", description: "How to take notes" }],
+        workspacePool: [
+          {
+            name: "plugin:notes@test:notes",
+            description: "How to take notes",
+            id: "/work/plugin-skills/notes@test/notes.md",
+            mechanism: "trigger",
+            triggers: ["take notes"],
+            toolAffinity: [],
+          },
+        ],
       }),
     );
     expectValid(out);
@@ -269,7 +278,19 @@ describe("projectPlugins", () => {
         owner: { kind: "workspace" },
         granted: true,
         servers: [],
-        skills: [{ name: "notes", description: "How to take notes", kind: "unbound" }],
+        // What its pool file says of it: where to read it, the name it loads
+        // under, and when it loads. An empty pattern list is left out.
+        skills: [
+          {
+            name: "notes",
+            description: "How to take notes",
+            kind: "unbound",
+            id: "/work/plugin-skills/notes@test/notes.md",
+            loadsAs: "plugin:notes@test:notes",
+            loading: { mechanism: "trigger" },
+            triggers: ["take notes"],
+          },
+        ],
         apps: [],
       },
       expect.objectContaining({ id: "workspace:hand-added" }),
@@ -294,9 +315,14 @@ describe("projectPlugins", () => {
         overlays: [{ server: "com-notion-mcp", name: "notion", description: "Notion guidance" }],
         published: [{ server: "com-linear-mcp", name: "triage", description: "Triage issues" }],
         workspacePool: [
-          { name: "plugin:suite@test:writing", description: "Write well" },
+          {
+            name: "plugin:suite@test:writing",
+            description: "Write well",
+            mechanism: "tool_affinity",
+            toolAffinity: ["docs__*"],
+          },
           // Another plugin's skill of the same name is not this one's.
-          { name: "plugin:other@test:writing", description: "Not ours" },
+          { name: "plugin:other@test:writing", description: "Not ours", mechanism: "always" },
         ],
       }),
     );
@@ -316,7 +342,15 @@ describe("projectPlugins", () => {
         kind: "published",
         serverName: "com-linear-mcp",
       },
-      { name: "writing", description: "Write well", kind: "unbound" },
+      {
+        name: "writing",
+        description: "Write well",
+        kind: "unbound",
+        loadsAs: "plugin:suite@test:writing",
+        loading: { mechanism: "tool_affinity" },
+        toolAffinity: ["docs__*"],
+      },
+      // No file in the pool: it is named, and nothing says how it loads.
       { name: "stray", kind: "unbound" },
     ]);
     // A bound skill is its connection's: it loads when the connection is used,
@@ -390,13 +424,25 @@ describe("projectPlugins", () => {
             { server: "com-notion-mcp", name: "notion", description: "How to use Notion" },
             { server: "app-linear-mcp", name: "linear", description: "How to use Linear" },
           ],
-          personalPool: [{ name: "plugin:suite@test:writing", description: "Write well" }],
+          personalPool: [
+            {
+              name: "plugin:suite@test:writing",
+              description: "Write well",
+              mechanism: "on_request",
+            },
+          ],
         }),
       );
       expectValid(out);
       return out.plugins.map((p) => [p.id, p.granted, p.skills]);
     };
-    const writing = { name: "writing", description: "Write well", kind: "unbound" };
+    const writing = {
+      name: "writing",
+      description: "Write well",
+      kind: "unbound",
+      loadsAs: "plugin:suite@test:writing",
+      loading: { mechanism: "on_request" },
+    };
     // Nothing of it needs a grant, so it acts here.
     const skillOnly = ["person:plugin:notes@test", true, [{ name: "notes", kind: "unbound" }]];
 

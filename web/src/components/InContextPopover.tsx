@@ -16,6 +16,7 @@ import {
   SCOPE_CLASS,
   skillProvenanceLabel,
 } from "../lib/skill-display";
+import { skillDisplayName } from "../lib/skill-name";
 import { parseToolResponse } from "../lib/tool-response";
 import { toSlug } from "../lib/workspace-slug";
 import { Tooltip } from "./ui/tooltip";
@@ -150,7 +151,9 @@ export function InContextPopover({ conversationId }: { conversationId: string | 
                         {group.skills.map((s) => (
                           <li key={s.id} className="ledger-line__row" title={s.reason}>
                             <span className="disclosure__dot" aria-hidden />
-                            <span className="ledger-line__row-name">{s.name}</span>
+                            <span className="ledger-line__row-name" title={s.name}>
+                              {skillDisplayName(s.name)}
+                            </span>
                             <span className={`ledger-line__scope ${SCOPE_CLASS[s.scope] ?? ""}`}>
                               {skillProvenanceLabel(s)}
                             </span>
