@@ -49,10 +49,9 @@ export const PluginServer = Type.Object({
 export type PluginServer = Static<typeof PluginServer>;
 
 /**
- * A skill that comes with the plugin and reaches this workspace: one bound to
- * a connection of it, or an unbound one its installed-plugin record names
- * (ADR-0077). A bound skill is its connection's, so every plugin that has the
- * connection lists it.
+ * A skill that comes with the plugin: one bound to a connection of it, or an
+ * unbound one its installed-plugin record names (ADR-0077). A bound skill is its
+ * connection's, so every plugin that has the connection lists it.
  */
 export const PluginSkill = Type.Object({
   name: Type.String(),

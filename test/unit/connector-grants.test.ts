@@ -29,6 +29,7 @@ import type { ConnectorInstance } from "../../src/connectors/runtime/types.ts";
 import { IdentityConnectorStore } from "../../src/identity/connector-store.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
 import { PermissionStore } from "../../src/permissions/permission-store.ts";
+import type { InstalledPluginRecord } from "../../src/plugins/installed/record.ts";
 import { isModelVisible, type RunEvent } from "../../src/run/types.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
 import {
@@ -59,6 +60,7 @@ const personalWs = "ws_0015146e7514bc0c";
 interface Harness {
   workDir: string;
   store: PermissionStore;
+  connectors: IdentityConnectorStore;
   tool: ReturnType<typeof createManageConnectorsTool>;
   /** Every event the tool emitted on the runtime's sink, in order. */
   events: RunEvent[];
@@ -90,6 +92,8 @@ async function buildHarness(opts: {
   catalog?: ConnectorCatalogEntry[];
   /** What the lifecycle's account lookup answers for a live source; counts its calls. */
   lookUpAccount?: (serverName: string, lookup: AccountLookup) => Promise<string | null>;
+  /** Runs inside a personal connector's teardown, before its install record goes. */
+  duringTeardown?: () => Promise<unknown>;
 }): Promise<Harness> {
   const workDir = mkdtempSync(join(tmpdir(), "nb-connector-grants-"));
   // `list_personal_connectors` derives `authed` from the OAuth token record,
@@ -148,6 +152,10 @@ async function buildHarness(opts: {
     getLifecycle: () =>
       stub<ConnectorLifecycleManager>({
         isIdentityConnectorRunning: () => opts.connectorRunning === true,
+        uninstallIdentityConnector: async (userId: string, serverName: string) => {
+          await opts.duringTeardown?.();
+          await connectorStore.remove(userId, serverName);
+        },
         lookUpAccount: async (_owner, serverName: string, lookup: AccountLookup) =>
           (await opts.lookUpAccount?.(serverName, lookup)) ?? null,
         getInstance: (serverName: string, wsId: string) =>
@@ -182,7 +190,13 @@ async function buildHarness(opts: {
     getIdentity: () => (opts.identity === undefined ? ALICE : opts.identity),
     getWorkspaceId: () => opts.wsId ?? null,
   };
-  return { workDir, store, tool: createManageConnectorsTool(ctx), events };
+  return {
+    workDir,
+    store,
+    connectors: connectorStore,
+    tool: createManageConnectorsTool(ctx),
+    events,
+  };
 }
 
 /** A running source that lists `tools` under the registry's `<server>__` prefix. */
@@ -319,6 +333,100 @@ describe("manage_connectors — personal-connector grants", () => {
     // Revoking a grant that is already gone is a no-op, and says nothing.
     await call("revoke_connector");
     expect(grantChanges()).toHaveLength(2);
+  });
+
+  describe("a grant and an uninstall of the same connector at once", () => {
+    const grant = () =>
+      h.tool.handler({ action: "grant_connector", serverName: "granola", wsId: SHARED_WS });
+    const uninstall = () =>
+      h.tool.handler({ action: "uninstall", serverName: "granola", scope: "identity" });
+    /** The grants the connector has once it is installed again, with no workspace. */
+    async function grantsAfterReinstall(): Promise<string[]> {
+      expect(await h.connectors.list(ALICE.id)).toEqual([]);
+      const url = "https://mcp.example.com/granola";
+      await h.connectors.add(ALICE.id, { url, serverName: "granola", ui: null });
+      return h.store.getConnectorGrants(ALICE.id, "granola");
+    }
+
+    test("a grant made during the teardown ends with the connector", async () => {
+      let granted: Awaited<ReturnType<typeof grant>> | undefined;
+      h = await buildHarness({
+        personalConnectors: ["granola"],
+        duringTeardown: async () => {
+          granted = await grant();
+        },
+      });
+      const removed = await uninstall();
+      expect(granted?.isError).toBeFalsy();
+      expect(removed.structuredContent).toMatchObject({ ok: true, revokedWorkspaces: 1 });
+      expect(await grantsAfterReinstall()).toEqual([]);
+    });
+
+    test("a grant admitted before the connector goes and written after it ends too", async () => {
+      h = await buildHarness({ personalConnectors: ["granola"] });
+      const grantConnector = h.store.grantConnector.bind(h.store);
+      let removing: ReturnType<typeof uninstall> | undefined;
+      h.store.grantConnector = (userId, serverName, wsId, admits) =>
+        grantConnector(userId, serverName, wsId, async () => {
+          const admitted = (await admits?.()) !== false;
+          removing = uninstall();
+          while (await h.connectors.get(userId, serverName)) await Bun.sleep(1);
+          return admitted;
+        });
+      expect((await grant()).isError).toBeFalsy();
+      expect((await removing)?.isError).toBeFalsy();
+      expect(await grantsAfterReinstall()).toEqual([]);
+    });
+
+    test("a grant that reaches the store after the connector is gone is refused", async () => {
+      h = await buildHarness({ personalConnectors: ["granola"] });
+      const grantConnector = h.store.grantConnector.bind(h.store);
+      h.store.grantConnector = async (...args) => {
+        await uninstall();
+        return grantConnector(...args);
+      };
+      expect((await grant()).isError).toBe(true);
+      expect(await grantsAfterReinstall()).toEqual([]);
+    });
+  });
+
+  test("a connection revoked as an update writes a record without it leaves its plugin off", async () => {
+    h = await buildHarness({ personalConnectors: ["com-notion-mcp"] });
+    const record: InstalledPluginRecord = {
+      address: "suite@test",
+      digest: "sha256:old",
+      type: "application/agent-plugins+zip",
+      installedAt: "2026-01-01T00:00:00.000Z",
+      connectors: [
+        {
+          key: "notion",
+          name: "com.notion/mcp",
+          server: { name: "com.notion/mcp", description: "Pages", version: "1.0.0" },
+        },
+      ],
+      skills: [],
+      starters: [],
+    };
+    // Mid-update: the plugin is granted by its address, its connection not yet released.
+    await h.connectors.putPlugin(ALICE.id, record);
+    await h.connectors.setPluginGrant(ALICE.id, record.address, SHARED_WS, true);
+    await h.store.grantConnector(ALICE.id, "com-notion-mcp", SHARED_WS);
+    const revokeConnector = h.store.revokeConnector.bind(h.store);
+    h.store.revokeConnector = async (...args) => {
+      const changed = await revokeConnector(...args);
+      await h.connectors.putPlugin(ALICE.id, { ...record, connectors: [] });
+      return changed;
+    };
+
+    const revoked = await h.tool.handler({
+      action: "revoke_connector",
+      serverName: "com-notion-mcp",
+      wsId: SHARED_WS,
+    });
+    expect(revoked.isError).toBeFalsy();
+    const [updated] = await h.connectors.listPlugins(ALICE.id);
+    expect(updated?.connectors).toEqual([]);
+    expect(updated?.grantedIn).toBeUndefined();
   });
 
   test("a refused grant emits nothing", async () => {

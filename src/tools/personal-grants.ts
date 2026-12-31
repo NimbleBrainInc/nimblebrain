@@ -16,9 +16,10 @@ export type PersonalGrantOutcome = "changed" | "unchanged" | "refused";
  * client state can be stale from it. The event reaches the person alone
  * (`SSE_ROUTES`).
  *
- * A grant is stored only while the person has a seat in `wsId`, and while
- * `stillDue` holds when it is given, both asked as it is written: an install or
- * an update takes long enough for them to leave, or to turn it off, meanwhile.
+ * A grant is stored only while the person has a seat in `wsId` and what it names
+ * is installed, and while `stillDue` holds when it is given, all asked as it is
+ * written: an install or an update takes long enough for them to leave, to
+ * remove it, or to turn it off, meanwhile.
  */
 export async function setPersonalGrant(
   runtime: Runtime,
@@ -28,17 +29,20 @@ export async function setPersonalGrant(
   granted: boolean,
   stillDue?: () => boolean,
 ): Promise<PersonalGrantOutcome> {
+  const connectors = new IdentityConnectorStore({ workDir: runtime.getWorkDir() });
   let refused = false;
   const admits = async () => {
     const ws = await runtime.getWorkspaceStore().get(wsId);
     const seated = ws?.members.some((m) => m.userId === userId) === true;
-    refused = !seated || stillDue?.() === false;
+    // `setPluginGrant` asks this of a plugin itself.
+    const installed =
+      "address" in subject || (await connectors.get(userId, subject.serverName)) !== null;
+    refused = !seated || !installed || stillDue?.() === false;
     return !refused;
   };
   let outcome: PersonalGrantOutcome;
   if ("address" in subject) {
-    const store = new IdentityConnectorStore({ workDir: runtime.getWorkDir() });
-    outcome = await store.setPluginGrant(userId, subject.address, wsId, granted, admits);
+    outcome = await connectors.setPluginGrant(userId, subject.address, wsId, granted, admits);
   } else {
     const store = runtime.getPermissionStore();
     const changed = granted

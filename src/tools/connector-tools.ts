@@ -1939,7 +1939,7 @@ async function handleInstallPlugin(
     serverNames.length > 0 ? serverNames.map((serverName) => ({ serverName })) : [{ address }];
   for (const subject of subjects) {
     const outcome = await setPersonalGrant(ctx.runtime, identity.id, subject, target.id, true);
-    // They left the workspace while it installed: it is theirs, and off there.
+    // They left the workspace, or removed it, since: it is off there.
     if (outcome === "refused") return result;
   }
   return {
@@ -4825,7 +4825,11 @@ async function handleGrantConnector(
   if ("isError" in target) return target;
 
   const outcome = await setPersonalGrant(ctx.runtime, callerId, { serverName }, targetWsId, true);
-  if (outcome === "refused") return notMember(targetWsId);
+  if (outcome === "refused") {
+    return errResult(
+      `"${serverName}" was not turned on: it was removed, or you left ${target.name}, just now.`,
+    );
+  }
   return {
     content: textContent(`Granted "${serverName}" to ${target.name}.`),
     structuredContent: { ok: true, serverName, wsId: targetWsId },
@@ -4883,7 +4887,7 @@ async function personalGrantTarget(
 ): Promise<{ id: string; name: string } | ToolResult> {
   const memberships = await ctx.runtime.getWorkspaceStore().getWorkspacesForUser(callerId);
   const target = memberships.find((w) => w.id === wsId);
-  if (!target) return notMember(wsId);
+  if (!target) return errResult(`You are not a member of workspace "${wsId}".`);
   if (!can({ id: callerId }, target, permission).allowed) {
     return {
       content: textContent(
@@ -4896,10 +4900,6 @@ async function personalGrantTarget(
   return { id: target.id, name: target.name };
 }
 
-function notMember(wsId: string): ToolResult {
-  return errResult(`You are not a member of workspace "${wsId}".`);
-}
-
 /**
  * `revoke_connector` — revoke the caller's grant of `serverName`, or of the
  * plugin at `address`, to `targetWsId`.
@@ -4907,7 +4907,9 @@ function notMember(wsId: string): ToolResult {
  *
  * Revoking a connection also ends its plugins' grants by address. A plugin with
  * a connection has one only while an update drops its last
- * (`carryGrantsToAddress`), so turning it off meanwhile leaves it off after.
+ * (`carryGrantsToAddress`), so turning it off meanwhile leaves it off after. The
+ * plugins are read before the connection is revoked, since the update can write
+ * a record that no longer names it while that waits.
  */
 async function handleRevokeConnector(
   ctx: ManageConnectorsContext,
@@ -4921,13 +4923,15 @@ async function handleRevokeConnector(
   if (!targetWsId) return errResult("wsId (the workspace to revoke access from) is required.");
 
   const subject = address ? { address } : { serverName };
+  const { plugins } = new IdentityConnectorStore({ workDir: ctx.runtime.getWorkDir() }).readNow(
+    callerId,
+  );
+  const naming = address
+    ? []
+    : plugins.filter((p) => p.connectors.some((c) => connectionOf(c) === serverName));
   await setPersonalGrant(ctx.runtime, callerId, subject, targetWsId, false);
-  if (!address) {
-    const store = new IdentityConnectorStore({ workDir: ctx.runtime.getWorkDir() });
-    for (const plugin of store.readNow(callerId).plugins) {
-      if (!plugin.connectors.some((c) => connectionOf(c) === serverName)) continue;
-      await setPersonalGrant(ctx.runtime, callerId, { address: plugin.address }, targetWsId, false);
-    }
+  for (const plugin of naming) {
+    await setPersonalGrant(ctx.runtime, callerId, { address: plugin.address }, targetWsId, false);
   }
   return {
     content: textContent(`Revoked "${address || serverName}" from workspace.`),
@@ -5002,21 +5006,15 @@ async function handleUninstallIdentity(
   // Revoke every workspace grant FIRST — fail-closed, so a dangling grant never
   // references a removed connector. Read the connector's grants and revoke each
   // (idempotent).
-  const grantedWorkspaces = await ctx.runtime
-    .getPermissionStore()
-    .getConnectorGrants(callerId, serverName);
-  for (const wsId of grantedWorkspaces) {
-    await setPersonalGrant(ctx.runtime, callerId, { serverName }, wsId, false);
-  }
-
-  // Drop the connector's per-tool allow/deny policies too — personal-connector
-  // policies live under the user-scope record (`resolvePermissionOwner` →
-  // `{scope:"user"}`). They have no meaning once the connector is gone, and
-  // leaving them lets a stale "always allow" silently rebind on a reinstall (same
-  // deterministic serverName). Mirrors the workspace uninstall's `deleteConnector`.
-  await ctx.runtime
-    .getPermissionStore()
-    .deleteConnector({ scope: "user", userId: callerId }, serverName);
+  const permissions = ctx.runtime.getPermissionStore();
+  const revoked = new Set<string>();
+  const revokeGrants = async () => {
+    for (const wsId of await permissions.getConnectorGrants(callerId, serverName)) {
+      await setPersonalGrant(ctx.runtime, callerId, { serverName }, wsId, false);
+      revoked.add(wsId);
+    }
+  };
+  await revokeGrants();
 
   // Full teardown: stop + drop the source, delete identity credentials, remove the
   // install record.
@@ -5024,17 +5022,30 @@ async function handleUninstallIdentity(
     .getLifecycle()
     .uninstallIdentityConnector(callerId, serverName, { workDir: ctx.runtime.getWorkDir() });
 
+  // Drop the connector's per-tool allow/deny policies too — personal-connector
+  // policies live under the user-scope record (`resolvePermissionOwner` →
+  // `{scope:"user"}`). They have no meaning once the connector is gone, and
+  // leaving them lets a stale "always allow" silently rebind on a reinstall (same
+  // deterministic serverName). Mirrors the workspace uninstall's `deleteConnector`.
+  //
+  // Then revoke again, for a grant made during the teardown. The order matters:
+  // this write waits for every grant that found the connector installed, and a
+  // grant written after it finds the connector gone and is refused
+  // (`setPersonalGrant`).
+  await permissions.deleteConnector({ scope: "user", userId: callerId }, serverName);
+  await revokeGrants();
+
   return {
     content: textContent(
-      grantedWorkspaces.length > 0
-        ? `Removed "${serverName}" and turned it off in ${grantedWorkspaces.length} workspace(s).`
+      revoked.size > 0
+        ? `Removed "${serverName}" and turned it off in ${revoked.size} workspace(s).`
         : `Removed "${serverName}".`,
     ),
     structuredContent: {
       ok: true,
       scope: "identity",
       serverName,
-      revokedWorkspaces: grantedWorkspaces.length,
+      revokedWorkspaces: revoked.size,
     },
     isError: false,
   };
