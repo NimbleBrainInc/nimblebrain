@@ -112,7 +112,7 @@ export const colors = {
   "processing-light": ["#f0ecfd", "#211d38"],
   "info-light": ["#eaf0ff", "#212a3d"],
   // Skill-scope tones for the Context Ledger — one hue per tier (org /
-  // workspace / user / provided, which the ledger labels "connector").
+  // workspace / user / provided, which the ledger labels "plugin").
   // Shell-only (no ext-apps projection); shape and
   // label carry the distinction too, so color never encodes it alone. Every
   // one clears 3:1 against `card` in both modes (WCAG 1.4.11) — they carry

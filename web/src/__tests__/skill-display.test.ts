@@ -22,11 +22,12 @@ describe("skillProvenanceLabel", () => {
     expect(skillProvenanceLabel({ scope: "provided", connector: "acme-mcp" })).toBe("acme-mcp");
   });
 
-  // A row recorded before the entry carried a `connector` field has the tier
-  // and nothing else. In the ledger that tier can only be a connector's own
-  // guidance, so it reads "connector" rather than the stored tier name.
-  test("falls back to the tier, which reads `connector` for the provided tier", () => {
-    // A plugin's skill that names no connector is a plugin's, never a connector's.
+  // A row with no recorded connector has the tier and nothing else: a plugin's
+  // skill bound to none of its connectors, or one recorded before the entry
+  // carried a `connector` field. In the ledger that tier can only be a skill
+  // that came with a plugin, so it reads "plugin" rather than the stored tier
+  // name.
+  test("falls back to the tier, which reads `plugin` for the provided tier", () => {
     expect(skillProvenanceLabel({ scope: "provided" })).toBe("plugin");
     expect(skillProvenanceLabel({ scope: "org" })).toBe("org");
     expect(skillProvenanceLabel({ scope: "workspace" })).toBe("workspace");

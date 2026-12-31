@@ -87,7 +87,7 @@ Skills are prompt guidance the agent composes into its instructions for a turn (
 - **Following `<skill>` · matched `<tool>`** when one skill loaded, or
 - **Following N skills · ~N tokens** when several did.
 
-The line is text-only and muted at rest, the same treatment as the activity chips. Click it to expand a drawer that lists each skill with where it came from, why it loaded, and how many tokens it added to the prompt. A skill you or your org wrote shows its tier (org, workspace, or user); a skill that came with a plugin shows that plugin. That covers a skill a connector publishes, since connector guidance is usually named for its job (`usage`, `workflows`) and the publisher is what tells two of them apart, and a skill a plugin brings that is bound to none of its connectors. A row whose plugin is no longer installed reads **plugin**.
+The line is text-only and muted at rest, the same treatment as the activity chips. Click it to expand a drawer that lists each skill with where it came from, why it loaded, and how many tokens it added to the prompt. A skill you or your org wrote shows its tier (org, workspace, or user); a skill that came with a plugin shows that plugin. That covers a skill a connector publishes, since connector guidance is usually named for its job (`usage`, `workflows`) and the publisher is what tells two of them apart, and a skill a plugin brings that is bound to none of its connectors. Once its plugin is no longer installed, a skill a connector published shows that connector's name, and one bound to none of its plugin's connectors reads **plugin**.
 
 The "why" covers every way a skill loads:
 
