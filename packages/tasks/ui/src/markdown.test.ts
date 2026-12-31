@@ -85,4 +85,13 @@ describe("renderMarkdown — sanitization contract", () => {
     expect(html).toMatch(/href="http:\/\/example\.com"/);
     expect(html).toMatch(/href="mailto:test@example\.com"/);
   });
+
+  test("opens a link to another site in a new tab, and leaves an in-page link alone", () => {
+    const link = (md: string) => renderMarkdown(md).match(/<a [^>]*>/)?.[0];
+    for (const href of ["https://example.com", "http://example.com", "mailto:a@example.com"]) {
+      expect(link(`[a](${href})`)).toContain('target="_blank"');
+      expect(link(`[a](${href})`)).toContain('rel="noopener noreferrer"');
+    }
+    expect(link("[a](#section)")).toBe('<a href="#section">');
+  });
 });

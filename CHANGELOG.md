@@ -14,6 +14,8 @@
 
 ### Fixed
 
+- An app's content policy applies however its HTML is written, and an app's frame navigates only to domains its server declares: other links must open in a new tab ([docs](https://docs.nimblebrain.ai/apps/local-dev/#iframe-sandbox-restrictions)).
+- Links in a task run's result open in a new tab.
 - In a docked chat, a long skill name no longer covers the plugin and token count beside it in the skills line and the **In context** panel.
 - A `<form>` in an app's view works: Save and Enter reach the app's submit handler. The form cannot post anywhere itself ([docs](https://docs.nimblebrain.ai/apps/local-dev/#iframe-sandbox-restrictions)).
 - An inbox item whose link names a record an installed app serves opens that record in the app.
