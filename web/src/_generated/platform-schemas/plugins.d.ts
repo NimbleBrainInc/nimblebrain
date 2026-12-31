@@ -63,7 +63,7 @@ export declare const PluginSkill: import("@sinclair/typebox").TObject<{
     loading: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TObject<{
         mechanism: import("@sinclair/typebox").TUnsafe<"always" | "on_request" | "tool_affinity" | "trigger">;
     }>>;
-    /** The tool patterns it is bound to, when `loading` is `tool_affinity`. */
+    /** The tool patterns it names, when it has any. */
     toolAffinity: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TArray<import("@sinclair/typebox").TString>>;
     /** The phrases that load it, when it has any. */
     triggers: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TArray<import("@sinclair/typebox").TString>>;
@@ -137,7 +137,7 @@ export declare const Plugin: import("@sinclair/typebox").TObject<{
         loading: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TObject<{
             mechanism: import("@sinclair/typebox").TUnsafe<"always" | "on_request" | "tool_affinity" | "trigger">;
         }>>;
-        /** The tool patterns it is bound to, when `loading` is `tool_affinity`. */
+        /** The tool patterns it names, when it has any. */
         toolAffinity: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TArray<import("@sinclair/typebox").TString>>;
         /** The phrases that load it, when it has any. */
         triggers: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TArray<import("@sinclair/typebox").TString>>;
@@ -238,7 +238,7 @@ export declare const PluginsListOutput: import("@sinclair/typebox").TObject<{
             loading: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TObject<{
                 mechanism: import("@sinclair/typebox").TUnsafe<"always" | "on_request" | "tool_affinity" | "trigger">;
             }>>;
-            /** The tool patterns it is bound to, when `loading` is `tool_affinity`. */
+            /** The tool patterns it names, when it has any. */
             toolAffinity: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TArray<import("@sinclair/typebox").TString>>;
             /** The phrases that load it, when it has any. */
             triggers: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TArray<import("@sinclair/typebox").TString>>;

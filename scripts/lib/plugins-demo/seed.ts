@@ -16,9 +16,10 @@
  *
  * Idempotent: a workspace is found by name before it is created, a connector
  * row is replaced by server name, an installed-plugin record by its address
- * (its managed skills are rewritten in place, as an install does), and a skill, the conversation or a scheduled
- * task (with its runs) is written only when absent. What a person changes in the running demo survives a
- * relaunch, except the URLs of the mock servers, which move with their ports.
+ * (its managed skills are rewritten in place, as an install does), and a
+ * skill, the conversation or a scheduled task (with its runs) is written only
+ * when absent. What a person changes in the running demo survives a relaunch,
+ * except the URLs of the mock servers, which move with their ports.
  */
 
 import { join } from "node:path";

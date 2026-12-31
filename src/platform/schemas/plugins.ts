@@ -78,7 +78,7 @@ export const PluginSkill = Type.Object({
   loadsAs: Type.Optional(Type.String()),
   /** How it reaches the model, by the rule every skill listing uses. */
   loading: Type.Optional(SkillLoading),
-  /** The tool patterns it is bound to, when `loading` is `tool_affinity`. */
+  /** The tool patterns it names, when it has any. */
   toolAffinity: Type.Optional(Type.Array(Type.String())),
   /** The phrases that load it, when it has any. */
   triggers: Type.Optional(Type.Array(Type.String())),
