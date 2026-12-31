@@ -1,6 +1,6 @@
 # MCP App Bridge
 
-Scope: `web/src/bridge/`, the host side of the MCP Apps protocol between the web shell and sandboxed app iframes. Shell-side rules (SlotRenderer, chat context, auth-token lifecycle) are in `web/AGENTS.md`.
+Scope: `web/src/bridge/`, host side of the MCP Apps protocol between the shell and sandboxed app iframes. Shell rules (SlotRenderer, chat, auth-token lifecycle) are in `architecture/web-shell.md`.
 
 ## MCP App Bridge Rules
 

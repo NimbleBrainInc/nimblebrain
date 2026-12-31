@@ -34,9 +34,44 @@ cp .env.example .env
 bun run dev        # API (:27247, auto-restart) + web client (:27246, HMR) — single terminal
 bun run dev:api    # API only
 bun run dev:web    # Web client only
+bun run dev:worktree     # Isolated workdir on alt ports (:27271 / :27270), no login
+bun run dev:plugins-demo # Seeded mock catalog on alt ports (:27255 / :27254), no login
 ```
 
 Output is prefixed `[api]` / `[web]`. Ctrl+C stops both.
+
+### Dev launcher behavior
+
+- **Fresh checkout prep:** `dev`, `dev:empty`, `dev:minimal`, `dev:docs-demo`, `dev:plugins-demo`, and `dev:worktree` install `web/` dependencies and build any platform app UI missing its `dist/index.html`; `dev:worktree` also installs root dependencies. Only what is absent is done.
+- **Dev identity provider:** `serve` refuses a workdir with no `instance.json` (ADR-0040), so every launcher goes through `scripts/dev.ts`, which writes `{"auth":{"adapter":"dev"}}` when absent. Never make the runtime or server infer dev from a missing file.
+- **Agent worker:** `scripts/dev.ts` starts the pinned `nimblebrain-agent` worker (`serve`, `NB_AGENT_AUTH=none` on `127.0.0.1`, port = API port + 100 or `NB_AGENT_PORT`, `NB_AGENT_BIN` for another build, no provider keys) and sets `NB_AGENT_RUNTIME=nimblebrain-agent`, unless `NB_AGENT_RUNTIME` is set or `<workdir>/nimblebrain.json` sets `execution` (the file wins over env). The runtime refuses to start with no worker named.
+- **App UI rebuilds:** `bun run dev` does **not** watch or rebuild app UIs (`src/platform/<name>/ui/dist/index.html`, `packages/<name>/ui/dist/index.html`). After editing an app UI, run `bun run build:platform-apps` and restart the dev server.
+
+### Worktree dev (`bun run dev:worktree`)
+
+Runs the platform from any git worktree against a worktree-local workdir, on alt ports, with no login, so a feature branch can be QA'd without disturbing `~/.nimblebrain` or another worktree.
+
+| Setting | Value |
+|---|---|
+| Workdir | `<worktree>/.nimblebrain-worktree/` (auto-seeded; gitignored) |
+| Config | `<worktree>/.nimblebrain-worktree/nimblebrain.json` (auto-seeded on first run) |
+| API / Web ports | 27271 / 27270 (override via `NB_API_PORT` / `NB_WEB_PORT`) |
+| Auth | `dev` adapter, written to `<workdir>/instance.json` when absent |
+| Agent worker | `nimblebrain-agent` on `127.0.0.1:27371` (override via `NB_AGENT_PORT`; exported `NB_AGENT_RUNTIME` starts none) |
+| Origins | `NB_PUBLIC_ORIGIN`, `ALLOWED_ORIGINS`, `NB_WEB_URL` = `http://localhost:<web port>`, unless exported in shell |
+| LLM keys | Shell env first, else `<worktree>/.env`; never another checkout's `.env` |
+
+- **Port-owned origins:** `scripts/dev.ts` loads `.env` itself and overrides origins for the alt-port launchers (`dev:worktree`, `dev:empty`, `dev:minimal`, `dev:docs-demo`, `dev:plugins-demo`, which run under `bun --no-env-file` so `.env` doesn't masquerade as shell env). `dev` and `dev:api` keep Bun's `.env` load. Under `--no-web`, origins use the API port and `NB_WEB_URL` is left alone.
+- **1Password keys:** `op run --env-file=.env.op -- bun run dev:worktree` injects keys from the `dev-env` item in your 1Password `Employee` vault as shell variables; `.env.example` is for contributors without 1Password.
+- Reset with `rm -rf .nimblebrain-worktree && bun run dev:worktree`. Share state across worktrees with `NB_WORK_DIR=/abs/path bun run dev:worktree`.
+
+### Plugins demo (`bun run dev:plugins-demo`)
+
+`scripts/dev-plugins-demo.ts` starts mock MCP servers, seeds `.environments/plugins-demo/`, and runs `scripts/dev.ts` with the demo catalog (`.environments/plugins-demo/catalog/`, converted into `listing/`) on API / Web ports 27255 / 27254 so plugin/skill pages and chat labels can be QA'd at scale without sign-in. Fixtures live in `scripts/lib/plugins-demo/fixtures.ts`; `test/integration/plugins-demo-seed.test.ts` verifies every state.
+
+- **Dev tooling, not a migration:** runs before every launch, writes only the demo workdir, and goes through the runtime's stores (`WorkspaceStore`, `IdentityConnectorStore`, `PermissionStore`, `McpOAuthRecords`, skill writer, conversation store) idempotently so boot derives each state cleanly.
+- **How each state is produced:** Connected = mock server added by URL; Failed = refusing/503/404 URL; Needs sign-in = catalog row without tokens; Sign-in expired = `auth_lost` flag without tokens; Needs setup = static-auth row without client secret; connected personal plugin holds placeholder tokens (`.example` host).
+- Mock ports are OS-assigned and rewritten each launch. Reset with `git clean -fdX .environments/plugins-demo`.
 
 ## Verification
 
@@ -46,6 +81,9 @@ Before submitting a PR, run the full verification suite. It is what CI runs, and
 ```bash
 bun run verify     # format check, lint, typecheck and checks → unit, web, platform app and CLI tests → integration tests
 ```
+
+- **Changing CI checks:** `.github/workflows/ci.yml` runs the `verify:*` subscripts in `package.json`. To add or change a check, edit the matching subscript; if CI catches something `verify` missed, fix the subscript rather than a checklist.
+- **Frozen lockfiles:** CI, Dockerfiles, and `install:platform-apps` pass `--frozen-lockfile`. If a frozen install fails, a `package.json` moved without its `bun.lock` — run `bun install` in that package directory and commit the lockfile.
 
 Individual steps:
 
@@ -57,6 +95,13 @@ bun run eval       # LLM evals — requires ANTHROPIC_API_KEY (not in CI)
 ```
 
 LLM evals (`test/eval/`) send real messages to Claude and assert on agent behavior (e.g., correct tool discovery). They cost real money and are not part of `verify`. Run them manually when changing prompts, skills, or tool surfacing logic.
+
+### Testing conventions
+
+- **Every bun process in the test path passes `--no-env-file`.** Bun auto-loads `.env`, which would otherwise expose local developer keys to test runs and break unconfigured-path assertions. The flag does not propagate to child processes, so pass it on every `test:*` script, spawned `bun` in tests, and ad-hoc runs (`bun test --no-env-file <file>`). Exported shell vars still apply. `test:web` and `test:platform-apps` run in their own directories without credentials. (Tracked repo-wide in #839.)
+- **Biome in `test/`:** lints with the same rules as `src/` except `noExcessiveCognitiveComplexity` (protocol fakes dispatch in one table) and `noTemplateCurlyInString` (literal `${VAR}` is test data).
+- **One-off data migrations:** write and run from a work branch (dry-run, then apply with runtime stopped), then delete — never commit completed migration scripts. Boot-time reconciles live beside the store that owns the storage.
+- **CHANGELOG entries:** target ~250–350 words per release (`### Highlights` with 3–5 one-sentence bullets, then `Breaking` / `Added` / `Changed` / `Fixed` / `Removed`, one line per bullet, link out for depth). Under `Breaking`, state stored-data changes and the upgrade floor, never a script to run. Omit internal refactors and CI tweaks.
 
 ## Code Style
 
