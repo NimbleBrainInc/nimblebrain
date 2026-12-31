@@ -14,7 +14,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
@@ -359,4 +359,14 @@ describe("a person's plugin's bound skill", () => {
     expect(own.calls.at(-1)).toEqual({ name: PERSONAL_TOOL, ok: true, held: false });
     expect(own.skills).toEqual([SKILL]);
   }, 60_000);
+
+  it("leaves a run its workspace's skills when the person's grants cannot be read", async () => {
+    const unreadable = "usr_bound_unreadable";
+    mkdirSync(join(workDir, "users", unreadable), { recursive: true });
+    writeFileSync(join(workDir, "users", unreadable, "permissions.json"), "{ not json");
+
+    expect(
+      (await runtime.loadConnectorSkillCandidates(granted, unreadable)).map((c) => c.name),
+    ).toEqual(["notes"]);
+  });
 });

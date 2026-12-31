@@ -183,10 +183,10 @@ export function readPersonalConnectorSkillCandidates(
   wire: (name: string) => string,
 ): ConnectorSkillCandidate[] {
   if (granted.length === 0 || !existsSync(connectorSkillsDir)) return [];
-  const servers = new Set(granted);
   const out: ConnectorSkillCandidate[] = [];
-  for (const { serverName, skill } of iterConnectorOverlays(connectorSkillsDir)) {
-    if (!servers.has(serverName) || !skill.body.trim()) continue;
+  // Only the granted connections' files are read: an ungranted one's reach no run.
+  for (const { serverName, skill } of iterConnectorOverlays(connectorSkillsDir, new Set(granted))) {
+    if (!skill.body.trim()) continue;
     const affinity = boundAffinity(serverName, skill.manifest.toolAffinity)
       .filter((pattern) => pattern.startsWith(`${serverName}__`))
       .map(wire);
@@ -300,10 +300,13 @@ function isMarkdownFile(entry: Dirent): boolean {
   return entry.isFile() && entry.name.toLowerCase().endsWith(".md");
 }
 
-/** Yield each parseable `<server>/<skill>.md` overlay under `connectorSkillsDir`. */
-function* iterConnectorOverlays(connectorSkillsDir: string) {
+/**
+ * Yield each parseable `<server>/<skill>.md` overlay under `connectorSkillsDir`,
+ * of the servers in `only` when given.
+ */
+function* iterConnectorOverlays(connectorSkillsDir: string, only?: ReadonlySet<string>) {
   for (const server of safeReadDir(connectorSkillsDir)) {
-    if (!server.isDirectory()) continue;
+    if (!server.isDirectory() || (only && !only.has(server.name))) continue;
     const serverDir = join(connectorSkillsDir, server.name);
     for (const entry of safeReadDir(serverDir)) {
       if (!isMarkdownFile(entry)) continue;

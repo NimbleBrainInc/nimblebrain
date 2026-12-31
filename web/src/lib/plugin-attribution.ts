@@ -70,9 +70,15 @@ export function pluginForSkill(ref: SkillRef, plugins: readonly Plugin[]): Plugi
 
 /** Whether a plugin's skill is the one `ref` names, by the form `ref` takes. */
 function skillMatcher(ref: SkillRef): (plugin: Plugin, skill: PluginSkill) => boolean {
-  if (ref.connector) return (_p, s) => s.serverName === ref.connector && s.name === ref.name;
+  // A reference that names its server is to a workspace connection's skill: a
+  // person's connection of the same server name is listed under `my_` only.
+  if (ref.connector) {
+    return (p, s) =>
+      p.owner.kind === "workspace" && s.serverName === ref.connector && s.name === ref.name;
+  }
   if (ref.name.startsWith(CONNECTOR_SKILL_NAME_PREFIX)) {
-    return (_p, s) =>
+    return (p, s) =>
+      p.owner.kind === "workspace" &&
       s.serverName !== undefined &&
       ref.name === `${CONNECTOR_SKILL_NAME_PREFIX}${s.serverName}:${s.name}`;
   }

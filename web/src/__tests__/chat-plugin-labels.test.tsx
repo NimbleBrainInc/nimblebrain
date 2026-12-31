@@ -222,6 +222,11 @@ describe("plugin labels on tool calls", () => {
       timeline([call("t1", "nb__use_skill", { name: "my_gmail:gmail" })]),
     );
     expect(own).toMatchObject({ name: "My Gmail", owner: "person" });
+    // A published skill is a workspace connection's, never the caller's own
+    // connection of the same server, which is listed under `my_` only.
+    expect(
+      await labelsIn(timeline([call("t1", "nb__use_skill", { name: "connector:gmail:gmail" })])),
+    ).toEqual([{ name: "Team Gmail", owner: "workspace", yoursTitle: null }]);
     // A name that names no connection of the caller's is no plugin's.
     expect(
       await labelsIn(timeline([call("t1", "nb__use_skill", { name: "my_notes:gmail" })])),

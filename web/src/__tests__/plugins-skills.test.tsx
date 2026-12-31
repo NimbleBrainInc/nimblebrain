@@ -456,7 +456,7 @@ describe("Skills page", () => {
         id: "person:slack",
         displayName: "Slack",
         owner: { kind: "person" },
-        skills: [{ name: "slack-threads", kind: "published", serverName: "slack" }],
+        skills: [{ name: "slack-threads", kind: "overlay", serverName: "slack" }],
       }),
       plugin({
         id: "person:granola",
@@ -497,9 +497,11 @@ describe("Skills page", () => {
           description: "Threads",
           uri: "skill://slack/threads",
           priority: 50,
-          loadingStrategy: "dynamic",
-          mechanism: "tool_affinity",
-          toolAffinity: ["slack__*"],
+          // The workspace's own Slack publishes a skill of the same name that
+          // is always on. It is another connection's, so the row of the
+          // person's Slack below does not take its rule.
+          loadingStrategy: "always",
+          mechanism: "always",
         } as Awaited<ReturnType<typeof ApiClient.listConnectorSkills>>["published"][number],
       ],
     }));
