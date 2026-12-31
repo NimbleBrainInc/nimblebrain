@@ -23,8 +23,9 @@
  *      it and fails a call whose result it rejects (src/platform/AGENTS.md
  *      §2.1). Every platform app declares one on every tool.
  *   7. In the input of a tool not marked read-only, every nested object with
- *      declared `properties` says whether it takes others:
- *      `additionalProperties: false`, or `true` where it is open on purpose.
+ *      declared `properties`, or a map that restricts its keys, says whether it
+ *      takes others: `additionalProperties: false`, or `true` where it is open
+ *      on purpose. A map that takes any key has no others to refuse.
  *      Left unsaid, a misspelled nested field is ignored, and a write by
  *      filter covers more than the caller meant. The unknown-argument check
  *      (`src/execution/unknown-tool-args.ts`) reads top-level names only.
@@ -38,6 +39,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PatternStringExact } from "@sinclair/typebox";
 import { NoopEventSink } from "../../../src/adapters/noop-events.ts";
 import { resolvePollConfig } from "../../../src/notifications/poll-config.ts";
 import { createComposeSource } from "../../../src/platform/compose/source.ts";
@@ -111,6 +113,7 @@ interface SchemaNode {
   properties?: Record<string, SchemaNode>;
   patternProperties?: Record<string, SchemaNode>;
   items?: SchemaNode;
+  allOf?: SchemaNode[];
   anyOf?: SchemaNode[];
   oneOf?: SchemaNode[];
 }
@@ -195,22 +198,31 @@ const UNSAID_BY_DESIGN: Record<string, string> = {
     "the handler refuses `status` and says where it is set; frontmatter carries fields the tool does not take",
 };
 
-/** Paths below the root of an input schema where an object does not say whether it takes other fields. */
+/**
+ * Paths below the root of an input schema where an object does not say whether
+ * it takes other fields. An `allOf`, `anyOf` or `oneOf` branch describes the
+ * same value as its parent, so a branch of the root is still the root.
+ */
 function findUnsaidObjects(node: SchemaNode, path: string, root = true): string[] {
-  const unsaid = !root && node.properties && node.additionalProperties === undefined;
-  const children: Array<[string, SchemaNode]> = [
+  const restrictsKeys =
+    node.properties !== undefined ||
+    Object.keys(node.patternProperties ?? {}).some((p) => p !== PatternStringExact);
+  const unsaid = !root && restrictsKeys && typeof node.additionalProperties !== "boolean";
+  const nested: Array<[string, SchemaNode]> = [
     ...Object.entries(node.properties ?? {}).map(([k, c]): [string, SchemaNode] => [`.${k}`, c]),
     ...Object.entries(node.patternProperties ?? {}).map(([p, c]): [string, SchemaNode] => [
       `[${p}]`,
       c,
     ]),
     ...(node.items ? [["[]", node.items] as [string, SchemaNode]] : []),
-    ...(node.anyOf ?? []).map((c, i): [string, SchemaNode] => [`.anyOf[${i}]`, c]),
-    ...(node.oneOf ?? []).map((c, i): [string, SchemaNode] => [`.oneOf[${i}]`, c]),
   ];
+  const branches = (["allOf", "anyOf", "oneOf"] as const).flatMap((keyword) =>
+    (node[keyword] ?? []).map((c, i): [string, SchemaNode] => [`.${keyword}[${i}]`, c]),
+  );
   return [
     ...(unsaid ? [path] : []),
-    ...children.flatMap(([step, child]) => findUnsaidObjects(child, `${path}${step}`, false)),
+    ...nested.flatMap(([step, child]) => findUnsaidObjects(child, `${path}${step}`, false)),
+    ...branches.flatMap(([step, child]) => findUnsaidObjects(child, `${path}${step}`, root)),
   ];
 }
 
@@ -232,6 +244,13 @@ afterEach(async () => {
 });
 
 describe("platform tool schemas — convention shape", () => {
+  test("every UNSAID_BY_DESIGN entry names a registered source", () => {
+    const orphans = Object.keys(UNSAID_BY_DESIGN).filter(
+      (path) => !SOURCES.some(({ name }) => path.startsWith(`${name}__`)),
+    );
+    expect(orphans).toEqual([]);
+  });
+
   for (const source of SOURCES) {
     const { name, factory } = source;
     test(`${name}: every tool input schema is fully typed`, async () => {
@@ -280,7 +299,9 @@ describe("platform tool schemas — convention shape", () => {
 
       for (const path of unsaid) {
         if (path in UNSAID_BY_DESIGN) continue;
-        allViolations.push(`${path}: nested write input does not set additionalProperties`);
+        allViolations.push(
+          `${path}: nested write input does not set additionalProperties to true or false`,
+        );
       }
       for (const path of Object.keys(UNSAID_BY_DESIGN)) {
         if (!path.startsWith(`${name}__`) || unsaid.includes(path)) continue;
