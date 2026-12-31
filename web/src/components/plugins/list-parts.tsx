@@ -211,3 +211,14 @@ export function RowChevron() {
 export const SECTION_ROW =
   "flex flex-col gap-3 @min-[40rem]/main:flex-row @min-[40rem]/main:items-start @min-[40rem]/main:justify-between @min-[40rem]/main:gap-4";
 export const SECTION_ACTION = "w-full @max-[40rem]/main:h-11 @min-[40rem]/main:w-auto";
+
+/**
+ * A plugin page's title block when it has a labelled action: icon, text and
+ * action in one row on a wide column. On a narrow one the text takes a full row
+ * of its own beneath the icon and the action, since beside them it would be
+ * narrower than the plugin's name and the action would cover it.
+ */
+export const TITLE_ROW = "flex items-start gap-4 @max-[40rem]/main:flex-wrap";
+export const TITLE_TEXT =
+  "min-w-0 flex-1 @max-[40rem]/main:order-last @max-[40rem]/main:basis-full";
+export const TITLE_ACTION = "shrink-0 @max-[40rem]/main:ml-auto";

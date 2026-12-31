@@ -841,14 +841,19 @@ describe("PluginDetailPage — skills bound to no server", () => {
   });
 
   test("a member, and anyone on a required one, is offered no Remove", async () => {
+    // With no action beside it, the name stays beside the icon on a narrow column.
+    const titleRow = (c: HTMLElement) =>
+      c.getElementsByTagName("h1")[0]?.parentElement?.parentElement?.className;
     plugins = [NOTES];
     mounted = await mount(pagePath(NOTES.id), "member");
     expect(testId(mounted.container, "plugin-remove")).toBeNull();
+    expect(titleRow(mounted.container)).not.toContain("flex-wrap");
     mounted.unmount();
 
     plugins = [{ ...NOTES, required: true }];
     mounted = await mount(pagePath(NOTES.id), "admin");
     expect(testId(mounted.container, "plugin-remove")).toBeNull();
+    expect(titleRow(mounted.container)).not.toContain("flex-wrap");
   });
 
   test("a person removes their own from their identity", async () => {
@@ -858,6 +863,9 @@ describe("PluginDetailPage — skills bound to no server", () => {
     expect(testId(mounted.container, "plugin-owner")?.textContent).toBe(
       "Skills for you, in every workspace",
     );
+    expect(
+      mounted.container.getElementsByTagName("h1")[0]?.parentElement?.parentElement?.className,
+    ).toContain("@max-[40rem]/main:flex-wrap");
     await click(testId(mounted.container, "plugin-remove"));
     await click(button(dialog()!, "Remove"));
     expect(uninstallPlugin).toHaveBeenCalledWith("notes@acme", "person", WS_ID);

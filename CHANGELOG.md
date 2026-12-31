@@ -14,6 +14,8 @@
 
 ### Fixed
 
+- With the chat docked in a narrow window, **Open app** no longer covers a plugin's name on its page.
+- Skill names write product names as their owners do and **DB** in capitals: **GitHub direct**, **DB query**.
 - An app's content policy applies however its HTML is written, and an app's frame navigates only to domains its server declares: other links must open in a new tab ([docs](https://docs.nimblebrain.ai/apps/local-dev/#iframe-sandbox-restrictions)).
 - Links in a task run's result open in a new tab.
 - In a docked chat, a long skill name no longer covers the plugin and token count beside it in the skills line and the **In context** panel.

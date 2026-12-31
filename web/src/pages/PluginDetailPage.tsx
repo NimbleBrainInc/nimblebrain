@@ -42,7 +42,13 @@ import { ToolPermissionsTable } from "../components/connectors/ToolPermissionsTa
 import { UninstallConnectorDialog } from "../components/connectors/UninstallConnectorDialog";
 import { WorkspaceSecretsSection } from "../components/connectors/WorkspaceSecretsSection";
 import { useNotice } from "../components/notices";
-import { SECTION_ACTION, SECTION_ROW } from "../components/plugins/list-parts";
+import {
+  SECTION_ACTION,
+  SECTION_ROW,
+  TITLE_ACTION,
+  TITLE_ROW,
+  TITLE_TEXT,
+} from "../components/plugins/list-parts";
 import { StopUsingDialog } from "../components/plugins/StopUsingDialog";
 import { UsePluginHereDialog } from "../components/plugins/UsePluginHereDialog";
 import { Button } from "../components/ui/button";
@@ -509,16 +515,17 @@ function SkillsPlugin({
   const workspaceName = workspaces.find((w) => w.id === wsId)?.name ?? "this workspace";
   const name = plugin.displayName;
   const address = plugin.address;
+  const removable = canManage && !!address && !plugin.required;
 
   return (
     <div className="space-y-6">
-      <div className="flex items-start gap-4">
+      <div className={removable ? TITLE_ROW : "flex items-start gap-4"}>
         <ConnectorIcon
           name={name}
           iconUrl={plugin.iconUrl}
           className="mt-0.5 h-11 w-11 rounded-sm text-base"
         />
-        <div className="min-w-0 flex-1">
+        <div className={removable ? TITLE_TEXT : "min-w-0 flex-1"}>
           <h1 className="text-2xl font-semibold tracking-tight leading-tight">{name}</h1>
           <p className="mt-1 text-xs text-muted-foreground" data-testid="plugin-owner">
             {mine
@@ -531,12 +538,12 @@ function SkillsPlugin({
             </p>
           )}
         </div>
-        {canManage && address && !plugin.required && (
+        {removable && (
           <Button
             type="button"
             variant="outline"
             size="sm"
-            className="shrink-0"
+            className={TITLE_ACTION}
             data-testid="plugin-remove"
             onClick={() => setConfirmingRemove(true)}
           >
