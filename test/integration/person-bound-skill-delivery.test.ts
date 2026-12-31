@@ -364,9 +364,14 @@ describe("a person's plugin's bound skill", () => {
     const unreadable = "usr_bound_unreadable";
     mkdirSync(join(workDir, "users", unreadable), { recursive: true });
     writeFileSync(join(workDir, "users", unreadable, "permissions.json"), "{ not json");
+    await expect(
+      runtime.getPermissionStore().connectorsGrantedTo(unreadable, granted),
+    ).rejects.toThrow();
 
+    // The read does not fail the run: it gets what a member with no personal
+    // connection gets, the workspace's own.
     expect(
       (await runtime.loadConnectorSkillCandidates(granted, unreadable)).map((c) => c.name),
-    ).toEqual(["notes"]);
+    ).toEqual(await candidateNames(granted, OTHER));
   });
 });

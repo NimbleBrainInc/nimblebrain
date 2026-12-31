@@ -301,6 +301,19 @@ function isMarkdownFile(entry: Dirent): boolean {
 }
 
 /**
+ * One overlay file, or null when it cannot be read as a skill. A file that
+ * throws while parsing (frontmatter that is not YAML) is skipped like one that
+ * parses to nothing, so one bad file never fails a run or a listing.
+ */
+function readOverlay(path: string): Skill | null {
+  try {
+    return parseSkillFile(path, { cap: false });
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Yield each parseable `<server>/<skill>.md` overlay under `connectorSkillsDir`,
  * of the servers in `only` when given.
  */
@@ -311,7 +324,7 @@ function* iterConnectorOverlays(connectorSkillsDir: string, only?: ReadonlySet<s
     for (const entry of safeReadDir(serverDir)) {
       if (!isMarkdownFile(entry)) continue;
       const path = join(serverDir, entry.name);
-      const skill = parseSkillFile(path, { cap: false });
+      const skill = readOverlay(path);
       if (!skill) continue;
       yield { serverName: server.name, path, skill };
     }

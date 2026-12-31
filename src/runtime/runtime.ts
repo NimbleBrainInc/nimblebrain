@@ -7257,11 +7257,12 @@ export class Runtime {
   /**
    * Every skill the given workspace's conversations can activate on demand —
    * the union the skill catalog is projected from: the conversation tiers'
-   * `dynamic` skills, the workspace's `dynamic` connector skills, and its curated
-   * connector overlays. Backs the `nb__use_skill` tool's name validation and
-   * body lookup, resolving through the same workspace-walled loaders the
-   * request path composes with — a skill in another workspace can neither
-   * appear nor be activated here.
+   * `dynamic` skills, the workspace's `dynamic` connector skills, its curated
+   * connector overlays, and `userId`'s own for the personal connections they
+   * granted here. Backs the `nb__use_skill` tool's name validation and body
+   * lookup, resolving through the same workspace-walled loaders the request
+   * path composes with — a skill in another workspace, or of another member,
+   * can neither appear nor be activated here.
    */
   async listActivatableSkills(wsId: string, userId: string | null): Promise<ActivatableSkill[]> {
     const fsCapability = partitionSkillsByRole(

@@ -189,6 +189,27 @@ Confirm the recipient before sending.
   });
 });
 
+describe("an overlay file that cannot be read as a skill", () => {
+  it("is skipped by every reader, and the rest of the store is read", () => {
+    const root = tmp();
+    const good = materializeConnectorSkill({
+      connectorSkillsDir: root,
+      serverName: "gmail",
+      overlayBody: OVERLAY,
+      source: "connector:gmail@v0.2.0",
+      now: "2026-01-01T00:00:00.000Z",
+    });
+    // Frontmatter that is not YAML throws in the parser.
+    writeFileSync(join(root, "gmail", "broken.md"), "---\nname: [unclosed\n---\n\nBody.\n");
+
+    expect(readConnectorSkillCandidates(root).map((c) => c.name)).toEqual(["gmail-usage"]);
+    expect(listConnectorOverlays(root).map((o) => o.path)).toEqual([good!.path]);
+    expect(
+      readPersonalConnectorSkillCandidates(root, ["gmail"], (n) => `my_${n}`).map((c) => c.name),
+    ).toEqual(["my_gmail:gmail-usage"]);
+  });
+});
+
 describe("readPersonalConnectorSkillCandidates", () => {
   const wire = (name: string) => `my_${name}`;
   const overlay = (body: string, affinity = "") => `---

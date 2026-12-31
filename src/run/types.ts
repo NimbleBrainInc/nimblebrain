@@ -540,7 +540,11 @@ export interface RunConfig {
  * conversation history exactly once.
  */
 export interface ConnectorSkillCandidate {
-  /** Skill name — matches the materialized overlay's manifest `name`. */
+  /**
+   * The skill's name in the run: what delivery, the catalog and a mute key on.
+   * A workspace overlay's is its manifest `name`; a personal connection's is
+   * `my_<server>:<skill>` (`personalConnectorSkillName`).
+   */
   name: string;
   /** Manifest `description` — the skill-catalog line for this overlay. */
   description?: string;
