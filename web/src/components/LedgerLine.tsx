@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useChatPlugins } from "../context/ChatPluginsContext";
 import { useWorkspaceContext } from "../context/WorkspaceContext";
 import type { SkillsLoadedContext } from "../hooks/chat-store";
-import { pluginForSkill } from "../lib/plugin-attribution";
+import { pluginForLoadedName, pluginForSkill } from "../lib/plugin-attribution";
 import { skillsPath } from "../lib/plugins";
 import {
   conciseReason,
@@ -41,10 +41,12 @@ export function LedgerLine({ skills }: { skills: SkillsLoadedContext | undefined
   const manageSkillsPath = activeWorkspace ? skillsPath(toSlug(activeWorkspace.id)) : "/";
 
   const verb = count === 1 ? `Using ${entries[0]!.name}` : `Using ${count} skills`;
-  // Only a row that names its publishing server is matched: a row without one
-  // is an authored skill, and its bare name could equal a plugin's skill name.
+  // A row that names its publishing server is matched by server and name. A
+  // row without one is matched only by the exact name a plugin's listing says
+  // its skill loads under: any other is an authored skill, whose bare name
+  // could equal a plugin's skill name.
   const pluginOf = (s: (typeof entries)[number]) =>
-    s.connector ? pluginForSkill(s, plugins) : undefined;
+    s.connector ? pluginForSkill(s, plugins) : pluginForLoadedName(s.name, plugins);
   const headPlugin = count === 1 ? pluginOf(entries[0]!) : undefined;
   // One skill → its (stripped) reason; many → the aggregate token cost.
   const meta =

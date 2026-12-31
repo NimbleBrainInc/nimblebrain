@@ -52,19 +52,30 @@ export interface SkillRef {
 }
 
 /**
+ * The plugin that brings the skill loaded under `name`: the one whose listing
+ * gives that name as a skill's `loadsAs`, which is how a skill bound to none of
+ * its plugin's servers loads. The name is the server's own and names its
+ * plugin, so no authored skill can carry it.
+ */
+export function pluginForLoadedName(name: string, plugins: readonly Plugin[]): Plugin | undefined {
+  return plugins.find((p) => p.skills.some((s) => s.loadsAs !== undefined && s.loadsAs === name));
+}
+
+/**
  * The plugin a skill comes with (`plugins[].skills[]`), or undefined for a
  * skill that belongs to none (an authored one).
  *
  * A published skill is identified by its server and name together, because
  * connectors conventionally name guidance for its job (`usage`) and collide.
  * A skill bound to no server is identified by the name the listing says it
- * loads under (`loadsAs`). Any other bare name with no server can only be a
- * curated overlay, which the catalog names plainly.
+ * loads under (`pluginForLoadedName`). Any other bare name with no server can
+ * only be a curated overlay, which the catalog names plainly.
  */
 export function pluginForSkill(ref: SkillRef, plugins: readonly Plugin[]): Plugin | undefined {
+  const byLoadedName = pluginForLoadedName(ref.name, plugins);
+  if (byLoadedName) return byLoadedName;
   return plugins.find((p) =>
     p.skills.some((s) => {
-      if (s.loadsAs !== undefined && s.loadsAs === ref.name) return true;
       if (ref.connector) return s.serverName === ref.connector && s.name === ref.name;
       if (ref.name.startsWith(CONNECTOR_SKILL_NAME_PREFIX)) {
         return (

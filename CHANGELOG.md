@@ -9,7 +9,7 @@
 ### Changed
 
 - Scheduled task notices in the inbox say in plain words what happened and whose task it is, and link to the run, task or batch ([docs](https://docs.nimblebrain.ai/using/tasks/#notices)).
-- A plugin's skill bound to none of its servers says when it loads, on the Skills page and on its plugin's page, and opens there to its body; the Skills page counts the skills plugins bring and opens on the list that has any ([docs](https://docs.nimblebrain.ai/using/skills/#auditing-what-connectors-contribute)).
+- A plugin's skill bound to none of its servers says when it loads, on the Skills page and on its plugin's page, and opens there to its body, and in chat it carries its plugin's label; the Skills page counts the skills plugins bring and opens on the list that has any ([docs](https://docs.nimblebrain.ai/using/skills/#auditing-what-connectors-contribute)).
 
 ### Fixed
 
