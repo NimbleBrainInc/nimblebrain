@@ -285,12 +285,18 @@ A `<form>` runs its field validation and your `submit` handler. Call `preventDef
 
 Your app's parent window is a small page the host nests the app in, not the web client itself. Post to `window.parent`, as MCP Apps clients do, and expect host messages from it; `window.top` is not the host. The app's base URL and `document.referrer` name that page, so they never reveal what the person has open.
 
-Network requests from the iframe are blocked by default (`connect-src 'none'`), and so is navigating the frame itself to another site; open a link in a new tab instead. If your app needs external API access, declare domains in your manifest:
+Network requests from the iframe are blocked by default (`connect-src 'none'`), and so is navigating the frame itself to another site; open a link in a new tab instead. Images may load from any `https` site. If your app needs more, declare the domains in the `_meta` of its UI resource:
 
 ```json
 {
-  "csp": {
-    "connectDomains": ["https://api.example.com"]
+  "ui": {
+    "csp": {
+      "connectDomains": ["https://api.example.com"],
+      "resourceDomains": ["https://cdn.example.com"],
+      "frameDomains": ["https://embed.example.com"]
+    }
   }
 }
 ```
+
+`connectDomains` covers network requests, `resourceDomains` scripts, styles, images and fonts, and `frameDomains` the pages the app embeds or navigates its frame to.

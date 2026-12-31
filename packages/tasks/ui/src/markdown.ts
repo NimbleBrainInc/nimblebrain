@@ -59,6 +59,17 @@ const ALLOWED_TAGS = [
 const ALLOWED_ATTR = ["href", "title", "align"];
 
 /**
+ * A link to another site opens in a new tab: the host does not let the app's
+ * frame navigate away from the app.
+ */
+function openInNewTab(node: Element): void {
+  if (node.tagName !== "A") return;
+  if (!/^(?:https?:|mailto:|tel:)/i.test(node.getAttribute("href") ?? "")) return;
+  node.setAttribute("target", "_blank");
+  node.setAttribute("rel", "noopener noreferrer");
+}
+
+/**
  * Render a task run's text output to sanitized HTML. The text is
  * produced by an LLM and may include third-party content fetched by
  * tools, so we sanitize before injecting via `dangerouslySetInnerHTML`.
@@ -70,13 +81,20 @@ const ALLOWED_ATTR = ["href", "title", "align"];
  */
 export function renderMarkdown(text: string): string {
   const html = marked.parse(text, { async: false }) as string;
-  return DOMPurify.sanitize(html, {
-    ALLOWED_TAGS,
-    ALLOWED_ATTR,
-    KEEP_CONTENT: true,
-    // `data:` would let an LLM smuggle inline payloads; `javascript:`
-    // and `vbscript:` are the classic XSS vectors. DOMPurify defaults
-    // already restrict these, but pin the contract explicitly.
-    ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|tel:|#|\/[^/])/i,
-  });
+  // Per call: DOMPurify takes a hook only where there is a DOM, and importing
+  // this module does not need one.
+  DOMPurify.addHook("afterSanitizeAttributes", openInNewTab);
+  try {
+    return DOMPurify.sanitize(html, {
+      ALLOWED_TAGS,
+      ALLOWED_ATTR,
+      KEEP_CONTENT: true,
+      // `data:` would let an LLM smuggle inline payloads; `javascript:`
+      // and `vbscript:` are the classic XSS vectors. DOMPurify defaults
+      // already restrict these, but pin the contract explicitly.
+      ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|tel:|#|\/[^/])/i,
+    });
+  } finally {
+    DOMPurify.removeHook("afterSanitizeAttributes", openInNewTab);
+  }
 }

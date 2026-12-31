@@ -126,8 +126,9 @@ export function buildCSP(options?: CreateIframeOptions): string {
     `script-src 'self' 'unsafe-inline'${resourceExtras}`,
     `style-src 'self' 'unsafe-inline'${resourceExtras}`,
     `img-src 'self' data: blob:${options?.remoteImages === false ? "" : " https:"}${resourceExtras}`,
-    // `'self'` matches NOTHING here: the frame is `srcdoc` without
-    // `allow-same-origin`, so it has an opaque origin. Naming the host origin
+    // `'self'` matches NOTHING in the app's document: the frame is `srcdoc` without
+    // `allow-same-origin`, so it has an opaque origin. (In the copy the app inherits
+    // from the frame page, `'self'` is the host.) Naming the host origin
     // explicitly is what lets the app load the `styles.css.fonts` files the
     // host serves. Fonts are inert resources and the host already authors this
     // document, so this grants no reach the frame didn't already have. A

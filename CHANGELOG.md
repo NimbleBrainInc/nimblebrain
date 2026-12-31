@@ -12,7 +12,8 @@
 
 ### Fixed
 
-- An app's view loads from, connects to and navigates to only the domains its server declares, however its HTML is written ([docs](https://docs.nimblebrain.ai/apps/local-dev/#iframe-sandbox-restrictions)).
+- An app's content policy applies however its HTML is written, and an app's frame navigates only to domains its server declares: other links must open in a new tab ([docs](https://docs.nimblebrain.ai/apps/local-dev/#iframe-sandbox-restrictions)).
+- Links in a task run's result open in a new tab.
 - A `<form>` in an app's view works: Save and Enter reach the app's submit handler. The form cannot post anywhere itself ([docs](https://docs.nimblebrain.ai/apps/local-dev/#iframe-sandbox-restrictions)).
 - An inbox item whose link names a record an installed app serves opens that record in the app.
 - The inbox's **Mark all** clears every unread item the filters match, not just the rows loaded, and asks first when that includes items not on screen ([docs](https://docs.nimblebrain.ai/using/notifications/#the-inbox)).
