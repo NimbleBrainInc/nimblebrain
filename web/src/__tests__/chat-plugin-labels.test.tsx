@@ -50,9 +50,15 @@ function plugin(kind: "workspace" | "person", serverName: string, displayName: s
 
 const WORKSPACE_GMAIL: Plugin = {
   ...plugin("workspace", "gmail", "Team Gmail"),
-  skills: [{ name: "drafting", kind: "published", serverName: "gmail" }],
+  skills: [
+    { name: "drafting", kind: "published", serverName: "gmail" },
+    { name: "gmail", kind: "overlay", serverName: "gmail" },
+  ],
 };
-const PERSONAL_GMAIL = plugin("person", "gmail", "My Gmail");
+const PERSONAL_GMAIL: Plugin = {
+  ...plugin("person", "gmail", "My Gmail"),
+  skills: [{ name: "gmail", kind: "overlay", serverName: "gmail" }],
+};
 /** A skill installed on its own: a plugin with no server, whose skill loads from its owner's pool. */
 const NOTES: Plugin = {
   id: "workspace:plugin:notes@acme",
@@ -237,6 +243,58 @@ describe("plugin labels on tool calls", () => {
     ).toEqual([{ name: "Notes", owner: "workspace", yoursTitle: null }]);
     // The skill's own short name is an authored skill's to use.
     expect(await labelsIn(timeline([call("t1", "nb__use_skill", { name: "notes" })]))).toEqual([]);
+  });
+
+  test("a bound skill is the workspace plugin's by its plain name and the caller's own by its my_ source", async () => {
+    const [shared] = await labelsIn(timeline([call("t1", "nb__use_skill", { name: "gmail" })]));
+    expect(shared).toMatchObject({ name: "Team Gmail", owner: "workspace" });
+    const [own] = await labelsIn(
+      timeline([call("t1", "nb__use_skill", { name: "my_gmail:gmail" })]),
+    );
+    expect(own).toMatchObject({ name: "My Gmail", owner: "person" });
+    // A published skill is a workspace connection's, never the caller's own
+    // connection of the same server, which is listed under `my_` only.
+    expect(
+      await labelsIn(timeline([call("t1", "nb__use_skill", { name: "connector:gmail:gmail" })])),
+    ).toEqual([{ name: "Team Gmail", owner: "workspace", yoursTitle: null }]);
+    // A name that names no connection of the caller's is no plugin's.
+    expect(
+      await labelsIn(timeline([call("t1", "nb__use_skill", { name: "my_notes:gmail" })])),
+    ).toEqual([]);
+  });
+
+  test("with only the caller's own plugin listed, a workspace skill's name is no plugin's", async () => {
+    // The workspace's Gmail is not in the listing, so nothing may fall to the
+    // caller's own Gmail, whose overlay shares the server and the skill name.
+    const own = [PERSONAL_GMAIL];
+    for (const name of ["gmail", "connector:gmail:gmail"]) {
+      expect(await labelsIn(timeline([call("t1", "nb__use_skill", { name })]), false, own)).toEqual(
+        [],
+      );
+    }
+    const skills: SkillsLoadedContext = {
+      skills: [
+        {
+          id: "skill://gmail/gmail/SKILL.md",
+          name: "gmail",
+          connector: "gmail",
+          scope: "provided",
+          tokens: 300,
+          loadedBy: "tool_affinity",
+          reason: "tool-affinity matched gmail__*",
+        },
+      ],
+      totalTokens: 300,
+    };
+    expect(await labelsIn(React.createElement(LedgerLine, { skills }), false, own)).toEqual([]);
+    // Its own name still finds it.
+    expect(
+      await labelsIn(
+        timeline([call("t1", "nb__use_skill", { name: "my_gmail:gmail" })]),
+        false,
+        own,
+      ),
+    ).toMatchObject([{ name: "My Gmail", owner: "person" }]);
   });
 });
 

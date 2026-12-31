@@ -108,6 +108,9 @@ const EMPTY_WORKSPACE: LiveWorkspace = { apps: [], skills: [] };
 /** Every conversation lookup the source made, as (workspace, conversation, owner). */
 let lookups: Array<[string, string, string]> = [];
 
+/** Every read of the bound-skill candidates the source made, as (workspace, user). */
+let candidateReads: Array<[string, string | null]> = [];
+
 function makeRuntime(live: LiveWorkspace = EMPTY_WORKSPACE): Runtime {
   const store = stub<ConversationEventStore>({
     load: async (id: string) => stub<Conversation>({ id }),
@@ -122,7 +125,10 @@ function makeRuntime(live: LiveWorkspace = EMPTY_WORKSPACE): Runtime {
     },
     getWorkspaceStore: () => stub<WorkspaceStore>({ get: async () => null }),
     loadConversationSkills: () => live.skills,
-    loadConnectorSkillCandidates: () => [],
+    loadConnectorSkillCandidates: async (wsId: string, userId: string | null) => {
+      candidateReads.push([wsId, userId]);
+      return [];
+    },
     buildAppsList: async () => live.apps,
     promptPrefsFor: async () => ({ displayName: "", timezone: "UTC", locale: "en-US" }),
   });
@@ -142,6 +148,7 @@ function succeeded<T extends object>(result: ToolResult): T {
 
 beforeEach(async () => {
   lookups = [];
+  candidateReads = [];
   workDir = mkdtempSync(join(tmpdir(), "nb-compose-test-"));
   skillPath = join(workDir, "draft-rules.md");
   writeFileSync(skillPath, `---\nname: draft-rules\ndescription: Drafting\n---\n\n${SKILL_BODY}\n`);
@@ -186,6 +193,8 @@ describe("compose__effective_context", () => {
     expect(composed.layers.length).toBeGreaterThan(0);
     expect(composed.text.length).toBeGreaterThan(0);
     expect(composed.runId).toBeUndefined();
+    // The catalog is the caller's: their own granted connections' bound skills are in it.
+    expect(candidateReads).toEqual([[WS_ID, "usr_test"]]);
   });
 
   test("live mode lists an installed app but not a bound skill, which composes at its tool's first call", async () => {

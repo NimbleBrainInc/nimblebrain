@@ -285,7 +285,7 @@ describe("adopting existing installs at boot", () => {
     expect(rt.getLifecycle().getInstance(NOTION_SERVER, WS)).toBeDefined();
     // Its old binding's skills are gone, and nothing binds another.
     expect(existsSync(join(connectorSkillsDir(), NOTION_SERVER))).toBe(false);
-    expect(rt.loadConnectorSkillCandidates(WS)).toEqual([]);
+    expect(await rt.loadConnectorSkillCandidates(WS, null)).toEqual([]);
     expect(rt.listConnectorOverlays(WS)).toEqual([]);
   });
 
@@ -333,7 +333,9 @@ describe("adopting existing installs at boot", () => {
     const ws = await workspaceRecord(rt);
     expect(ws.connectors[0]?.installedBy).toBe("notion@test");
     expect(readdirSync(join(connectorSkillsDir(), NOTION_SERVER))).toEqual(["notion.md"]);
-    expect(rt.loadConnectorSkillCandidates(WS).map((c) => c.name)).toEqual(["notion"]);
+    expect((await rt.loadConnectorSkillCandidates(WS, null)).map((c) => c.name)).toEqual([
+      "notion",
+    ]);
   });
 
   test("two claimants: the connector stays as it was, and both are reported", async () => {

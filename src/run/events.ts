@@ -168,7 +168,7 @@ export const ConnectorSkillInjectedPayload = Type.Object({
   runId: Type.String(),
   /** The connector tool call that triggered the surfacing (e.g. `gmail__send`). */
   toolName: Type.String(),
-  /** The overlay's skill name (matches the materialized manifest `name`). */
+  /** The skill's name in the run (`ConnectorSkillCandidate.name`), not always its manifest's. */
   skillName: Type.String(),
   /** The overlay body (markdown), surfaced verbatim into history. */
   skillBody: Type.String(),

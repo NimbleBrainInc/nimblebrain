@@ -166,9 +166,10 @@ export interface SkillsModel {
   /** The segment's authored skills that match the search, by name. */
   rows: AuthoredSkill[];
   /**
-   * Skills that came with the segment's plugins, reach this workspace and
-   * match the search, by name. A skill bound to a server reaches here only
-   * where its plugin is on; one bound to none goes wherever its owner does.
+   * Skills that came with the segment's plugins and match the search, by
+   * name. The listing gives a plugin only the skills that reach this
+   * workspace (a skill bound to a connection where that connection is on, one
+   * bound to none wherever its owner is), so none is filtered here.
    */
   fromPlugins: PluginSkillRow[];
 }
@@ -179,9 +180,7 @@ export function buildSkillsModel(
   opts: { segment: Segment; query: string },
 ): SkillsModel {
   const terms = searchTerms(opts.query);
-  const brought = plugins
-    .flatMap((plugin) => plugin.skills.map((skill) => ({ skill, plugin })))
-    .filter(({ skill, plugin }) => plugin.granted || !skill.serverName);
+  const brought = plugins.flatMap((plugin) => plugin.skills.map((skill) => ({ skill, plugin })));
   const counts: Record<Segment, number> = { workspace: 0, personal: 0 };
   for (const s of skills) counts[skillSegment(s)] += 1;
   for (const { plugin } of brought) counts[pluginSegment(plugin)] += 1;

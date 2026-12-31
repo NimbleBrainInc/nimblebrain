@@ -70,6 +70,10 @@ import type { InstalledPluginRecord, PluginOwner } from "../plugins/installed/re
 import { textContent } from "../run/content-helpers.ts";
 import type { ToolResult } from "../run/types.ts";
 import type { Runtime } from "../runtime/runtime.ts";
+import {
+  type ConnectorOverlayInfo,
+  listConnectorOverlays,
+} from "../skills/connector-skill-store.ts";
 import { resolveLoadingMechanism } from "../skills/loading.ts";
 import { loadManagedPoolSkills, managedSkillRoots } from "../skills/managed-skills.ts";
 import { canonicalJson } from "../util/jcs.ts";
@@ -858,6 +862,7 @@ async function handleListPlugins(
     workspace: workspace.map((c) => ({ ...c, description: c.catalog?.description })),
     personal: personal.map((c) => ({ ...c, ...deriveConnectorStatus({ state: c.state }) })),
     overlays: ctx.runtime.listConnectorOverlays(wsId),
+    personalOverlays: personalOverlayFacts(ctx, callerId, wsId, personal),
     published,
     workspacePool: poolSkillFacts(ctx, { kind: "workspace", wsId }, workspaceRecords),
     personalPool: poolSkillFacts(ctx, { kind: "person", userId: callerId }, personalRecords),
@@ -873,6 +878,25 @@ async function handleListPlugins(
     structuredContent: output,
     isError: false,
   };
+}
+
+/**
+ * A person's own connections' bound skills as their store holds them. Not read
+ * unless one of their connections is granted to `wsId`: a bound skill is
+ * listed only for a connection granted here.
+ */
+function personalOverlayFacts(
+  ctx: ManageConnectorsContext,
+  userId: string,
+  wsId: string,
+  personal: ReadonlyArray<{ grantedWorkspaces: readonly string[] }>,
+): ConnectorOverlayInfo[] {
+  if (!personal.some((c) => c.grantedWorkspaces.includes(wsId))) return [];
+  const { connectorSkills } = managedSkillRoots(ctx.runtime.getWorkDir(), {
+    kind: "person",
+    userId,
+  });
+  return listConnectorOverlays(connectorSkills);
 }
 
 /**

@@ -9,7 +9,7 @@
 // ---------------------------------------------------------------------------
 
 import { PERSONAL_CONNECTOR_PREFIX } from "../_generated/personal-connector-prefix.ts";
-import type { Plugin } from "../_generated/platform-schemas/plugins";
+import type { Plugin, PluginSkill } from "../_generated/platform-schemas/plugins";
 import {
   appNameFromToolName,
   isPersonalConnectorAppName,
@@ -89,23 +89,51 @@ export function pluginForLoadedName(
  * connectors conventionally name guidance for its job (`usage`) and collide.
  * A skill bound to no server is identified by the name the listing says it
  * loads under (`pluginForLoadedName`). Any other bare name with no server can
- * only be a curated overlay, which the catalog names plainly.
+ * only be a workspace plugin's curated overlay, which the catalog names
+ * plainly. The caller's own plugin's overlay is named
+ * `my_<server>:<name>`, its connection's wire source and its own name
+ * (`personalConnectorSkillName` in `src/skills/connector-skill-store.ts`), so
+ * the owner kind is part of the match, as it is for a tool.
  */
 export function pluginForSkill(ref: SkillRef, plugins: readonly Plugin[]): Plugin | undefined {
   const byLoadedName = pluginForLoadedName(ref.name, plugins, ref.id);
   if (byLoadedName) return byLoadedName;
-  return plugins.find((p) =>
-    p.skills.some((s) => {
-      if (ref.connector) return s.serverName === ref.connector && s.name === ref.name;
-      if (ref.name.startsWith(CONNECTOR_SKILL_NAME_PREFIX)) {
-        return (
-          s.serverName !== undefined &&
-          ref.name === `${CONNECTOR_SKILL_NAME_PREFIX}${s.serverName}:${s.name}`
-        );
-      }
-      return s.kind === "overlay" && s.name === ref.name;
-    }),
-  );
+  const matches = skillMatcher(ref);
+  return plugins.find((p) => p.skills.some((s) => matches(p, s)));
+}
+
+/** Whether a plugin's skill is the one `ref` names, by the form `ref` takes. */
+function skillMatcher(ref: SkillRef): (plugin: Plugin, skill: PluginSkill) => boolean {
+  // A reference that names its server is to a workspace connection's skill: a
+  // person's connection of the same server name is listed under `my_` only.
+  if (ref.connector) {
+    return (p, s) =>
+      p.owner.kind === "workspace" && s.serverName === ref.connector && s.name === ref.name;
+  }
+  if (ref.name.startsWith(CONNECTOR_SKILL_NAME_PREFIX)) {
+    return (p, s) =>
+      p.owner.kind === "workspace" &&
+      s.serverName !== undefined &&
+      ref.name === `${CONNECTOR_SKILL_NAME_PREFIX}${s.serverName}:${s.name}`;
+  }
+  const own = personalOverlay(ref.name);
+  if (own) {
+    return (p, s) =>
+      p.owner.kind === "person" &&
+      s.kind === "overlay" &&
+      s.serverName === own.server &&
+      s.name === own.name;
+  }
+  return (p, s) => p.owner.kind === "workspace" && s.kind === "overlay" && s.name === ref.name;
+}
+
+/** The server and skill a `my_<server>:<name>` overlay name holds, or null for any other name. */
+function personalOverlay(name: string): { server: string; name: string } | null {
+  if (!name.startsWith(PERSONAL_CONNECTOR_PREFIX)) return null;
+  const rest = name.slice(PERSONAL_CONNECTOR_PREFIX.length);
+  const sep = rest.indexOf(":");
+  if (sep <= 0 || sep === rest.length - 1) return null;
+  return { server: rest.slice(0, sep), name: rest.slice(sep + 1) };
 }
 
 /**

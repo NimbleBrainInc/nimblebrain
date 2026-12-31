@@ -16,11 +16,12 @@
 
 import { type Dirent, existsSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { log } from "../observability/log.ts";
 import type { ConnectorSkillCandidate } from "../run/types.ts";
 import { connectorToolAffinity } from "./connector-skills.ts";
 import { parseFrontmatter } from "./frontmatter.ts";
 import { parseSkillFile, parseSkillParts } from "./loader.ts";
-import type { SkillManifest } from "./types.ts";
+import type { Skill, SkillManifest } from "./types.ts";
 import { writeSkill } from "./writer.ts";
 
 /** Workspace subdirectory (sibling of `skills/`) holding materialized overlays. */
@@ -153,17 +154,71 @@ export function readConnectorSkillCandidates(
     // would never dedup (the store drops the empty event). Defense for any
     // empty file that predates the materialize-time guard.
     if (!skill.body.trim()) continue;
-    const affinity = boundAffinity(serverName, skill.manifest.toolAffinity);
+    out.push(candidateOf(skill, boundAffinity(serverName, skill.manifest.toolAffinity)));
+  }
+  return out;
+}
+
+/**
+ * A person's materialized overlays as candidates for one of that person's
+ * runs: those of `granted` alone (the person's connections the run's workspace
+ * is granted), each in the wire form its connection's tools carry in a run.
+ *
+ * A bound skill is guidance for one connection's tools, so it goes where those
+ * tools go. A person's connection reaches a run only as a personal connector,
+ * under a marker that sets its tools apart from a workspace connection of the
+ * same server name; `wire` puts a bare name in that form. It is applied to
+ * each pattern of the skill's tool-affinity, so only the person's own
+ * connection's tools deliver the skill. A pattern outside its server's
+ * namespace binds nothing here.
+ *
+ * The candidate's name is {@link personalConnectorSkillName}: the store's own
+ * key for the file, a connection and a skill name. One name is one delivery,
+ * one catalog line and one mute, so two of a person's connections whose skills
+ * share a name stay two skills, and neither is the workspace's overlay of the
+ * same skill.
+ */
+export function readPersonalConnectorSkillCandidates(
+  connectorSkillsDir: string,
+  granted: readonly string[],
+  wire: (name: string) => string,
+): ConnectorSkillCandidate[] {
+  if (granted.length === 0 || !existsSync(connectorSkillsDir)) return [];
+  const out: ConnectorSkillCandidate[] = [];
+  // Only the granted connections' files are read: an ungranted one's reach no run.
+  for (const { serverName, skill } of iterConnectorOverlays(connectorSkillsDir, new Set(granted))) {
+    if (!skill.body.trim()) continue;
+    const affinity = boundAffinity(serverName, skill.manifest.toolAffinity)
+      .filter((pattern) => pattern.startsWith(`${serverName}__`))
+      .map(wire);
     out.push({
-      name: skill.manifest.name,
-      ...(skill.manifest.description ? { description: skill.manifest.description } : {}),
-      body: skill.body,
-      scope: CONNECTOR_SKILL_SCOPE,
-      toolAffinity: affinity,
-      priority: skill.manifest.priority,
+      ...candidateOf(skill, affinity),
+      name: personalConnectorSkillName(wire(serverName), skill.manifest.name),
     });
   }
   return out;
+}
+
+/**
+ * The name a run gives a personal connection's bound skill:
+ * `<wire source>:<skill>`, as in `my_gmail:drafting`. The wire source is the
+ * connection's own name under the personal marker, which no on-disk skill name
+ * and no workspace source can carry, and neither half holds a `:`.
+ */
+export function personalConnectorSkillName(wireSource: string, skillName: string): string {
+  return `${wireSource}:${skillName}`;
+}
+
+/** One materialized overlay as a candidate bound to `toolAffinity`. */
+function candidateOf(skill: Skill, toolAffinity: string[]): ConnectorSkillCandidate {
+  return {
+    name: skill.manifest.name,
+    ...(skill.manifest.description ? { description: skill.manifest.description } : {}),
+    body: skill.body,
+    scope: CONNECTOR_SKILL_SCOPE,
+    toolAffinity,
+    priority: skill.manifest.priority,
+  };
 }
 
 /**
@@ -246,15 +301,34 @@ function isMarkdownFile(entry: Dirent): boolean {
   return entry.isFile() && entry.name.toLowerCase().endsWith(".md");
 }
 
-/** Yield each parseable `<server>/<skill>.md` overlay under `connectorSkillsDir`. */
-function* iterConnectorOverlays(connectorSkillsDir: string) {
+/**
+ * One overlay file, or null when it cannot be read as a skill. A file that
+ * throws while parsing (frontmatter that is not YAML) is skipped like one that
+ * parses to nothing, so one bad file never fails a run or a listing.
+ */
+function readOverlay(path: string): Skill | null {
+  try {
+    return parseSkillFile(path, { cap: false });
+  } catch (err) {
+    log.warn(
+      `[skill] unreadable overlay ${path} — skipped: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return null;
+  }
+}
+
+/**
+ * Yield each parseable `<server>/<skill>.md` overlay under `connectorSkillsDir`,
+ * of the servers in `only` when given.
+ */
+function* iterConnectorOverlays(connectorSkillsDir: string, only?: ReadonlySet<string>) {
   for (const server of safeReadDir(connectorSkillsDir)) {
-    if (!server.isDirectory()) continue;
+    if (!server.isDirectory() || (only && !only.has(server.name))) continue;
     const serverDir = join(connectorSkillsDir, server.name);
     for (const entry of safeReadDir(serverDir)) {
       if (!isMarkdownFile(entry)) continue;
       const path = join(serverDir, entry.name);
-      const skill = parseSkillFile(path, { cap: false });
+      const skill = readOverlay(path);
       if (!skill) continue;
       yield { serverName: server.name, path, skill };
     }

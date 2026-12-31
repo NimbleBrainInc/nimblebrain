@@ -60,7 +60,10 @@ export interface PersonalConnectorFacts extends ConnectorFacts {
   placements?: readonly PlacementDeclaration[];
 }
 
-/** A skill bound to a workspace connector, as `list_bound_skills` reports it. */
+/**
+ * A skill bound to a connection, as its owner's store or server gives it: a
+ * workspace's as `list_bound_skills` reports it, or the caller's own overlay.
+ */
 export interface BoundSkillFacts {
   server: string;
   name: string;
@@ -105,6 +108,8 @@ export interface PluginListingFacts {
    */
   listedDigests?: ReadonlyMap<string, string>;
   overlays: readonly BoundSkillFacts[];
+  /** The caller's own connections' bound skills, as the caller's store holds them. */
+  personalOverlays?: readonly BoundSkillFacts[];
   published: readonly BoundSkillFacts[];
   /** The workspace's unbound managed skills, from its pool. */
   workspacePool?: readonly PoolSkillFacts[];
@@ -138,16 +143,22 @@ export function projectPlugins(facts: PluginListingFacts): PluginsListOutput {
       apps: g.connectors.flatMap((c) => appsOf(c, facts)),
     }),
   );
-  // A personal connector's bound skills and views are not composed into the
-  // workspace: overlays, published skills and placements are keyed by the
-  // workspace's own connectors, whose server name a personal one may share,
-  // and a run reads bound skills from the workspace's store only. So a
-  // person's plugin lists its unbound skills, which load from its owner's pool
-  // in every workspace they are in, granted here or not. Its apps come from
+  // A personal connector's skills and views are its owner's, never the
+  // workspace's: the workspace's overlays, published skills and placements
+  // are keyed by its own connectors, whose server name a personal one may
+  // share. A person's bound skill is its connection's, as a workspace's is:
+  // the owner's store holds one file per connection and skill name, and a run
+  // delivers it when that connection's tools are used, which is only where the
+  // connection is granted (`Runtime.loadConnectorSkillCandidates`). So it is
+  // listed by connection, from the owner's store, for each connection granted
+  // here. An unbound skill loads from its owner's pool in every workspace they
+  // are in, granted here or not, and the record names it. Its apps come from
   // its own placements, and only where it is granted, since a view of a plugin
   // that does not act here cannot render here. A person's plugin acts here
   // when every connection it has here is granted.
   const personal = grouped(facts.personal, facts.personalRecords ?? [], facts.displays);
+  // A personal connection's published skills reach no run, so none is listed.
+  const personalSkillFacts = { overlays: facts.personalOverlays ?? [], published: [] };
   const personalPlugins = personal.map((g): Plugin => {
     const granted = g.connectors.every((c) => c.grantedWorkspaces.includes(facts.wsId));
     return {
@@ -157,7 +168,12 @@ export function projectPlugins(facts: PluginListingFacts): PluginsListOutput {
       owner: { kind: "person" },
       granted,
       servers: g.connectors.map(serverOf),
-      skills: g.record ? unboundSkills(g.record, facts.personalPool) : [],
+      skills: [
+        ...g.connectors
+          .filter((c) => c.grantedWorkspaces.includes(facts.wsId))
+          .flatMap((c) => skillsOf(c.serverName, personalSkillFacts)),
+        ...(g.record ? unboundSkills(g.record, facts.personalPool) : []),
+      ],
       apps: granted ? g.connectors.flatMap(personalAppsOf) : [],
     };
   });
@@ -261,8 +277,14 @@ export function accountOf(identity: ConnectedAccountIdentity | undefined): Plugi
   return account.email || account.name ? account : null;
 }
 
-/** The skills bound to a workspace connection: its overlays, then what its server publishes. */
-function skillsOf(serverName: string, facts: PluginListingFacts): PluginSkill[] {
+/**
+ * The skills bound to a connection, as its owner's store and server give them:
+ * its overlays, then what its server publishes.
+ */
+function skillsOf(
+  serverName: string,
+  facts: Pick<PluginListingFacts, "overlays" | "published">,
+): PluginSkill[] {
   const kinds = [
     ["overlay", facts.overlays],
     ["published", facts.published],

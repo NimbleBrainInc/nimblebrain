@@ -467,12 +467,15 @@ describe("Skills tab", () => {
         id: "person:slack",
         displayName: "Slack",
         owner: { kind: "person" },
-        skills: [{ name: "slack-threads", kind: "published", serverName: "slack" }],
+        skills: [{ name: "slack-threads", kind: "overlay", serverName: "slack" }],
       }),
       plugin({
         id: "person:granola",
         displayName: "Granola",
         owner: { kind: "person" },
+        // Not every connection of it is on here. The listing sends only what
+        // reaches this workspace: the bound skill of a connection that is on,
+        // and the one bound to no server, which goes where its owner does.
         granted: false,
         skills: [
           { name: "granola-notes", kind: "overlay", serverName: "granola" },
@@ -525,9 +528,11 @@ describe("Skills tab", () => {
           description: "Threads",
           uri: "skill://slack/threads",
           priority: 50,
-          loadingStrategy: "dynamic",
-          mechanism: "tool_affinity",
-          toolAffinity: ["slack__*"],
+          // The workspace's own Slack publishes a skill of the same name that
+          // is always on. It is another connection's, so the row of the
+          // person's Slack below does not take its rule.
+          loadingStrategy: "always",
+          mechanism: "always",
         } as Awaited<ReturnType<typeof ApiClient.listConnectorSkills>>["published"][number],
       ],
     }));
@@ -565,8 +570,11 @@ describe("Skills tab", () => {
     }
 
     await click(segment(mounted.container, "personal"));
-    // A plugin not on here brings only what is bound to none of its servers.
-    expect(names()).toEqual(["meeting-recaps", "slack-threads"]);
+    // Every skill the listing sends is shown, whatever the plugin's own grant says.
+    expect(names()).toEqual(["granola-notes", "meeting-recaps", "slack-threads"]);
+    expect(line(group()!.querySelector('[data-skill-name="granola-notes"]')!)).toBe(
+      "When Granola is used",
+    );
     expect(line(group()!.querySelector('[data-skill-name="meeting-recaps"]')!)).toBe("Granola");
     expect(line(group()!.querySelector('[data-skill-name="slack-threads"]')!)).toBe(
       "When Slack is used",
@@ -620,13 +628,13 @@ describe("Skills tab", () => {
         servers: [],
         skills: [{ name: "notes", kind: "unbound", loading: { mechanism: "on_request" } }],
       }),
-      // Not on here: its server's skill does not reach this workspace.
+      // Not on here: the listing names no bound skill for it, so it adds nothing.
       plugin({
         id: "person:slack",
         displayName: "Slack",
         owner: { kind: "person" },
         granted: false,
-        skills: [{ name: "slack-threads", kind: "published", serverName: "slack" }],
+        skills: [],
       }),
     ];
     mounted = await mount(`/w/${SLUG}/skills`);

@@ -274,9 +274,9 @@ async function composeLive(runtime: Runtime, convId: string): Promise<ComposeRes
       // Filtered like the pool above. The trace exists to show what composed;
       // listing a connector overlay the same turn's prompt dropped is the
       // divergence it is supposed to expose, not produce.
-      connectorCandidates: runtime
-        .loadConnectorSkillCandidates(wsId)
-        .filter((c) => !suppressed.has(c.name)),
+      connectorCandidates: (await runtime.loadConnectorSkillCandidates(wsId, userId)).filter(
+        (c) => !suppressed.has(c.name),
+      ),
     }),
   );
 

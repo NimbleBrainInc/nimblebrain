@@ -197,7 +197,12 @@ function SkillsList({ wsId, slug }: { wsId: string; slug: string }) {
                   row.skill.serverName
                     ? pluginSkillLine(
                         row,
-                        loads.get(loadsKey(row.skill.serverName, row.skill.name)),
+                        // `loads` holds the workspace's own connections' skills. A
+                        // person's connection of the same server name is another
+                        // connection, so its skill never takes a rule from there.
+                        row.plugin.owner.kind === "workspace"
+                          ? loads.get(loadsKey(row.skill.serverName, row.skill.name))
+                          : undefined,
                       )
                     : unboundSkillLine(row, plugins ?? [])
                 }
