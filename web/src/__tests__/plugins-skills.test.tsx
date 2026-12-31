@@ -1,14 +1,15 @@
 // ---------------------------------------------------------------------------
-// Skills — the Skills page, a skill's page, and writing a new one.
+// Skills — the Skills tab of Plugins, a skill's page, and writing a new one.
 //
-// Skills lists the skills people wrote, split Workspace (the workspace's and
+// The tab lists the skills people wrote, split Workspace (the workspace's and
 // the org's, an org skill tagged) | Personal (the viewer's own, each with On
 // here), and beneath them, muted, the skills that came with the segment's
 // plugins, each opening its plugin. A skill's page edits under the server's
 // write rules: a workspace skill needs workspace write, the viewer's own is
 // theirs, an org skill is read-only here. A new skill asks whom it is for, and
-// only a writer may pick everyone. Skill pages under Plugins' old addresses
-// land on the same page under Skills.
+// only a writer may pick everyone. The tab is `plugins/skills`, with a skill's
+// page and the new skill page beneath it; an address under `skills/` lands on
+// the same place under `plugins/skills`.
 // ---------------------------------------------------------------------------
 
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
@@ -148,6 +149,7 @@ const { MemoryRouter, Route, Routes, useLocation } = await import("react-router-
 const { WorkspaceProvider } = await import("../context/WorkspaceContext");
 const { NoticeProvider, NoticeViewport } = await import("../components/notices");
 const { toSlug } = await import("../lib/workspace-slug");
+const { PluginsLayout } = await import("../pages/PluginsLayout");
 const { SkillsPage } = await import("../pages/SkillsPage");
 const { NewSkillPage, SkillPage } = await import("../pages/SkillPage");
 const { OldSkillAddressRedirect } = await import("../pages/PluginsRedirects");
@@ -208,10 +210,13 @@ async function mount(path: string, role: "admin" | "member" = "admin"): Promise<
           <MemoryRouter initialEntries={[path]}>
             <LocationProbe />
             <Routes>
-              <Route path="/w/:slug/skills" element={<SkillsPage />} />
-              <Route path="/w/:slug/skills/new" element={<NewSkillPage />} />
-              <Route path="/w/:slug/skills/:scope/:name" element={<SkillPage />} />
-              <Route path="/w/:slug/plugins/skills/*" element={<OldSkillAddressRedirect />} />
+              <Route element={<PluginsLayout />}>
+                <Route path="/w/:slug/plugins" element={<p>connectors tab</p>} />
+                <Route path="/w/:slug/plugins/skills" element={<SkillsPage />} />
+              </Route>
+              <Route path="/w/:slug/plugins/skills/new" element={<NewSkillPage />} />
+              <Route path="/w/:slug/plugins/skills/:scope/:name" element={<SkillPage />} />
+              <Route path="/w/:slug/skills/*" element={<OldSkillAddressRedirect />} />
               <Route path="/w/:slug/plugins/:pluginRef" element={<p>plugin page</p>} />
             </Routes>
           </MemoryRouter>
@@ -292,7 +297,7 @@ function segment(container: HTMLElement, id: "workspace" | "personal"): HTMLButt
 
 /** Skills, on the Personal segment. */
 async function mountPersonal(): Promise<Mounted> {
-  const m = await mount(`/w/${SLUG}/skills`);
+  const m = await mount(`/w/${SLUG}/plugins/skills`);
   await click(segment(m.container, "personal"));
   return m;
 }
@@ -308,20 +313,26 @@ function plugin(over: Partial<Plugin> & Pick<Plugin, "id" | "displayName" | "own
   };
 }
 
-describe("Skills page", () => {
-  test("is titled Skills, with New skill as its one action", async () => {
-    mounted = await mount(`/w/${SLUG}/skills`);
-    expect(mounted.container.querySelector("h1")?.textContent).toBe("Skills");
+describe("Skills tab", () => {
+  test("is a tab of Plugins, with New skill as its one action", async () => {
+    mounted = await mount(`/w/${SLUG}/plugins/skills`);
+    expect(mounted.container.querySelector("h1")?.textContent).toBe("Plugins");
+    const tabs = [...mounted.container.querySelectorAll('[data-testid="kind-tabs"] a')];
+    expect(tabs.map((t) => [t.textContent, t.getAttribute("href")])).toEqual([
+      ["Connectors", `/w/${SLUG}/plugins`],
+      ["Skills", `/w/${SLUG}/plugins/skills`],
+    ]);
+    expect(tabs.map((t) => t.getAttribute("aria-current"))).toEqual([null, "page"]);
     const header = mounted.container.querySelector('[data-testid="list-page-header"]')!;
     expect([...header.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(
       ["New skill"],
     );
     await click(header.querySelector("button"));
-    expect(location).toBe(`/w/${SLUG}/skills/new`);
+    expect(location).toBe(`/w/${SLUG}/plugins/skills/new`);
   });
 
   test("Workspace lists the workspace's and the org's; Personal the viewer's; none from a plugin", async () => {
-    mounted = await mount(`/w/${SLUG}/skills`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills`);
     expect(segment(mounted.container, "workspace").textContent).toBe("Workspace2");
     expect(segment(mounted.container, "personal").textContent).toBe("Personal1");
     expect(rows(mounted.container)).toEqual(["workspace/house-style", "org/policy"]);
@@ -332,7 +343,7 @@ describe("Skills page", () => {
   });
 
   test("each row says how it loads, and an org skill is tagged", async () => {
-    mounted = await mount(`/w/${SLUG}/skills`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills`);
     const tag = (name: string) =>
       rowFor(mounted!.container, name)?.querySelector('[data-testid="skill-org-tag"]')?.textContent;
     expect(tag("policy")).toBe("Org");
@@ -397,7 +408,7 @@ describe("Skills page", () => {
       }),
       WORKSPACE_SKILL,
     ];
-    mounted = await mount(`/w/${SLUG}/skills`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills`);
     const facts = (name: string) =>
       rowFor(mounted!.container, name)?.querySelector('[data-testid="skill-facts"]')?.textContent;
     expect(facts("asked")).toBeUndefined();
@@ -407,16 +418,16 @@ describe("Skills page", () => {
   });
 
   test("rows link to each skill's page by scope and name", async () => {
-    mounted = await mount(`/w/${SLUG}/skills`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills`);
     const href = (name: string) =>
       rowFor(mounted!.container, name)?.querySelector("a")?.getAttribute("href");
-    expect(href("house-style")).toBe(`/w/${SLUG}/skills/workspace/house-style`);
+    expect(href("house-style")).toBe(`/w/${SLUG}/plugins/skills/workspace/house-style`);
     await click(segment(mounted.container, "personal"));
-    expect(href("my-voice")).toBe(`/w/${SLUG}/skills/user/my-voice`);
+    expect(href("my-voice")).toBe(`/w/${SLUG}/plugins/skills/user/my-voice`);
   });
 
   test("a row has no menu: its link opens the skill, and its › is decorative", async () => {
-    mounted = await mount(`/w/${SLUG}/skills`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills`);
     const r = rowFor(mounted.container, "house-style")!;
     expect(r.querySelectorAll("button")).toHaveLength(0);
     expect(r.querySelector('[aria-haspopup="menu"]')).toBeNull();
@@ -425,14 +436,14 @@ describe("Skills page", () => {
 
   test("a workspace skill named like one of the viewer's own is listed in each segment", async () => {
     skills = [WORKSPACE_SKILL, summary({ name: "house-style", scope: "user" })];
-    mounted = await mount(`/w/${SLUG}/skills`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills`);
     expect(rows(mounted.container)).toEqual(["workspace/house-style"]);
     await click(segment(mounted.container, "personal"));
     expect(rows(mounted.container)).toEqual(["user/house-style"]);
   });
 
   test("search narrows the segment, and says when nothing matches", async () => {
-    mounted = await mount(`/w/${SLUG}/skills`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills`);
     const input = mounted.container.querySelector<HTMLInputElement>('[data-testid="list-search"]')!;
     await type(input, "org policy");
     await settle();
@@ -520,7 +531,7 @@ describe("Skills page", () => {
         } as Awaited<ReturnType<typeof ApiClient.listConnectorSkills>>["published"][number],
       ],
     }));
-    mounted = await mount(`/w/${SLUG}/skills`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills`);
     const group = () =>
       mounted!.container.querySelector<HTMLElement>('[data-testid="skills-from-plugins"]');
     expect(group()?.querySelector("h2")?.textContent).toBe("From your plugins");
@@ -631,12 +642,12 @@ describe("Skills page", () => {
   });
 
   test("with no plugin skills, the group is absent", async () => {
-    mounted = await mount(`/w/${SLUG}/skills`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills`);
     expect(mounted.container.querySelector('[data-testid="skills-from-plugins"]')).toBeNull();
   });
 
   test("on a narrow column the header action is an icon and rows stack their name and facts", async () => {
-    mounted = await mount(`/w/${SLUG}/skills`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills`);
     const action = mounted.container.querySelector('[data-testid="skills-new"]')!;
     expect(action.getAttribute("aria-label")).toBe("New skill");
     expect(action.querySelector("span")?.className).toContain("@max-[40rem]/main:sr-only");
@@ -647,21 +658,32 @@ describe("Skills page", () => {
 });
 
 describe("Old skill addresses", () => {
-  test("a skill's page under Plugins opens under Skills", async () => {
-    mounted = await mount(`/w/${SLUG}/plugins/skills/workspace/house-style`);
-    expect(location).toBe(`/w/${SLUG}/skills/workspace/house-style`);
+  test("the old Skills page opens the Skills tab, keeping its query", async () => {
+    mounted = await mount(`/w/${SLUG}/skills?x=1`);
+    expect(location).toBe(`/w/${SLUG}/plugins/skills?x=1`);
+    expect(rows(mounted.container)).toContain("workspace/house-style");
+  });
+
+  test("a skill's old page opens under Plugins", async () => {
+    mounted = await mount(`/w/${SLUG}/skills/workspace/house-style`);
+    expect(location).toBe(`/w/${SLUG}/plugins/skills/workspace/house-style`);
     expect(mounted.container.textContent).toContain("house-style");
   });
 
-  test("the new skill page under Plugins opens under Skills", async () => {
-    mounted = await mount(`/w/${SLUG}/plugins/skills/new`);
-    expect(location).toBe(`/w/${SLUG}/skills/new`);
+  test("the old new skill page opens under Plugins", async () => {
+    mounted = await mount(`/w/${SLUG}/skills/new`);
+    expect(location).toBe(`/w/${SLUG}/plugins/skills/new`);
+  });
+
+  test("a name's encoded characters stay encoded, so they stay in the name", async () => {
+    mounted = await mount(`/w/${SLUG}/skills/workspace/what%3F%20why`);
+    expect(location).toBe(`/w/${SLUG}/plugins/skills/workspace/what%3F%20why`);
   });
 });
 
 describe("A skill's page", () => {
   test("a workspace admin edits a workspace skill, saving in this workspace", async () => {
-    mounted = await mount(`/w/${SLUG}/skills/workspace/house-style`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills/workspace/house-style`);
     const body = mounted.container.querySelector<HTMLTextAreaElement>("#rule-body");
     expect(body?.value).toBe("Body of house-style");
     expect(button(mounted.container, "Delete skill")).toBeDefined();
@@ -673,7 +695,7 @@ describe("A skill's page", () => {
   });
 
   test("a member reads a workspace skill without editing it", async () => {
-    mounted = await mount(`/w/${SLUG}/skills/workspace/house-style`, "member");
+    mounted = await mount(`/w/${SLUG}/plugins/skills/workspace/house-style`, "member");
     expect(mounted.container.querySelector("#rule-body")).toBeNull();
     expect(mounted.container.querySelector('[data-testid="skill-read-only"]')).not.toBeNull();
     expect(mounted.container.textContent).toContain("Workspace admins can change it.");
@@ -686,7 +708,7 @@ describe("A skill's page", () => {
   });
 
   test("a member edits their own skill, which is written with no workspace", async () => {
-    mounted = await mount(`/w/${SLUG}/skills/user/my-voice`, "member");
+    mounted = await mount(`/w/${SLUG}/plugins/skills/user/my-voice`, "member");
     expect(mounted.container.querySelector("#rule-body")).not.toBeNull();
     await click(mounted.container.querySelector('button[aria-label="Turn off my-voice"]'));
     expect(calls(callToolWithoutWorkspace, "set_status")).toHaveLength(1);
@@ -694,7 +716,7 @@ describe("A skill's page", () => {
   });
 
   test("an org skill is read-only here, even for a workspace admin", async () => {
-    mounted = await mount(`/w/${SLUG}/skills/org/policy`, "admin");
+    mounted = await mount(`/w/${SLUG}/plugins/skills/org/policy`, "admin");
     expect(mounted.container.querySelector("#rule-body")).toBeNull();
     expect(mounted.container.textContent).toContain("Body of policy");
     expect(mounted.container.textContent).toContain("Org admins change it in org settings.");
@@ -703,7 +725,7 @@ describe("A skill's page", () => {
   test("a workspace skill named like one of the viewer's own opens as itself", async () => {
     const mine = summary({ name: "house-style", scope: "user" });
     skills = [WORKSPACE_SKILL, mine];
-    mounted = await mount(`/w/${SLUG}/skills/workspace/house-style`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills/workspace/house-style`);
     expect(mounted.container.querySelector<HTMLTextAreaElement>("#rule-body")?.value).toBe(
       "Body of house-style",
     );
@@ -711,7 +733,7 @@ describe("A skill's page", () => {
   });
 
   test("an edited workspace skill body saves in this workspace when the field is left", async () => {
-    mounted = await mount(`/w/${SLUG}/skills/workspace/house-style`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills/workspace/house-style`);
     await editBody(mounted.container, "Write plainly.");
     const update = calls(callTool, "update")[0];
     expect(update?.[2]).toMatchObject({ id: WORKSPACE_SKILL.id, body: "Write plainly." });
@@ -720,7 +742,7 @@ describe("A skill's page", () => {
   });
 
   test("an edited body of the viewer's own skill saves with no workspace", async () => {
-    mounted = await mount(`/w/${SLUG}/skills/user/my-voice`, "member");
+    mounted = await mount(`/w/${SLUG}/plugins/skills/user/my-voice`, "member");
     await editBody(mounted.container, "Sound like me.");
     const update = calls(callToolWithoutWorkspace, "update")[0];
     expect(update?.[2]).toMatchObject({ id: USER_SKILL.id, body: "Sound like me." });
@@ -729,7 +751,7 @@ describe("A skill's page", () => {
 
   test("a refused body save shows the refusal on the field", async () => {
     refuse = "update";
-    mounted = await mount(`/w/${SLUG}/skills/workspace/house-style`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills/workspace/house-style`);
     await editBody(mounted.container, "Write plainly.");
     const alert = mounted.container.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("Refused update");
@@ -737,27 +759,27 @@ describe("A skill's page", () => {
 
   test("deleting a workspace skill writes in this workspace and returns to Skills", async () => {
     confirmWith(true);
-    mounted = await mount(`/w/${SLUG}/skills/workspace/house-style`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills/workspace/house-style`);
     await click(button(mounted.container, "Delete skill"));
     const del = calls(callTool, "delete")[0];
     expect(del?.[2]).toEqual({ id: WORKSPACE_SKILL.id });
     expect(del?.[3]).toEqual({ workspaceId: WS_ID });
-    expect(location).toBe(`/w/${SLUG}/skills`);
+    expect(location).toBe(`/w/${SLUG}/plugins/skills`);
   });
 
   test("deleting the viewer's own skill writes with no workspace", async () => {
     confirmWith(true);
-    mounted = await mount(`/w/${SLUG}/skills/user/my-voice`, "member");
+    mounted = await mount(`/w/${SLUG}/plugins/skills/user/my-voice`, "member");
     await click(button(mounted.container, "Delete skill"));
     expect(calls(callToolWithoutWorkspace, "delete")[0]?.[2]).toEqual({ id: USER_SKILL.id });
     expect(calls(callTool, "delete")).toHaveLength(0);
-    expect(location).toBe(`/w/${SLUG}/skills`);
+    expect(location).toBe(`/w/${SLUG}/plugins/skills`);
   });
 
   test("a refused delete stays on the skill and says why", async () => {
     confirmWith(true);
     refuse = "delete";
-    const path = `/w/${SLUG}/skills/workspace/house-style`;
+    const path = `/w/${SLUG}/plugins/skills/workspace/house-style`;
     mounted = await mount(path);
     await click(button(mounted.container, "Delete skill"));
     expect(location).toBe(path);
@@ -768,47 +790,47 @@ describe("A skill's page", () => {
 
   test("a delete not confirmed writes nothing", async () => {
     confirmWith(false);
-    mounted = await mount(`/w/${SLUG}/skills/workspace/house-style`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills/workspace/house-style`);
     await click(button(mounted.container, "Delete skill"));
     expect(calls(callTool, "delete")).toHaveLength(0);
   });
 
   test("a skill that came with a plugin has no page here", async () => {
-    mounted = await mount(`/w/${SLUG}/skills/provided/authoring-guide`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills/provided/authoring-guide`);
     expect(mounted.container.textContent).toContain("This skill is not in this workspace.");
   });
 });
 
 describe("Writing a skill", () => {
   test("Cancel returns to Skills", async () => {
-    mounted = await mount(`/w/${SLUG}/skills/new`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills/new`);
     await click(button(mounted.container, "Cancel"));
-    expect(location).toBe(`/w/${SLUG}/skills`);
+    expect(location).toBe(`/w/${SLUG}/plugins/skills`);
   });
 
   test("Just me writes a skill of the viewer's own, with no workspace", async () => {
-    mounted = await mount(`/w/${SLUG}/skills/new`, "admin");
+    mounted = await mount(`/w/${SLUG}/plugins/skills/new`, "admin");
     await fillNewSkill(mounted.container);
     await click(button(mounted.container, "Create"));
     const create = calls(callToolWithoutWorkspace, "create")[0];
     expect((create?.[2] as { scope: string } | undefined)?.scope).toBe("user");
     expect(calls(callTool, "create")).toHaveLength(0);
-    expect(location).toBe(`/w/${SLUG}/skills/user/release-notes`);
+    expect(location).toBe(`/w/${SLUG}/plugins/skills/user/release-notes`);
   });
 
   test("Everyone here writes a workspace skill in this workspace", async () => {
-    mounted = await mount(`/w/${SLUG}/skills/new`, "admin");
+    mounted = await mount(`/w/${SLUG}/plugins/skills/new`, "admin");
     await click(mounted.container.querySelector('input[value="workspace"]'));
     await fillNewSkill(mounted.container);
     await click(button(mounted.container, "Create"));
     const create = calls(callTool, "create")[0];
     expect((create?.[2] as { scope: string } | undefined)?.scope).toBe("workspace");
     expect(create?.[3]).toEqual({ workspaceId: WS_ID });
-    expect(location).toBe(`/w/${SLUG}/skills/workspace/release-notes`);
+    expect(location).toBe(`/w/${SLUG}/plugins/skills/workspace/release-notes`);
   });
 
   test("a member is not offered Everyone here", async () => {
-    mounted = await mount(`/w/${SLUG}/skills/new`, "member");
+    mounted = await mount(`/w/${SLUG}/plugins/skills/new`, "member");
     expect(mounted.container.querySelector('input[value="workspace"]')).toBeNull();
     expect(mounted.container.textContent).toContain(
       "A workspace admin can write a skill for everyone in Helix.",
@@ -826,7 +848,7 @@ describe("On here", () => {
     rowFor(scope, name)?.querySelector('[data-testid="skill-state"]')?.textContent;
 
   test("only the viewer's own skills carry it, named for the skill", async () => {
-    mounted = await mount(`/w/${SLUG}/skills`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills`);
     expect(onHere(mounted.container, "house-style")).toBeNull();
     expect(onHere(mounted.container, "policy")).toBeNull();
     await click(segment(mounted.container, "personal"));
@@ -897,7 +919,7 @@ describe("On here", () => {
   });
 
   test("the viewer's own skill's page offers it, with the hint", async () => {
-    mounted = await mount(`/w/${SLUG}/skills/user/my-voice`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills/user/my-voice`);
     const here = mounted.container.querySelector<HTMLElement>('[data-testid="skill-here"]')!;
     expect(here.textContent).toContain(
       "Your skills apply in every workspace unless you turn one off here.",
@@ -909,7 +931,7 @@ describe("On here", () => {
 
   test("a disabled skill's page says Disabled where the switch would be", async () => {
     skills = [{ ...USER_SKILL, status: "disabled" }];
-    mounted = await mount(`/w/${SLUG}/skills/user/my-voice`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills/user/my-voice`);
     const here = mounted.container.querySelector<HTMLElement>('[data-testid="skill-here"]')!;
     expect(here.querySelector('[data-testid="skill-state"]')?.textContent).toBe("Disabled");
     expect(here.textContent).toContain("Turn the skill on first.");
@@ -918,7 +940,7 @@ describe("On here", () => {
 
   test("a skill's page names the plugin a pattern reaches, and keeps the default sentence", async () => {
     plugins = [plugin({ id: "workspace:docs", displayName: "Docs", owner: { kind: "workspace" } })];
-    mounted = await mount(`/w/${SLUG}/skills/user/my-voice`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills/user/my-voice`);
     const line = () =>
       mounted!.container.querySelector('[data-testid="skill-mechanism"]')?.textContent;
     expect(line()).toBe("When Docs is used");
@@ -931,15 +953,15 @@ describe("On here", () => {
         loading: { mechanism: "on_request" },
       }),
     ];
-    mounted = await mount(`/w/${SLUG}/skills/user/asked`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills/user/asked`);
     expect(line()).toBe("When the agent asks for it");
   });
 
   test("a workspace or org skill's page does not", async () => {
-    mounted = await mount(`/w/${SLUG}/skills/workspace/house-style`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills/workspace/house-style`);
     expect(mounted.container.querySelector('[data-testid="skill-here"]')).toBeNull();
     mounted.unmount();
-    mounted = await mount(`/w/${SLUG}/skills/org/policy`);
+    mounted = await mount(`/w/${SLUG}/plugins/skills/org/policy`);
     expect(mounted.container.querySelector('[data-testid="skill-here"]')).toBeNull();
   });
 });

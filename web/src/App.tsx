@@ -74,6 +74,7 @@ import { NotFoundPage, WorkspaceNotFoundPage } from "./pages/NotFoundPage";
 import { NotificationsPage } from "./pages/NotificationsPage";
 import { ConnectorPageRedirect, PluginDetailPage } from "./pages/PluginDetailPage";
 import { PluginsBrowsePage } from "./pages/PluginsBrowsePage";
+import { PluginsLayout } from "./pages/PluginsLayout";
 import { PluginsPage } from "./pages/PluginsPage";
 import {
   OldSkillAddressRedirect,
@@ -509,20 +510,22 @@ function AuthenticatedAppContent({
                   workspace rather than to any connector, and no connector may
                   claim, reorder, or replace it. */}
               <Route path="notifications" element={<NotificationsPage />} />
-              {/* The plugins installed here (the workspace's and the viewer's
-                  own), and the directory to add more. */}
-              <Route path="plugins" element={<PluginsPage />} />
+              {/* What is installed here, the workspace's and the viewer's own, by
+                  kind: Connectors and Skills, two tabs of one page. */}
+              <Route element={<PluginsLayout />}>
+                <Route path="plugins" element={<PluginsPage />} />
+                <Route path="plugins/skills" element={<SkillsPage />} />
+              </Route>
               {/* The directory, and one entry's page before install. One route,
                   so moving between them keeps the directory's loaded listing. */}
               <Route path="plugins/browse/*" element={<PluginsBrowsePage />} />
               {/* One plugin: how it is configured, whose account it uses, where it is used. */}
               <Route path="plugins/:pluginRef" element={<PluginDetailPage />} />
-              {/* What the agent is taught here, a skill someone wrote, and a new one. */}
-              <Route path="skills" element={<SkillsPage />} />
-              <Route path="skills/new" element={<NewSkillPage />} />
-              <Route path="skills/:scope/:name" element={<SkillPage />} />
-              {/* Skills were under Plugins; their old addresses land on Skills. */}
-              <Route path="plugins/skills/*" element={<OldSkillAddressRedirect />} />
+              {/* A skill someone wrote, and a new one. */}
+              <Route path="plugins/skills/new" element={<NewSkillPage />} />
+              <Route path="plugins/skills/:scope/:name" element={<SkillPage />} />
+              {/* Skills had its own page; its addresses land on the tab. */}
+              <Route path="skills/*" element={<OldSkillAddressRedirect />} />
               {/* Workspace settings — General/Members/MCP/Notifications/Webhooks. */}
               <Route path="settings" element={<WorkspaceSettingsPage />}>
                 <Route
@@ -531,7 +534,7 @@ function AuthenticatedAppContent({
                 />
                 <Route path="general" element={<WorkspaceGeneralTab />} />
                 <Route path="members" element={<WorkspaceMembersTab />} />
-                {/* Connectors are managed on Plugins and skills on Skills; these keep old
+                {/* Connectors and skills are managed on Plugins; these keep old
                     links, bookmarks and sign-in callbacks working. The
                     connector address also resolves a server name to its
                     plugin's page (`connectorSettingsPath`). */}
@@ -564,7 +567,7 @@ function AuthenticatedAppContent({
 
             {/* Profile — top-level, identity-bound. Tabbed surface
                 following the /org/* pattern. A person's own plugins and
-                skills are on each workspace's Plugins and Skills pages; the
+                skills are on each workspace's Plugins page; the
                 old addresses go there, and a sign-in callback that returns
                 to one keeps its query. */}
             <Route path="/profile" element={<ProfilePage />}>

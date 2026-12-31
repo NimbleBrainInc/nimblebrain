@@ -9,7 +9,7 @@ describe("shell tour steps", () => {
     expect(steps.at(-1)?.anchor).toBe("ask");
   });
 
-  test("stay short: four stops after the welcome, the catalog on Browse plugins and skills on Skills", () => {
+  test("stay short: four stops after the welcome, the catalog on Browse plugins and skills on the Skills tab", () => {
     const steps = stepsFor(false);
     expect(steps.length).toBe(5);
     expect(steps.find((s) => s.anchor === "catalog")?.page).toBe("browse");

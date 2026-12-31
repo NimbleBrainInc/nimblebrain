@@ -218,6 +218,19 @@ describe("ContextInspectorPage", () => {
     expect(text).toContain("You are a helpful assistant powered by NimbleBrain.");
   });
 
+  test("Manage skills opens the Skills tab of the workspace's Plugins", async () => {
+    const { container } = renderPage();
+    await waitFor(() =>
+      expect(container.textContent).toContain(
+        "You are a helpful assistant powered by NimbleBrain.",
+      ),
+    );
+    const link = Array.from(container.getElementsByTagName("a")).find((a) =>
+      a.textContent?.includes("Manage skills"),
+    );
+    expect(link?.getAttribute("href")).toBe("/w/000d299235755008/plugins/skills");
+  });
+
   test("expands a layer to its composed body, and collapses on a second click", async () => {
     const { container } = renderPage();
     await waitFor(() => expect(container.textContent).toContain("User context skill"));

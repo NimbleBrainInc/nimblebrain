@@ -192,13 +192,13 @@ describe("actionsSource", () => {
     expect(calls.navigate).toEqual(["/w/003eba8844413cd9/settings"]);
   });
 
-  test("Plugins, Browse plugins, Skills and New skill each open their page", () => {
+  test("Plugins, Browse plugins, Skills and New skill each open their place under Plugins", () => {
     const ctx = { ...baseCtx, activeWorkspaceSlug: "003eba8844413cd9" };
     const routes: Record<string, string> = {
       "action:plugins": "/w/003eba8844413cd9/plugins",
       "action:browse-plugins": "/w/003eba8844413cd9/plugins/browse",
-      "action:skills": "/w/003eba8844413cd9/skills",
-      "action:new-skill": "/w/003eba8844413cd9/skills/new",
+      "action:skills": "/w/003eba8844413cd9/plugins/skills",
+      "action:new-skill": "/w/003eba8844413cd9/plugins/skills/new",
     };
     const items = actionsSource.getItems("", ctx);
     for (const [id, path] of Object.entries(routes)) {

@@ -1,13 +1,9 @@
-import { Plus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import type { Plugin } from "../_generated/platform-schemas/plugins";
 import { listConnectorSkills, listPlugins } from "../api/client";
 import {
-  HEADER_ACTION,
-  HEADER_ACTION_LABEL,
   ListEmpty,
-  ListPageHeader,
   ROW_LINK,
   ROW_TEXT,
   RowChevron,
@@ -15,7 +11,6 @@ import {
 } from "../components/plugins/list-parts";
 import { SkillHereSwitch } from "../components/plugins/SkillHereSwitch";
 import { Badge } from "../components/ui/badge";
-import { Button } from "../components/ui/button";
 import { useWorkspaceContext } from "../context/WorkspaceContext";
 import { type AuthoredSkill, listAuthoredSkills } from "../lib/authored-skills";
 import {
@@ -24,14 +19,17 @@ import {
   type PluginSkillRow,
   type Segment,
 } from "../lib/plugin-lists";
-import { newSkillPath, pluginPath, skillPath } from "../lib/plugins";
+import { pluginPath, skillPath } from "../lib/plugins";
 import { type SkillMechanismInput, skillLoadsText, whenUsedText } from "../lib/skill-display";
 import { cn } from "../lib/utils";
 import { toWsId } from "../lib/workspace-slug";
+import { usePluginsList } from "./PluginsLayout";
 import { InlineError } from "./settings/components";
 
 /**
- * Skills — what the agent is taught in this workspace, at `/w/:slug/skills`.
+ * Skills — what the agent is taught in this workspace, the second tab of
+ * Plugins at `/w/:slug/plugins/skills` (`PluginsLayout`, which holds the title,
+ * the tabs and New skill).
  *
  * **Workspace** lists the skills that apply to everyone here: the workspace's
  * and the org's (an org skill is tagged, and changed in org settings).
@@ -40,38 +38,11 @@ import { InlineError } from "./settings/components";
  * lists the skills that came with the segment's plugins acting here; each opens
  * its plugin's page, where it is read. New skill writes one, for the viewer
  * alone or everyone here.
- *
- * One column, because this renders in the main area beside the docked chat
- * (`web/DESIGN.md`).
  */
 export function SkillsPage() {
   const { slug = "" } = useParams<{ slug: string }>();
   const wsId = toWsId(slug);
-  const navigate = useNavigate();
-  return (
-    <div className="h-full overflow-y-auto">
-      <div className="max-w-4xl mx-auto px-(--page-gutter) py-6 space-y-5">
-        <ListPageHeader
-          title="Skills"
-          action={
-            <Button
-              type="button"
-              size="sm"
-              className={HEADER_ACTION}
-              aria-label="New skill"
-              onClick={() => navigate(newSkillPath(slug))}
-              data-testid="skills-new"
-              data-tour="skills"
-            >
-              <Plus aria-hidden />
-              <span className={HEADER_ACTION_LABEL}>New skill</span>
-            </Button>
-          }
-        />
-        <SkillsList key={wsId} wsId={wsId} slug={slug} />
-      </div>
-    </div>
-  );
+  return <SkillsList key={wsId} wsId={wsId} slug={slug} />;
 }
 
 /** How a plugin's skill loads, keyed by server and name. */
@@ -86,7 +57,7 @@ function SkillsList({ wsId, slug }: { wsId: string; slug: string }) {
   const [loads, setLoads] = useState<LoadsByKey>(new Map());
   const [error, setError] = useState<string | null>(null);
   const [pluginsError, setPluginsError] = useState<string | null>(null);
-  const [chosenSegment, setChosenSegment] = useState<Segment | null>(null);
+  const { chosenSegment, setChosenSegment } = usePluginsList();
   const [query, setQuery] = useState("");
 
   useEffect(() => {

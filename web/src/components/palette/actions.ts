@@ -139,7 +139,7 @@ export const ACTIONS: ActionDef[] = [
     icon: "GraduationCap",
     available: hasWorkspace,
     run: (run, ctx) => {
-      run.navigate(`/w/${ctx.activeWorkspaceSlug}/skills`);
+      run.navigate(`/w/${ctx.activeWorkspaceSlug}/plugins/skills`);
       run.closePalette();
     },
   },
@@ -150,7 +150,7 @@ export const ACTIONS: ActionDef[] = [
     icon: "Plus",
     available: hasWorkspace,
     run: (run, ctx) => {
-      run.navigate(`/w/${ctx.activeWorkspaceSlug}/skills/new`);
+      run.navigate(`/w/${ctx.activeWorkspaceSlug}/plugins/skills/new`);
       run.closePalette();
     },
   },
