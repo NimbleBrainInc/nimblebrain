@@ -26,7 +26,8 @@ describe("skillProvenanceLabel", () => {
   // and nothing else. In the ledger that tier can only be a connector's own
   // guidance, so it reads "connector" rather than the stored tier name.
   test("falls back to the tier, which reads `connector` for the provided tier", () => {
-    expect(skillProvenanceLabel({ scope: "provided" })).toBe("connector");
+    // A plugin's skill that names no connector is a plugin's, never a connector's.
+    expect(skillProvenanceLabel({ scope: "provided" })).toBe("plugin");
     expect(skillProvenanceLabel({ scope: "org" })).toBe("org");
     expect(skillProvenanceLabel({ scope: "workspace" })).toBe("workspace");
     expect(skillProvenanceLabel({ scope: "user" })).toBe("user");

@@ -268,17 +268,20 @@ export const SCOPE_CLASS: ScopeMap = {
  *
  * The wire value names the tier a skill is stored in (ADR-0034); the label
  * names what that tier means on THIS surface. In the ledger, `provided` can
- * only be a connector's own guidance — the platform's vendored skills are
+ * only be a skill that came with a plugin — the platform's vendored skills are
  * excluded from the event upstream, by `collectLoadedSkills` — so it reads
- * "connector". Settings → Skills reads the same value where it CAN be the
- * built-in authoring guide, and labels it "System". The map is per-surface for
- * that reason, not because either label is the wire value's real name.
+ * "plugin". A skill one of the plugin's connectors publishes records that
+ * connector and is named by it (`skillProvenanceLabel`); the label is what is
+ * left for a skill bound to none of them, which has no connector to name.
+ * Settings → Skills reads the same value where it CAN be the built-in authoring
+ * guide, and labels it "System". The map is per-surface for that reason, not
+ * because either label is the wire value's real name.
  */
 export const SCOPE_LABEL: ScopeMap = {
   org: "org",
   workspace: "workspace",
   user: "user",
-  provided: "connector",
+  provided: "plugin",
 } satisfies Record<SkillScope, string>;
 
 /** The subset of a ledger skill that identifies where it came from. */

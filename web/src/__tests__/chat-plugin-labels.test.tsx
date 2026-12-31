@@ -353,6 +353,47 @@ describe("plugin labels on loaded skills", () => {
     ).toEqual([]);
   });
 
+  test("a row whose plugin is not listed reads as a plugin's skill, not a connector's", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+    const skills: SkillsLoadedContext = {
+      skills: [
+        {
+          id: "/work/users/pat/plugin-skills/gone@acme/notes.md",
+          name: "plugin:gone@acme:notes",
+          scope: "provided",
+          tokens: 120,
+          loadedBy: "always",
+          reason: "always-on",
+        },
+      ],
+      totalTokens: 120,
+    };
+    await act(async () => {
+      root.render(
+        React.createElement(
+          ChatPluginsContext.Provider,
+          { value: PLUGINS },
+          React.createElement(MemoryRouter, null, React.createElement(LedgerLine, { skills })),
+        ),
+      );
+    });
+    await act(async () => {
+      (byClass(container, "disclosure__head")[0] as HTMLElement).dispatchEvent(
+        new MouseEvent("click", { bubbles: true }),
+      );
+    });
+    expect(byClass(container, "plugin-label")).toEqual([]);
+    expect(byClass(container, "ledger-line__scope").map((el) => el.textContent)).toEqual([
+      "plugin",
+    ]);
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
   test("an authored skill has no plugin label", async () => {
     const skills: SkillsLoadedContext = {
       skills: [
