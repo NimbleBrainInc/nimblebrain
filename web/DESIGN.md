@@ -32,6 +32,13 @@ Three faces, each with one job:
 Chat is the one surface in the product built for **reading**, which is why the
 serif appears there and only there. A serif anywhere else reads as decoration.
 
+## Names are for readers
+
+Show an identifier as words: a skill's name goes through `skillDisplayName`
+(`src/lib/skill-name.ts`), so `meeting-recaps` reads "Meeting recaps". Links,
+lookups and tool calls keep the stored name. The raw form shows only where
+someone needs it exactly, such as an editor or a call's input.
+
 ## The opacity ramp
 
 The canonical opacity modifiers for colour utilities (the `/N` suffix on `text-`,
