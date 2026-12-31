@@ -414,7 +414,7 @@ A batch runs one task over many inputs: one run per item, under one concurrency 
 
 </Steps>
 
-A batch that pauses on its own (budget or stop rule) raises a [notice](#notices). Like every notice, it names no task, rule, input, or deliverable: only the batch's id, why it paused, and its counts. A batch item's deliverable that fails its schema raises no notice of its own; the stop rule and **Re-run failed** take its place.
+A batch that pauses on its own (budget or stop rule) raises a [notice](#notices). Like every notice, it names no task, rule, input, or deliverable: only why it paused and its counts. A batch item's deliverable that fails its schema raises no notice of its own; the stop rule and **Re-run failed** take its place.
 
 ### Following and controlling a batch
 
