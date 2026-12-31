@@ -754,6 +754,28 @@ describe("PluginDetailPage — skills bound to no server", () => {
     }
   });
 
+  test("a skill named like an object's own property opens like any other", async () => {
+    plugins = [
+      {
+        ...NOTES,
+        skills: [
+          {
+            name: "constructor",
+            kind: "unbound",
+            id: "/work/plugin-skills/notes@acme/constructor.md",
+            loadsAs: "plugin:notes@acme:constructor",
+            loading: { mechanism: "on_request" },
+          },
+        ],
+      },
+    ];
+    mounted = await mount(pagePath(NOTES.id));
+    const row = testId(mounted.container, "plugin-own-skill")!;
+    await click(row.querySelector("button"));
+    await settle();
+    expect(row.textContent).toContain("Body of /work/plugin-skills/notes@acme/constructor.md");
+  });
+
   test("a body longer than the platform delivers says so in place of a token cost", async () => {
     plugins = [
       {

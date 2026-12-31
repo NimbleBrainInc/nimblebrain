@@ -60,21 +60,25 @@ export interface SkillRef {
  * plugin, so no authored skill can carry it.
  *
  * The name carries no owner, so a plugin installed both for the workspace and
- * by the viewer lists it twice. The file that loaded (`id`, which the listing
- * gives each skill) says which; with none, it is the viewer's own, since a
- * person's skill loads in place of a workspace's of the same name.
+ * by the viewer lists it twice. A reference that says which file loaded (`id`,
+ * which the listing gives each skill) is matched by that file and nothing
+ * else: a file no listed plugin brings now came with one since removed, and is
+ * unlabeled like any other miss. A reference with no file is the viewer's own
+ * copy, since a person's skill loads in place of a workspace's of the same
+ * name.
  */
 export function pluginForLoadedName(
   name: string,
   plugins: readonly Plugin[],
   id?: string,
 ): Plugin | undefined {
-  const brought = (p: Plugin) =>
-    p.skills.filter((s) => s.loadsAs !== undefined && s.loadsAs === name);
-  const matches = plugins.filter((p) => brought(p).length > 0);
-  if (matches.length <= 1) return matches[0];
-  const byFile = id ? matches.find((p) => brought(p).some((s) => s.id === id)) : undefined;
-  return byFile ?? matches.find((p) => p.owner.kind === "person") ?? matches[0];
+  const brings = (p: Plugin, file?: string) =>
+    p.skills.some(
+      (s) => s.loadsAs !== undefined && s.loadsAs === name && (file === undefined || s.id === file),
+    );
+  if (id !== undefined) return plugins.find((p) => brings(p, id));
+  const matches = plugins.filter((p) => brings(p));
+  return matches.find((p) => p.owner.kind === "person") ?? matches[0];
 }
 
 /**

@@ -123,10 +123,11 @@ export function useSkillBodies<R>(
   read: (row: R) => Promise<SkillBody>,
 ): { openKey: string | null; body: BodyState | undefined; toggle: (key: string) => void } {
   const [openKey, setOpenKey] = useState<string | null>(null);
-  // Each body with the listing it was read under.
+  // Each body with the listing it was read under. A Map, since a key is a
+  // skill's name and a plain object would answer `constructor` with its own.
   const [bodies, setBodies] = useState<
-    Record<string, { state: BodyState; readFor: readonly R[] | null }>
-  >({});
+    ReadonlyMap<string, { state: BodyState; readFor: readonly R[] | null }>
+  >(new Map());
   // The caller's functions are new each render; the read uses the latest.
   const fns = useRef({ keyOf, read });
   fns.current = { keyOf, read };
@@ -135,7 +136,7 @@ export function useSkillBodies<R>(
     () => rows?.find((r) => fns.current.keyOf(r) === openKey) ?? null,
     [rows, openKey],
   );
-  const held = openKey ? bodies[openKey] : undefined;
+  const held = openKey ? bodies.get(openKey) : undefined;
   const current = held?.state.status === "ok" && held.readFor === rows;
 
   useEffect(() => {
@@ -143,12 +144,12 @@ export function useSkillBodies<R>(
     let cancelled = false;
     const key = openKey;
     const settle = (state: BodyState) => {
-      if (!cancelled) setBodies((prev) => ({ ...prev, [key]: { state, readFor: rows } }));
+      if (!cancelled) setBodies((prev) => new Map(prev).set(key, { state, readFor: rows }));
     };
     setBodies((prev) =>
-      prev[key]?.state.status === "ok"
+      prev.get(key)?.state.status === "ok"
         ? prev
-        : { ...prev, [key]: { state: { status: "loading" }, readFor: rows } },
+        : new Map(prev).set(key, { state: { status: "loading" }, readFor: rows }),
     );
     fns.current
       .read(openRow)

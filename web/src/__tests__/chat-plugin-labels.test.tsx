@@ -61,7 +61,14 @@ const NOTES: Plugin = {
   owner: { kind: "workspace" },
   granted: true,
   servers: [],
-  skills: [{ name: "notes", kind: "unbound", loadsAs: "plugin:notes@acme:notes" }],
+  skills: [
+    {
+      name: "notes",
+      kind: "unbound",
+      loadsAs: "plugin:notes@acme:notes",
+      id: "/work/plugin-skills/notes@acme/notes.md",
+    },
+  ],
   apps: [],
 };
 const PLUGINS: Plugin[] = [WORKSPACE_GMAIL, PERSONAL_GMAIL, NOTES];
@@ -337,6 +344,13 @@ describe("plugin labels on loaded skills", () => {
     expect(
       await owners(timeline([call("t1", "nb__use_skill", { name: "plugin:notes@acme:notes" })])),
     ).toEqual(["person"]);
+
+    // The viewer has since removed their copy: a row that recorded its file is
+    // not handed to the workspace's plugin, which brought another file.
+    const removed = { skills: [row(mine.skills[0]?.id ?? "")], totalTokens: 120 };
+    expect(
+      await labelsIn(React.createElement(LedgerLine, { skills: removed }), false, [theirs]),
+    ).toEqual([]);
   });
 
   test("an authored skill has no plugin label", async () => {
