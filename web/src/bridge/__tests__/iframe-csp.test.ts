@@ -10,19 +10,6 @@ describe("buildCSP", () => {
     expect(csp).toContain("default-src 'none'");
   });
 
-  it("refuses every form target, whatever domains the server declares", () => {
-    const declared = ["https://api.example.com"];
-    const csp = buildCSP({
-      connectDomains: declared,
-      resourceDomains: declared,
-      frameDomains: declared,
-      baseUriDomains: declared,
-    });
-    expect(csp.split("; ").filter((d) => d.startsWith("form-action"))).toEqual([
-      "form-action 'none'",
-    ]);
-  });
-
   it("lets a frame load an https image unless remoteImages is false", () => {
     expect(buildCSP()).toContain("img-src 'self' data: blob: https:;");
     expect(buildCSP({ remoteImages: true })).toContain("img-src 'self' data: blob: https:;");

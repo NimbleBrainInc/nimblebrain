@@ -21,10 +21,17 @@ describe("createAppIframe sandbox", () => {
 
   // Without allow-forms the browser drops a submit before the app's handler runs, so
   // Save does nothing. With it, only form-action keeps the form's data in the frame.
-  test("grants allow-forms, and the app's own CSP refuses every form target", () => {
-    const { app } = loadAppFrame(createAppIframe("<p>hi</p>", "test-app"), { postMessage() {} });
+  // The host's own page carries that rule and the app's frame inherits it.
+  test("grants allow-forms, and the frame page refuses every form target", async () => {
     expect(sandboxTokens()).toContain("allow-forms");
-    expect(app.getAttribute("srcdoc")).toContain("form-action 'none'");
+    const policies: (string | null)[] = [];
+    const page = await Bun.file(`${import.meta.dir}/../../../public${APP_FRAME_PATH}`).text();
+    new HTMLRewriter()
+      .on('head > meta[http-equiv="Content-Security-Policy"]', {
+        element: (meta) => void policies.push(meta.getAttribute("content")),
+      })
+      .transform(page);
+    expect(policies).toEqual(["form-action 'none'"]);
   });
 });
 

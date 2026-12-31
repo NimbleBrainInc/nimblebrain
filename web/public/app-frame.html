@@ -3,6 +3,9 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- The app's srcdoc frame inherits this policy, so its forms run their submit handlers but
+         can post nowhere, whatever the app's own markup says. -->
+    <meta http-equiv="Content-Security-Policy" content="form-action 'none'" />
     <title>App</title>
     <style>
       html,

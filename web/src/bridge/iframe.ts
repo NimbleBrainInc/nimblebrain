@@ -140,9 +140,6 @@ export function buildCSP(options?: CreateIframeOptions): string {
     `frame-src ${frameSrc}`,
     "object-src 'none'",
     `base-uri ${baseUri}`,
-    // The frame grants `allow-forms` so an app's submit handler runs; this stops the
-    // submission itself from going anywhere. `default-src` does not cover it.
-    "form-action 'none'",
   ].join("; ");
 }
 
@@ -303,8 +300,9 @@ export function onAppMessage(
  *   silently blocks the download.
  * - allow-forms: Lets a `<form>` work as it does on any page. Without it the browser
  *   drops a submit before validation and before the app's `submit` handler, so Save
- *   and Enter do nothing. It is safe only beside `form-action 'none'` in `buildCSP`,
- *   which refuses the submission the handler does not cancel: grant both or neither.
+ *   and Enter do nothing. It is safe only beside the frame page's `form-action 'none'`
+ *   (`web/public/app-frame.html`), which the app's frame inherits and which refuses the
+ *   submission the handler does not cancel: grant both or neither.
  *
  * Deliberately NOT granted:
  * - allow-same-origin: App HTML is third-party (connector / remote-MCP-server
