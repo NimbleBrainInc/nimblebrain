@@ -59,7 +59,10 @@ export interface PersonalConnectorFacts extends ConnectorFacts {
   placements?: readonly PlacementDeclaration[];
 }
 
-/** A skill bound to a workspace connector, as `list_bound_skills` reports it. */
+/**
+ * A skill bound to a connection, as its owner's store or server gives it: a
+ * workspace's as `list_bound_skills` reports it, or the caller's own overlay.
+ */
 export interface BoundSkillFacts {
   server: string;
   name: string;

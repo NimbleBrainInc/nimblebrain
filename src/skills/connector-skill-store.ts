@@ -16,6 +16,7 @@
 
 import { type Dirent, existsSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { log } from "../observability/log.ts";
 import type { ConnectorSkillCandidate } from "../run/types.ts";
 import { connectorToolAffinity } from "./connector-skills.ts";
 import { parseFrontmatter } from "./frontmatter.ts";
@@ -308,7 +309,10 @@ function isMarkdownFile(entry: Dirent): boolean {
 function readOverlay(path: string): Skill | null {
   try {
     return parseSkillFile(path, { cap: false });
-  } catch {
+  } catch (err) {
+    log.warn(
+      `[skill] unreadable overlay ${path} — skipped: ${err instanceof Error ? err.message : String(err)}`,
+    );
     return null;
   }
 }

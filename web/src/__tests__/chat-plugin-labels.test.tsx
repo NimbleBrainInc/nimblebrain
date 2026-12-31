@@ -91,7 +91,11 @@ interface Label {
  * Render `node` under the listing and read every plugin label it shows, after
  * opening its disclosure when `open` is set.
  */
-async function labelsIn(node: React.ReactElement, open = false): Promise<Label[]> {
+async function labelsIn(
+  node: React.ReactElement,
+  open = false,
+  plugins: Plugin[] = PLUGINS,
+): Promise<Label[]> {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = ReactDOMClient.createRoot(container);
@@ -99,7 +103,7 @@ async function labelsIn(node: React.ReactElement, open = false): Promise<Label[]
     root.render(
       React.createElement(
         ChatPluginsContext.Provider,
-        { value: PLUGINS },
+        { value: plugins },
         React.createElement(MemoryRouter, null, node),
       ),
     );
@@ -231,6 +235,40 @@ describe("plugin labels on tool calls", () => {
     expect(
       await labelsIn(timeline([call("t1", "nb__use_skill", { name: "my_notes:gmail" })])),
     ).toEqual([]);
+  });
+
+  test("with only the caller's own plugin listed, a workspace skill's name is no plugin's", async () => {
+    // The workspace's Gmail is not in the listing, so nothing may fall to the
+    // caller's own Gmail, whose overlay shares the server and the skill name.
+    const own = [PERSONAL_GMAIL];
+    for (const name of ["gmail", "connector:gmail:gmail"]) {
+      expect(await labelsIn(timeline([call("t1", "nb__use_skill", { name })]), false, own)).toEqual(
+        [],
+      );
+    }
+    const skills: SkillsLoadedContext = {
+      skills: [
+        {
+          id: "skill://gmail/gmail/SKILL.md",
+          name: "gmail",
+          connector: "gmail",
+          scope: "provided",
+          tokens: 300,
+          loadedBy: "tool_affinity",
+          reason: "tool-affinity matched gmail__*",
+        },
+      ],
+      totalTokens: 300,
+    };
+    expect(await labelsIn(React.createElement(LedgerLine, { skills }), false, own)).toEqual([]);
+    // Its own name still finds it.
+    expect(
+      await labelsIn(
+        timeline([call("t1", "nb__use_skill", { name: "my_gmail:gmail" })]),
+        false,
+        own,
+      ),
+    ).toMatchObject([{ name: "My Gmail", owner: "person" }]);
   });
 });
 
