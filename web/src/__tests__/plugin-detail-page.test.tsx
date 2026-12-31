@@ -54,6 +54,9 @@ const listPersonalConnectors = mock<typeof ApiClient.listPersonalConnectors>(asy
 }));
 const grantConnector = mock<typeof ApiClient.grantConnector>(async () => {});
 const revokeConnector = mock<typeof ApiClient.revokeConnector>(async () => {});
+const readSkillBody = mock<typeof ApiClient.readSkillBody>(async (_wsId, id) => ({
+  body: `Body of ${id}`,
+}));
 const listConnectorSkills = mock<typeof ApiClient.listConnectorSkills>(async () => ({
   overlays: [
     { server: "github", name: "usage", toolAffinity: ["github__search"] },
@@ -113,6 +116,7 @@ mock.module("../api/client", () => ({
   grantConnector,
   revokeConnector,
   listConnectorSkills,
+  readSkillBody,
   initiateIdentityConnect,
   initiateComposioIdentityConnect,
   signOutPersonalConnector,
@@ -204,9 +208,11 @@ beforeEach(() => {
     updatePlugin,
     listConnectorToolsWithPermissions,
     setConnectorPermissions,
+    readSkillBody,
   ]) {
     m.mockClear();
   }
+  readSkillBody.mockImplementation(async (_wsId, id) => ({ body: `Body of ${id}` }));
   uninstallPlugin.mockImplementation(async () => ({ ok: true }));
   listPlugins.mockImplementation(async (wsId) => ({ wsId, plugins }));
   getInstalledConnector.mockImplementation(async () => ({ installed: installed() }));
@@ -595,7 +601,16 @@ describe("PluginDetailPage — skills bound to no server", () => {
     owner: { kind: "workspace" },
     granted: true,
     servers: [],
-    skills: [{ name: "notes", description: "How to take notes", kind: "unbound" }],
+    skills: [
+      {
+        name: "notes",
+        description: "How to take notes",
+        kind: "unbound",
+        id: "/work/plugin-skills/notes@acme/notes.md",
+        loadsAs: "plugin:notes@acme:notes",
+        loading: { mechanism: "on_request" },
+      },
+    ],
     apps: [],
   };
   const ownSkills = (scope: ParentNode) =>
@@ -609,10 +624,208 @@ describe("PluginDetailPage — skills bound to no server", () => {
     expect(testId(mounted.container, "plugin-owner")?.textContent).toBe(
       "Skills for everyone in Helix",
     );
-    expect(ownSkills(mounted.container)).toEqual(["notesHow to take notes"]);
+    expect(ownSkills(mounted.container)).toEqual([
+      "notesHow to take notesWhen the agent asks for itRead",
+    ]);
     expect(mounted.container.textContent).toContain("notes@acme");
     expect(getInstalledConnector).not.toHaveBeenCalled();
     expect(testId(mounted.container, "plugin-tabs")).toBeNull();
+  });
+
+  test("a skill says when it loads and opens to its body, read by the id its listing gives", async () => {
+    const pooled = (name: string) => ({
+      id: `/work/plugin-skills/suite@acme/${name}.md`,
+      loadsAs: `plugin:suite@acme:${name}`,
+    });
+    plugins = [
+      {
+        ...NOTES,
+        id: "workspace:plugin:suite@acme",
+        address: "suite@acme",
+        skills: [
+          {
+            name: "notes",
+            description: "How to take notes",
+            kind: "unbound",
+            ...pooled("notes"),
+            loading: { mechanism: "on_request" },
+          },
+          {
+            name: "pr-style",
+            kind: "unbound",
+            ...pooled("pr-style"),
+            loading: { mechanism: "tool_affinity" },
+            toolAffinity: ["github__*"],
+          },
+          {
+            name: "tone",
+            kind: "unbound",
+            ...pooled("tone"),
+            loading: { mechanism: "trigger" },
+            triggers: ["write"],
+          },
+          // Its file is not in its owner's pool: nothing to say or to read.
+          { name: "stray", kind: "unbound" },
+        ],
+      },
+      GITHUB,
+    ];
+    mounted = await mount(pagePath("workspace:plugin:suite@acme"));
+    const row = (name: string) =>
+      mounted!.container.querySelector<HTMLElement>(
+        `[data-testid="plugin-own-skill"][data-skill-name="${name}"]`,
+      )!;
+    const loads = (name: string) => testId(row(name), "connector-skill-loads")?.textContent;
+    // On its plugin's page the default is said too, and a tool pattern is
+    // named by the plugin it reaches, as an authored skill's is.
+    expect(loads("notes")).toBe("When the agent asks for it");
+    expect(loads("pr-style")).toBe("When GitHub is used");
+    expect(loads("tone")).toBe('On trigger "write"');
+    expect(row("stray").querySelector("button")).toBeNull();
+    expect(readSkillBody).not.toHaveBeenCalled();
+
+    await click(row("pr-style").querySelector("button"));
+    await settle();
+    expect(readSkillBody).toHaveBeenCalledWith(WS_ID, "/work/plugin-skills/suite@acme/pr-style.md");
+    expect(row("pr-style").textContent).toContain(
+      "Body of /work/plugin-skills/suite@acme/pr-style.md",
+    );
+    // Beneath the body: the name it is listed under, and its tool patterns.
+    expect(row("pr-style").textContent).toContain("listed as plugin:suite@acme:pr-style");
+    expect(row("pr-style").textContent).toContain("tools github__*");
+    // Read-only: a row offers only to read or close.
+    expect(buttonLabels(mounted.container).some((l) => /edit|delete/i.test(l))).toBe(false);
+
+    // One row is open at a time; a body already read is not read again.
+    await click(row("notes").querySelector("button"));
+    await settle();
+    expect(row("pr-style").querySelector("button")?.getAttribute("aria-expanded")).toBe("false");
+    await click(row("pr-style").querySelector("button"));
+    await settle();
+    expect(readSkillBody).toHaveBeenCalledTimes(2);
+  });
+
+  test("an update replaces a body already read, on every kind of plugin page", async () => {
+    const skill = {
+      name: "notes",
+      kind: "unbound",
+      id: "/work/plugin-skills/notes@acme/notes.md",
+      loadsAs: "plugin:notes@acme:notes",
+      loading: { mechanism: "on_request" },
+    } as const;
+    const pages: Plugin[] = [
+      { ...NOTES, skills: [skill] },
+      { ...GITHUB, address: "notes@acme", skills: [...GITHUB.skills, skill] },
+      { ...granola(true), address: "notes@acme", skills: [skill] },
+    ];
+    personal = [granolaConnector([WS_ID])];
+    for (const page of pages) {
+      let version = "first";
+      readSkillBody.mockImplementation(async () => ({ body: `The ${version} body` }));
+      plugins = [{ ...page, updateAvailable: true }];
+      mounted = await mount(pagePath(page.id), "admin");
+      const row = () => testId(mounted!.container, "plugin-own-skill")!;
+      const toggle = async () => {
+        await click(row().querySelector("button"));
+        await settle();
+      };
+      const update = async (next: string, updateAvailable: boolean) => {
+        version = next;
+        plugins = [{ ...page, updateAvailable }];
+        await click(testId(mounted!.container, "plugin-update"));
+        await settle();
+      };
+      await toggle();
+      expect(row().textContent).toContain("The first body");
+
+      // A row closed before the update is read again when it next opens. The
+      // update keeps the skill's name and file, and replaces what the file holds.
+      await toggle();
+      await update("second", true);
+      await toggle();
+      expect([page.id, row().textContent?.includes("The second body")]).toEqual([page.id, true]);
+
+      // A row open through the update shows the new body without being reopened.
+      await update("third", false);
+      expect([page.id, row().textContent?.includes("The third body")]).toEqual([page.id, true]);
+      expect(row().textContent).not.toContain("The second body");
+      mounted.unmount();
+      mounted = null;
+    }
+  });
+
+  test("a skill named like an object's own property opens like any other", async () => {
+    plugins = [
+      {
+        ...NOTES,
+        skills: [
+          {
+            name: "constructor",
+            kind: "unbound",
+            id: "/work/plugin-skills/notes@acme/constructor.md",
+            loadsAs: "plugin:notes@acme:constructor",
+            loading: { mechanism: "on_request" },
+          },
+        ],
+      },
+    ];
+    mounted = await mount(pagePath(NOTES.id));
+    const row = testId(mounted.container, "plugin-own-skill")!;
+    await click(row.querySelector("button"));
+    await settle();
+    expect(row.textContent).toContain("Body of /work/plugin-skills/notes@acme/constructor.md");
+  });
+
+  test("a body longer than the platform delivers says so in place of a token cost", async () => {
+    plugins = [
+      {
+        ...NOTES,
+        skills: [
+          {
+            name: "notes",
+            kind: "unbound",
+            id: "/work/plugin-skills/notes@acme/notes.md",
+            loadsAs: "plugin:notes@acme:notes",
+            loading: { mechanism: "always" },
+          },
+        ],
+      },
+    ];
+    readSkillBody.mockImplementation(async () => ({ body: "A long body", overLimitBy: 1036 }));
+    mounted = await mount(pagePath(NOTES.id));
+    const row = testId(mounted.container, "plugin-own-skill")!;
+    await click(row.querySelector("button"));
+    await settle();
+    expect(testId(row, "skill-over-limit")?.textContent).toBe(
+      "1,036 characters past the limit: its last sections are cut when it loads",
+    );
+    expect(row.textContent).not.toContain("tokens");
+  });
+
+  test("a body that cannot be read says why on its row", async () => {
+    plugins = [
+      {
+        ...NOTES,
+        skills: [
+          {
+            name: "notes",
+            kind: "unbound",
+            id: "/work/plugin-skills/notes@acme/notes.md",
+            loadsAs: "plugin:notes@acme:notes",
+            loading: { mechanism: "always" },
+          },
+        ],
+      },
+    ];
+    readSkillBody.mockImplementationOnce(async () => {
+      throw new Error("Skill not found.");
+    });
+    mounted = await mount(pagePath(NOTES.id));
+    const row = testId(mounted.container, "plugin-own-skill")!;
+    expect(testId(row, "connector-skill-loads")?.textContent).toBe("Always on");
+    await click(row.querySelector("button"));
+    await settle();
+    expect(row.textContent).toContain("Skill not found.");
   });
 
   test("a workspace admin removes it by its address and returns to Plugins", async () => {
@@ -655,7 +868,17 @@ describe("PluginDetailPage — skills bound to no server", () => {
       {
         ...GITHUB,
         address: "github@acme",
-        skills: [...GITHUB.skills, { name: "writing", description: "Write well", kind: "unbound" }],
+        skills: [
+          ...GITHUB.skills,
+          {
+            name: "writing",
+            description: "Write well",
+            kind: "unbound",
+            id: "/work/plugin-skills/github@acme/writing.md",
+            loadsAs: "plugin:github@acme:writing",
+            loading: { mechanism: "always" },
+          },
+        ],
       },
       {
         ...granola(true),
@@ -664,7 +887,7 @@ describe("PluginDetailPage — skills bound to no server", () => {
     ];
     personal = [granolaConnector([WS_ID])];
     mounted = await mount(pagePath(GITHUB.id));
-    expect(ownSkills(mounted.container)).toEqual(["writingWrite well"]);
+    expect(ownSkills(mounted.container)).toEqual(["writingWrite wellAlways onRead"]);
     // The server's Skills tab counts its own skill only.
     expect(mounted.container.querySelector('[data-tab="skills"]')?.textContent).toBe("Skills1");
     // The plugin's address line closes the page, beneath its skills.

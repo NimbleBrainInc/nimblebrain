@@ -154,6 +154,31 @@ describe("InContextPopover", () => {
     expect(text).not.toContain("provided");
   });
 
+  test("a plugin's skill bound to none of its connectors reads as a plugin's, not a connector's", async () => {
+    digest = {
+      ...DIGEST,
+      skills: [
+        {
+          id: "/work/users/pat/plugin-skills/notes@acme/notes.md",
+          name: "plugin:notes@acme:notes",
+          scope: "provided" as const,
+          tokens: 300,
+          loadedBy: "trigger" as const,
+          reason: 'trigger matched "take notes"',
+        },
+      ],
+    };
+    const { container } = renderPopover();
+    open(container);
+
+    await waitFor(() => expect(container.textContent).toContain("plugin:notes@acme:notes"));
+    const scope = Array.from(container.getElementsByTagName("span")).find((el) =>
+      el.classList.contains("ledger-line__scope"),
+    );
+    expect(scope?.textContent).toBe("plugin");
+    expect(container.textContent).not.toContain("connector");
+  });
+
   test("shows an empty state when no run has recorded context yet", async () => {
     digest = EMPTY_DIGEST;
     const { container } = renderPopover();

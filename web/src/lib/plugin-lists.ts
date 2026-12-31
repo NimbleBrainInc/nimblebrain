@@ -158,7 +158,10 @@ export interface PluginSkillRow {
 }
 
 export interface SkillsModel {
-  /** How many authored skills each segment holds, before the search. */
+  /**
+   * How many skills each segment lists, before the search: the authored ones
+   * and the ones its plugins bring here.
+   */
   counts: Record<Segment, number>;
   /** The segment's authored skills that match the search, by name. */
   rows: AuthoredSkill[];
@@ -177,16 +180,17 @@ export function buildSkillsModel(
   opts: { segment: Segment; query: string },
 ): SkillsModel {
   const terms = searchTerms(opts.query);
+  const brought = plugins.flatMap((plugin) => plugin.skills.map((skill) => ({ skill, plugin })));
   const counts: Record<Segment, number> = { workspace: 0, personal: 0 };
   for (const s of skills) counts[skillSegment(s)] += 1;
+  for (const { plugin } of brought) counts[pluginSegment(plugin)] += 1;
 
   const rows = skills
     .filter((s) => skillSegment(s) === opts.segment)
     .filter((s) => matches(`${s.name} ${s.description ?? ""}`, terms))
     .sort((a, b) => byName(a.name, b.name));
-  const fromPlugins = plugins
-    .filter((p) => pluginSegment(p) === opts.segment)
-    .flatMap((plugin) => plugin.skills.map((skill) => ({ skill, plugin })))
+  const fromPlugins = brought
+    .filter(({ plugin }) => pluginSegment(plugin) === opts.segment)
     .filter(({ skill, plugin }) =>
       matches(`${skill.name} ${skill.description ?? ""} ${plugin.displayName}`, terms),
     )

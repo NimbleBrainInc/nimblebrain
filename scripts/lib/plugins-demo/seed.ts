@@ -5,7 +5,8 @@
  * writes only into the demo's own workdir. Everything goes through the store
  * the runtime itself writes with (`WorkspaceStore`, `UserStore`,
  * `IdentityConnectorStore`, `PermissionStore`, the configured
- * `CredentialStore` behind `McpOAuthRecords`, the skill writer, and the
+ * `CredentialStore` behind `McpOAuthRecords`, the skill writer, the
+ * installed-plugin record store and the managed-skill writer, and the
  * conversations plugin's own store in the data directory the runtime gives
  * it, the tasks plugin's own store and the run consents it is read with), and
  * each connector row has the shape the matching
@@ -14,9 +15,11 @@
  * derives every plugin's state itself.
  *
  * Idempotent: a workspace is found by name before it is created, a connector
- * row is replaced by server name, and a skill, the conversation or a scheduled
- * task (with its runs) is written only when absent. What a person changes in the running demo survives a
- * relaunch, except the URLs of the mock servers, which move with their ports.
+ * row is replaced by server name, an installed-plugin record by its address
+ * (its managed skills are rewritten in place, as an install does), and a
+ * skill, the conversation or a scheduled task (with its runs) is written only
+ * when absent. What a person changes in the running demo survives a relaunch,
+ * except the URLs of the mock servers, which move with their ports.
  */
 
 import { join } from "node:path";
@@ -26,6 +29,7 @@ import { Store as TasksStore } from "../../../packages/tasks/src/store.ts";
 import type { SecretsConfig } from "../../../src/config/secrets.ts";
 import { projectServerDetailToCatalogListing } from "../../../src/connectors/catalog/projection.ts";
 import { readCatalogEntries } from "../../../src/connectors/catalog/read.ts";
+import type { ServerDetail } from "../../../src/connectors/catalog/server-detail.ts";
 import type { CatalogListing } from "../../../src/connectors/catalog/types.ts";
 import { slugifyServerName } from "../../../src/connectors/runtime/paths.ts";
 import type { ConnectorRef } from "../../../src/connectors/runtime/types.ts";
@@ -35,7 +39,13 @@ import { UserStore } from "../../../src/identity/user.ts";
 import { FALLBACK_DEFAULT_MODEL } from "../../../src/model/default-model.ts";
 import { PermissionStore } from "../../../src/permissions/permission-store.ts";
 import { pluginDataDir } from "../../../src/plugins/index.ts";
+import {
+  connectionOf,
+  createPluginRecordStore,
+  type PluginOwner,
+} from "../../../src/plugins/installed/record.ts";
 import { openRunConsents } from "../../../src/runtime/run-consent.ts";
+import { managedSkillRoots, materializeManagedSkill } from "../../../src/skills/managed-skills.ts";
 import { readSkill, writeSkill } from "../../../src/skills/writer.ts";
 import { type CredentialStore, setCredentialStore } from "../../../src/tools/credential-store.ts";
 import {
@@ -43,10 +53,20 @@ import {
   registerBuiltinCredentialStoreBackends,
 } from "../../../src/tools/credential-store-backend.ts";
 import { McpOAuthRecords, setMcpOAuthAuthLost } from "../../../src/tools/mcp-oauth-records.ts";
+import { sha256Hex } from "../../../src/util/pinned-fetch.ts";
 import { WorkspaceContext } from "../../../src/workspace/context.ts";
 import type { Workspace, WorkspaceOAuthClient } from "../../../src/workspace/types.ts";
 import { WorkspaceStore } from "../../../src/workspace/workspace-store.ts";
 import {
+  catalogPluginAddress,
+  catalogPluginDigest,
+  catalogPluginType,
+  catalogServer,
+  pluginSkillMd,
+} from "./catalog-plugins.ts";
+import {
+  CATALOG_PLUGINS,
+  type CatalogPlugin,
   DEMO_CONVERSATION_ID,
   DEMO_TASKS,
   DEMO_USER_ID,
@@ -74,6 +94,8 @@ export interface SeedOptions {
 export interface SeedSummary {
   workspaces: { id: string; name: string; plugins: Record<WorkspacePlugin["state"], number> }[];
   personal: number;
+  /** Plugins recorded as installed from the demo's catalog, with their managed skills. */
+  catalogPlugins: number;
   skills: { org: number; workspace: number; user: number };
   /** Scheduled tasks in the first workspace. */
   tasks: number;
@@ -90,7 +112,8 @@ export async function seedPluginsDemo(opts: SeedOptions): Promise<SeedSummary> {
 
   // The demo's connector list, the converter's input: each installable server's listing.
   const catalog = new Map<string, CatalogListing>();
-  for (const { detail } of readCatalogEntries(opts.catalogDir).entries) {
+  const servers = readCatalogEntries(opts.catalogDir).entries.map((e) => e.detail);
+  for (const detail of servers) {
     const listing = projectServerDetailToCatalogListing(detail);
     if (listing && !catalog.has(listing.id)) catalog.set(listing.id, listing);
   }
@@ -100,6 +123,7 @@ export async function seedPluginsDemo(opts: SeedOptions): Promise<SeedSummary> {
   const summary: SeedSummary = {
     workspaces: [],
     personal: 0,
+    catalogPlugins: 0,
     skills: { org: 0, workspace: 0, user: 0 },
     tasks: 0,
   };
@@ -116,6 +140,7 @@ export async function seedPluginsDemo(opts: SeedOptions): Promise<SeedSummary> {
   }
 
   summary.personal = await seedPersonalPlugins(opts.workDir, catalog, ids);
+  summary.catalogPlugins = await seedCatalogPlugins(opts.workDir, workspaces, servers, ids);
   summary.skills.org = writeSkills(join(opts.workDir, "skills"), ORG_SKILLS);
   summary.skills.user = writeSkills(
     join(opts.workDir, "users", DEMO_USER_ID, "skills"),
@@ -177,7 +202,9 @@ async function seedWorkspacePlugins(
   demo: DemoWorkspace,
   deps: WorkspaceSeedDeps,
 ): Promise<void> {
-  const rows = demo.plugins.map((plugin) => workspaceRow(plugin, deps));
+  const rows = demo.plugins
+    .map((plugin) => workspaceRow(plugin, deps))
+    .map((row) => withInstaller(row, demo.name));
   const seeded = new Set(rows.map((r) => r.serverName));
   const oauthClients: Record<string, WorkspaceOAuthClient> = { ...ws.oauthClients };
   for (const plugin of demo.plugins) {
@@ -214,6 +241,22 @@ async function seedWorkspacePlugins(
     // `needs-setup` leaves the OAuth client secret out of the store, and
     // `needs-sign-in` writes no tokens: their absence is the state.
   }
+}
+
+/**
+ * The row as an install of a catalog plugin leaves it: a connection one of the
+ * workspace's catalog plugins brings carries the plugin's address in
+ * `installedBy`. Any other row is returned as it is.
+ */
+function withInstaller(row: ConnectorRef, workspace: string): ConnectorRef {
+  const plugin = CATALOG_PLUGINS.find(
+    (p) =>
+      p.owner !== "person" &&
+      p.owner.workspace === workspace &&
+      p.server !== undefined &&
+      connectionOf(p.server) === row.serverName,
+  );
+  return plugin ? { ...row, installedBy: catalogPluginAddress(plugin) } : row;
 }
 
 function apiKeyName(serverName: string): string {
@@ -340,6 +383,59 @@ async function seedPersonalPlugins(
     }
   }
   return PERSONAL_PLUGINS.length;
+}
+
+/**
+ * The plugins installed from the demo's catalog: each one's managed skills in
+ * its owner's `plugin-skills/`, then its record, in the order an install
+ * writes them. A plugin's server is a connection its workspace's fixture
+ * already seeded, which the record takes.
+ */
+async function seedCatalogPlugins(
+  workDir: string,
+  workspaces: WorkspaceStore,
+  servers: readonly ServerDetail[],
+  workspaceIds: Map<string, string>,
+): Promise<number> {
+  const records = createPluginRecordStore({ workspaces, workDir });
+  for (const plugin of CATALOG_PLUGINS) {
+    const owner = catalogPluginOwner(plugin, workspaceIds);
+    const address = catalogPluginAddress(plugin);
+    const roots = managedSkillRoots(workDir, owner);
+    const skills = plugin.skills.map((skill) => {
+      const body = pluginSkillMd(skill);
+      const written = materializeManagedSkill({
+        roots,
+        address,
+        skill: skill.name,
+        body,
+        now: SEEDED_AT,
+      });
+      if (!written)
+        throw new Error(`[plugins-demo] ${address}: skill ${skill.name} does not parse`);
+      return { name: written.name, sha: sha256Hex(new TextEncoder().encode(body)) };
+    });
+    const installed = await records.get(owner, address);
+    await records.put(owner, {
+      address,
+      digest: catalogPluginDigest(plugin),
+      type: catalogPluginType(plugin),
+      installedAt: installed?.installedAt ?? SEEDED_AT,
+      connectors: plugin.server
+        ? [{ ...plugin.server, server: catalogServer(plugin.server.name, servers) }]
+        : [],
+      skills,
+      starters: [],
+    });
+  }
+  return CATALOG_PLUGINS.length;
+}
+
+function catalogPluginOwner(plugin: CatalogPlugin, workspaceIds: Map<string, string>): PluginOwner {
+  if (plugin.owner === "person") return { kind: "person", userId: DEMO_USER_ID };
+  const wsId = workspaceIds.get(plugin.owner.workspace);
+  if (!wsId) throw new Error(`[plugins-demo] no demo workspace named ${plugin.owner.workspace}`);
+  return { kind: "workspace", wsId };
 }
 
 /** Write each skill into `dir` unless one of that name is there. Returns how many the tier holds. */

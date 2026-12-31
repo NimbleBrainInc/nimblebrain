@@ -59,7 +59,25 @@ const PERSONAL_GMAIL: Plugin = {
   ...plugin("person", "gmail", "My Gmail"),
   skills: [{ name: "gmail", kind: "overlay", serverName: "gmail" }],
 };
-const PLUGINS: Plugin[] = [WORKSPACE_GMAIL, PERSONAL_GMAIL];
+/** A skill installed on its own: a plugin with no server, whose skill loads from its owner's pool. */
+const NOTES: Plugin = {
+  id: "workspace:plugin:notes@acme",
+  displayName: "Notes",
+  address: "notes@acme",
+  owner: { kind: "workspace" },
+  granted: true,
+  servers: [],
+  skills: [
+    {
+      name: "notes",
+      kind: "unbound",
+      loadsAs: "plugin:notes@acme:notes",
+      id: "/work/plugin-skills/notes@acme/notes.md",
+    },
+  ],
+  apps: [],
+};
+const PLUGINS: Plugin[] = [WORKSPACE_GMAIL, PERSONAL_GMAIL, NOTES];
 
 function byClass(root: Element, cls: string): Element[] {
   return Array.from(root.getElementsByTagName("*")).filter((el) => el.classList.contains(cls));
@@ -219,6 +237,14 @@ describe("plugin labels on tool calls", () => {
     ).toEqual([{ name: "Team Gmail", owner: "workspace", yoursTitle: null }]);
   });
 
+  test("a call that loads a skill bound to no server is labeled by the name its listing says it loads under", async () => {
+    expect(
+      await labelsIn(timeline([call("t1", "nb__use_skill", { name: "plugin:notes@acme:notes" })])),
+    ).toEqual([{ name: "Notes", owner: "workspace", yoursTitle: null }]);
+    // The skill's own short name is an authored skill's to use.
+    expect(await labelsIn(timeline([call("t1", "nb__use_skill", { name: "notes" })]))).toEqual([]);
+  });
+
   test("a bound skill is the workspace plugin's by its plain name and the caller's own by its my_ source", async () => {
     const [shared] = await labelsIn(timeline([call("t1", "nb__use_skill", { name: "gmail" })]));
     expect(shared).toMatchObject({ name: "Team Gmail", owner: "workspace" });
@@ -299,6 +325,131 @@ describe("plugin labels on loaded skills", () => {
     expect(await labelsIn(React.createElement(LedgerLine, { skills }))).toEqual([
       { name: "Team Gmail", owner: "workspace", yoursTitle: null },
     ]);
+  });
+
+  test("a skill bound to no server is labeled with its plugin, in the line and in its row", async () => {
+    type Loaded = SkillsLoadedContext["skills"][number];
+    const loaded = (name: string, id: string, scope: Loaded["scope"]): Loaded => ({
+      id,
+      name,
+      scope,
+      tokens: 120,
+      loadedBy: "trigger",
+      reason: 'trigger matched "take notes"',
+    });
+    const notes = loaded(
+      "plugin:notes@acme:notes",
+      "/work/plugin-skills/notes@acme/notes.md",
+      "provided",
+    );
+    const label = { name: "Notes", owner: "workspace", yoursTitle: null };
+    // One skill: the line itself names its plugin.
+    expect(
+      await labelsIn(
+        React.createElement(LedgerLine, { skills: { skills: [notes], totalTokens: 120 } }),
+      ),
+    ).toEqual([label]);
+    // Several: each row does, and an authored skill named like the plugin's
+    // skill is not taken for it.
+    const authored = loaded("notes", "skills/notes.md", "workspace");
+    expect(
+      await labelsIn(
+        React.createElement(LedgerLine, {
+          skills: { skills: [notes, authored], totalTokens: 240 },
+        }),
+        true,
+      ),
+    ).toEqual([label]);
+  });
+
+  test("a plugin both the workspace and the viewer installed is labeled by the copy that loaded", async () => {
+    const copy = (id: string, owner: Plugin["owner"], file: string): Plugin => ({
+      ...NOTES,
+      id,
+      owner,
+      skills: [{ name: "notes", kind: "unbound", loadsAs: "plugin:notes@acme:notes", id: file }],
+    });
+    const theirs = copy(
+      NOTES.id,
+      { kind: "workspace" },
+      "/work/workspaces/ws/plugin-skills/notes@acme/notes.md",
+    );
+    const mine = copy(
+      "person:plugin:notes@acme",
+      { kind: "person" },
+      "/work/users/pat/plugin-skills/notes@acme/notes.md",
+    );
+    const both = [theirs, mine];
+    const row = (id: string): SkillsLoadedContext["skills"][number] => ({
+      id,
+      name: "plugin:notes@acme:notes",
+      scope: "provided",
+      tokens: 120,
+      loadedBy: "always",
+      reason: "always-on",
+    });
+    const owners = async (node: React.ReactElement) =>
+      (await labelsIn(node, false, both)).map((l) => l.owner);
+    // The skills line records the file that loaded, which says whose copy it is.
+    for (const [plugin, owner] of [
+      [mine, "person"],
+      [theirs, "workspace"],
+    ] as const) {
+      const skills = { skills: [row(plugin.skills[0]?.id ?? "")], totalTokens: 120 };
+      expect(await owners(React.createElement(LedgerLine, { skills }))).toEqual([owner]);
+    }
+    // A call names only the skill, and the viewer's own loads in place of the workspace's.
+    expect(
+      await owners(timeline([call("t1", "nb__use_skill", { name: "plugin:notes@acme:notes" })])),
+    ).toEqual(["person"]);
+
+    // The viewer has since removed their copy: a row that recorded its file is
+    // not handed to the workspace's plugin, which brought another file.
+    const removed = { skills: [row(mine.skills[0]?.id ?? "")], totalTokens: 120 };
+    expect(
+      await labelsIn(React.createElement(LedgerLine, { skills: removed }), false, [theirs]),
+    ).toEqual([]);
+  });
+
+  test("a row whose plugin is not listed reads as a plugin's skill, not a connector's", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+    const skills: SkillsLoadedContext = {
+      skills: [
+        {
+          id: "/work/users/pat/plugin-skills/gone@acme/notes.md",
+          name: "plugin:gone@acme:notes",
+          scope: "provided",
+          tokens: 120,
+          loadedBy: "always",
+          reason: "always-on",
+        },
+      ],
+      totalTokens: 120,
+    };
+    await act(async () => {
+      root.render(
+        React.createElement(
+          ChatPluginsContext.Provider,
+          { value: PLUGINS },
+          React.createElement(MemoryRouter, null, React.createElement(LedgerLine, { skills })),
+        ),
+      );
+    });
+    await act(async () => {
+      (byClass(container, "disclosure__head")[0] as HTMLElement).dispatchEvent(
+        new MouseEvent("click", { bubbles: true }),
+      );
+    });
+    expect(byClass(container, "plugin-label")).toEqual([]);
+    expect(byClass(container, "ledger-line__scope").map((el) => el.textContent)).toEqual([
+      "plugin",
+    ]);
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
   });
 
   test("an authored skill has no plugin label", async () => {

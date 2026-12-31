@@ -3,7 +3,12 @@ import { Tabs } from "@base-ui/react/tabs";
 import { MoreVertical } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
-import type { Plugin, PluginApp, PluginServer } from "../_generated/platform-schemas/plugins";
+import type {
+  Plugin,
+  PluginApp,
+  PluginServer,
+  PluginSkill,
+} from "../_generated/platform-schemas/plugins";
 import {
   getInstalledConnector,
   grantConnector,
@@ -11,6 +16,7 @@ import {
   listPersonalConnectors,
   listPlugins,
   type PersonalConnector,
+  readSkillBody,
   removePersonalConnector,
   revokeConnector,
   signOutPersonalConnector,
@@ -58,9 +64,14 @@ import {
   workspacePluginForServer,
 } from "../lib/plugins";
 import { secretHeaderFieldsFrom } from "../lib/secret-headers";
+import { skillLoadsText } from "../lib/skill-display";
 import { cn } from "../lib/utils";
 import { toSlug, toWsId } from "../lib/workspace-slug";
-import { ConnectorSkillsSection } from "./settings/ConnectorSkillsSection";
+import {
+  ConnectorSkillsSection,
+  SkillReadRow,
+  useSkillBodies,
+} from "./settings/ConnectorSkillsSection";
 import { InlineError } from "./settings/components";
 
 /**
@@ -101,6 +112,8 @@ function PluginDetail({ slug, pluginRef }: { slug: string; pluginRef: string }) 
   const wsId = toWsId(slug);
   const navigate = useNavigate();
   const [plugin, setPlugin] = useState<Plugin | null | undefined>(undefined);
+  // The whole listing: a skill's tool patterns are named by the plugins they reach.
+  const [plugins, setPlugins] = useState<readonly Plugin[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   // Set only when an uninstall succeeded and a credential outlived it — either
   // stranded by a failed delete or kept for a sibling that still resolves it.
@@ -116,6 +129,7 @@ function PluginDetail({ slug, pluginRef }: { slug: string; pluginRef: string }) 
         const listing = await listPlugins(wsId);
         if (signal?.cancelled || seq !== reqRef.current) return;
         setPlugin(listing.plugins.find((p) => p.id === pluginRef) ?? null);
+        setPlugins(listing.plugins);
         setLoadError(null);
       } catch (err) {
         if (signal?.cancelled || seq !== reqRef.current) return;
@@ -167,12 +181,19 @@ function PluginDetail({ slug, pluginRef }: { slug: string; pluginRef: string }) 
   }
   if (plugin.servers.length === 0) {
     return (
-      <SkillsPlugin plugin={plugin} slug={slug} wsId={wsId} onChanged={() => void refresh()} />
+      <SkillsPlugin
+        plugin={plugin}
+        plugins={plugins}
+        slug={slug}
+        wsId={wsId}
+        onChanged={() => void refresh()}
+      />
     );
   }
   return plugin.owner.kind === "workspace" ? (
     <WorkspacePlugin
       plugin={plugin}
+      plugins={plugins}
       slug={slug}
       wsId={wsId}
       onChanged={() => void refresh()}
@@ -185,7 +206,13 @@ function PluginDetail({ slug, pluginRef }: { slug: string; pluginRef: string }) 
       }}
     />
   ) : (
-    <PersonalPlugin plugin={plugin} slug={slug} wsId={wsId} onChanged={() => void refresh()} />
+    <PersonalPlugin
+      plugin={plugin}
+      plugins={plugins}
+      slug={slug}
+      wsId={wsId}
+      onChanged={() => void refresh()}
+    />
   );
 }
 
@@ -371,11 +398,47 @@ function PluginAppsTab({
 }
 
 /**
- * The plugin's skills bound to none of its servers, read-only: each loads as
- * its owner's own skills do. A server's skills are on that server's Skills tab.
+ * An unbound skill's row: when it loads, as the Skills list says it (a tool
+ * pattern is named by the plugin it reaches among `plugins`), and beneath its
+ * body the name it is listed under and its tool patterns.
  */
-function PluginOwnSkills({ plugin }: { plugin: Plugin }) {
-  const skills = unboundSkills(plugin);
+function ownSkillRow(
+  skill: PluginSkill,
+  plugins: readonly Plugin[],
+): Parameters<typeof SkillReadRow>[0]["row"] {
+  const details: string[] = [];
+  if (skill.loadsAs) details.push(`listed as ${skill.loadsAs}`);
+  if (skill.toolAffinity?.length) details.push(`tools ${skill.toolAffinity.join(", ")}`);
+  return {
+    name: skill.name,
+    description: skill.description,
+    loads: skillLoadsText(skill, plugins, { includeDefault: true }) ?? "",
+    details,
+  };
+}
+
+/**
+ * The plugin's skills bound to none of its servers, read-only. Each loads as
+ * its owner's own skills do, so its row says when in the words the Skills list
+ * uses, from what the listing reports of it, and opens to its body. A server's
+ * skills are on that server's Skills tab.
+ */
+function PluginOwnSkills({
+  plugin,
+  plugins,
+  wsId,
+}: {
+  plugin: Plugin;
+  plugins: readonly Plugin[];
+  wsId: string;
+}) {
+  const skills = useMemo(() => unboundSkills(plugin), [plugin]);
+  const { openKey, body, toggle } = useSkillBodies(
+    skills,
+    (skill) => skill.name,
+    // Only a row with an id opens, so the read always has one.
+    (skill) => readSkillBody(wsId, skill.id ?? ""),
+  );
   if (skills.length === 0) return null;
   return (
     <section className="space-y-3" data-testid="plugin-own-skills">
@@ -387,20 +450,30 @@ function PluginOwnSkills({ plugin }: { plugin: Plugin }) {
             : "These load like the workspace's own skills. They are read-only: an update replaces them."
         }
       />
-      <ul className="border-t border-border/60">
-        {skills.map((skill) => (
-          <li
-            key={skill.name}
-            className="border-b border-border/60 py-2.5"
-            data-testid="plugin-own-skill"
-            data-skill-name={skill.name}
-          >
-            <div className="text-sm text-foreground">{skill.name}</div>
-            {skill.description && (
-              <div className="mt-0.5 text-xs text-muted-foreground">{skill.description}</div>
-            )}
-          </li>
-        ))}
+      <ul className="border-t border-border/60 divide-y divide-border/60">
+        {skills.map((skill) =>
+          skill.id ? (
+            <SkillReadRow
+              key={skill.name}
+              testId="plugin-own-skill"
+              row={ownSkillRow(skill, plugins)}
+              expanded={openKey === skill.name}
+              body={openKey === skill.name ? body : undefined}
+              onToggle={() => toggle(skill.name)}
+            />
+          ) : (
+            // Its file is not in its owner's pool, so there is nothing to read
+            // and nothing loads: the record's name is all the listing gives.
+            <li
+              key={skill.name}
+              className="py-2.5 text-sm text-foreground"
+              data-testid="plugin-own-skill"
+              data-skill-name={skill.name}
+            >
+              {skill.name}
+            </li>
+          ),
+        )}
       </ul>
     </section>
   );
@@ -414,11 +487,13 @@ function PluginOwnSkills({ plugin }: { plugin: Plugin }) {
  */
 function SkillsPlugin({
   plugin,
+  plugins,
   slug,
   wsId,
   onChanged,
 }: {
   plugin: Plugin;
+  plugins: readonly Plugin[];
   slug: string;
   wsId: string;
   onChanged: () => void;
@@ -477,7 +552,7 @@ function SkillsPlugin({
         onUpdated={onChanged}
       />
 
-      <PluginOwnSkills plugin={plugin} />
+      <PluginOwnSkills plugin={plugin} plugins={plugins} wsId={wsId} />
 
       <PluginColophon plugin={plugin} />
 
@@ -525,12 +600,14 @@ type WorkspaceTab = "settings" | "apps" | "skills" | "permissions";
 
 function WorkspacePlugin({
   plugin,
+  plugins,
   slug,
   wsId,
   onChanged,
   onRemoved,
 }: {
   plugin: Plugin;
+  plugins: readonly Plugin[];
   slug: string;
   wsId: string;
   onChanged: () => void;
@@ -567,7 +644,7 @@ function WorkspacePlugin({
           onRemoved={onRemoved}
         />
       ))}
-      <PluginOwnSkills plugin={plugin} />
+      <PluginOwnSkills plugin={plugin} plugins={plugins} wsId={wsId} />
       <PluginColophon plugin={plugin} />
     </div>
   );
@@ -924,11 +1001,13 @@ type PersonalTab = "workspaces" | "apps" | "permissions";
 
 function PersonalPlugin({
   plugin,
+  plugins,
   slug,
   wsId,
   onChanged,
 }: {
   plugin: Plugin;
+  plugins: readonly Plugin[];
   slug: string;
   wsId: string;
   onChanged: () => void;
@@ -1240,7 +1319,7 @@ function PersonalPlugin({
         </Tabs.Panel>
       </Tabs.Root>
 
-      <PluginOwnSkills plugin={plugin} />
+      <PluginOwnSkills plugin={plugin} plugins={plugins} wsId={wsId} />
 
       <PluginColophon plugin={plugin} />
 
