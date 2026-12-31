@@ -510,9 +510,12 @@ export function NotificationsPage() {
   } = useInboxList(activeWorkspace?.id, filters, revision);
   const attention = useNeedsAttention(activeWorkspace?.id, revision);
 
+  // Keyed on `forSlot`, which is stable: the context value is new on every shell render, and
+  // each open row's link is resolved again when these change.
+  const forSlot = shell?.forSlot;
   const placements = useMemo(
-    () => (shell ? [...shell.forSlot("sidebar"), ...shell.forSlot("main")] : []),
-    [shell],
+    () => (forSlot ? [...forSlot("sidebar"), ...forSlot("main")] : []),
+    [forSlot],
   );
 
   const setFilter = useCallback(

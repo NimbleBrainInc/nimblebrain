@@ -91,7 +91,7 @@ const { NoticeProvider } = await import("../components/notices");
 const withNotices = (el: React.ReactNode) => React.createElement(NoticeProvider, null, el);
 const ReactDOMClient = await import("react-dom/client");
 const { act } = await import("react");
-const { MemoryRouter, Route, Routes, useNavigate } = await import("react-router-dom");
+const { MemoryRouter, Route, Routes, useLocation, useNavigate } = await import("react-router-dom");
 const { NotificationsContext } = await import("../context/NotificationsContext");
 const { ShellProvider } = await import("../context/ShellContext");
 const { WorkspaceAppIconsContext } = await import("../context/WorkspaceAppIconsContext");
@@ -126,8 +126,11 @@ let unmount: (() => void) | null = null;
 
 /** The router's navigate, so a test can move `?item=` under a mounted page. */
 let navigate: ReturnType<typeof useNavigate>;
+/** Where the router is, so a test can read what a followed link carried. */
+let location: ReturnType<typeof useLocation>;
 function NavigateProbe() {
   navigate = useNavigate();
+  location = useLocation();
   return null;
 }
 
@@ -345,6 +348,9 @@ describe("a link is a link only where the shell can open it", () => {
       (a) => a.textContent === "Open in Scheduled",
     );
     expect(open?.getAttribute("href")).toBe("/w/ws-outbound/tasks");
+    await click(open!);
+    expect(location.pathname).toBe("/w/ws-outbound/tasks");
+    expect(location.state).toEqual({ appTarget: "tasks://runs/run_1" });
   });
 
   test("the same URI is text when this workspace mounts no such placement", async () => {

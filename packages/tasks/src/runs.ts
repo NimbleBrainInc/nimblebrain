@@ -505,16 +505,20 @@ export function poorResultNotice(run: RunRecord): Notice {
   };
 }
 
-/** Why a task was turned off, in words that name nothing of the task. */
+/** Why a task was turned off. */
 export type DisableCause = "failures" | "budget" | "consent" | "fire_ceiling";
 
+/**
+ * Each names nothing of the task, and is true of one that runs only when asked, which has no
+ * switch and can still be started: "start it again" covers both.
+ */
 const DISABLE_BODIES: Record<DisableCause, string> = {
   failures:
-    "It kept failing, so it will not run again until the person who set it up turns it back on.",
+    "It failed too many times in a row. The person who set it up can open it to see what went wrong and start it again.",
   budget:
-    "It used up its token budget, so it will not run again until the person who set it up turns it back on.",
+    "It used up its token budget. The person who set it up can open it to raise the budget and start it again.",
   consent:
-    "It no longer has permission to run: its tools need approving again, or the person who set it up has left the workspace. Turning it back on in Scheduled approves its tools.",
+    "It no longer has permission to run: its tools need approving again, or the person who set it up has left the workspace. The person who set it up can open it to approve its tools and start it again.",
   fire_ceiling:
     "Notifications started it more often than its hourly limit allows, which usually means it is setting itself off. The person who set it up can fix that and turn it back on.",
 };

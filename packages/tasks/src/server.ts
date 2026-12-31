@@ -137,15 +137,19 @@ function definedAt(caller: pub.Caller, minor: number): boolean {
   return Number(caller.contractVersion?.split(".")[1] ?? 0) >= minor;
 }
 
-/** Take back what 1.2 added to a notice, for a host bound below it, which would refuse it whole. */
-function withoutNoticeSubjects(answer: Args): void {
-  if (!Array.isArray(answer.notices)) return;
-  answer.notices = (answer.notices as Notice[]).map(({ id, title, body, level }) => ({
+/**
+ * The answer without what 1.2 added to a notice, for a host bound below it, which would refuse
+ * it whole. A copy: a skip's answer is the object its fence keeps, repeated to a later claim.
+ */
+function withoutNoticeSubjects(answer: Args): Args {
+  if (!Array.isArray(answer.notices)) return answer;
+  const notices = (answer.notices as Notice[]).map(({ id, title, body, level }) => ({
     id,
     title,
     body,
     level,
   }));
+  return { ...answer, notices };
 }
 
 /** What a caller is told about a failure the contract has no code for; the detail goes to stderr. */
@@ -271,8 +275,8 @@ function runPrivate<T extends Tool>(
   }
   const handler = PRIVATE[tool];
   if (!handler) throw new Error(`no handler for "${tool}"`);
-  const result = opts.store.mutate(caller.workspaceId, (tx) => handler(tx, caller, input)) as Args;
-  if (!definedAt(caller, 2)) withoutNoticeSubjects(result);
+  const answer = opts.store.mutate(caller.workspaceId, (tx) => handler(tx, caller, input)) as Args;
+  const result = definedAt(caller, 2) ? answer : withoutNoticeSubjects(answer);
   const problem = sharedSchemaError(`${tool}_output`, result);
   if (problem) throw new Error(`${tool} answer fails its schema: ${problem}`);
   return result;

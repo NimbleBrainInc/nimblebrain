@@ -109,7 +109,7 @@ export function TasksUI() {
   useDataSync(() => refresh());
 
   const nameOf = useCallback((taskId: string) => tasks.find((t) => t.id === taskId)?.name, [tasks]);
-  const trail = useMemo(() => trailFor(stack), [stack]);
+  const trail = useMemo(() => trailFor(stack, nameOf), [stack, nameOf]);
   const hostShowsTrail = useTrail(
     trail.map(({ id, label }) => ({ id, label })),
     (id) => {

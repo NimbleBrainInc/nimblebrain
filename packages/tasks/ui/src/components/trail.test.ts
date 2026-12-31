@@ -44,6 +44,12 @@ describe("trailFor", () => {
     expect(trail[2]?.stack).toEqual(stack);
   });
 
+  test("a task's crumb takes its name once the task has loaded", () => {
+    const opened = stackAt("tasks://tasks/digest", () => undefined) ?? [];
+    expect(trailFor(opened).map((s) => s.label)).toEqual(["Scheduled", "Scheduled task"]);
+    expect(trailFor(opened, () => "Digest").map((s) => s.label)).toEqual(["Scheduled", "Digest"]);
+  });
+
   test("the same page twice is two crumbs with their own ids", () => {
     const ids = trailFor([TASK, { kind: "activity" }, TASK]).map((s) => s.id);
     expect(new Set(ids).size).toBe(ids.length);

@@ -1897,9 +1897,7 @@ export class Runtime {
       isMember: (wsId, ownerId) => this.isPrincipalWorkspaceMember(wsId, ownerId),
       workspaceIds: async () => (await this._workspaceStore.list()).map((ws) => ws.id),
       onWorkspaceCreated: (listener) => this._workspaceStore.onCreated((ws) => listener(ws.id)),
-      deliver: (wsId, notices) => {
-        void this.deliverContractNotices(TASKS_CONTRACT, wsId, notices);
-      },
+      deliver: (wsId, notices) => this.deliverContractNotices(TASKS_CONTRACT, wsId, notices),
       ended: (wsId, ownerId, run) => {
         const name = CONTRACT_SOURCE_NAMES.get(TASKS_CONTRACT);
         if (name) this.announceIdentitySourceChange(name, ownerId);
