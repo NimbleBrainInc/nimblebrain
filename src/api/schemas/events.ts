@@ -103,10 +103,13 @@ export interface PlacementsChangedEvent {
   wsId: string;
 }
 
-/** A person's personal connector was turned on or off in a workspace. Sent to that person only. */
+/** A person's own connector or plugin was turned on or off in a workspace. Sent to that person only. */
 export interface ConnectorGrantChangedEvent {
   userId: string;
-  serverName: string;
+  /** The connector. Absent when `address` names a plugin with no connection. */
+  serverName?: string;
+  /** The plugin, by its address, when it has no connection to name. */
+  address?: string;
   wsId: string;
   granted: boolean;
 }

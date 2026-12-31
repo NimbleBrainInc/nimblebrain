@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { serverNameFromRef } from "../connectors/runtime/paths.ts";
@@ -48,6 +49,20 @@ interface IdentityConnectorRecord {
   plugins?: InstalledPluginRecord[];
 }
 
+/** What a person's record holds, each array present. */
+export interface IdentityConnectors {
+  connectors: ConnectorRef[];
+  plugins: InstalledPluginRecord[];
+}
+
+function parseRecord(content: string): IdentityConnectors {
+  const record = JSON.parse(content) as IdentityConnectorRecord;
+  return {
+    connectors: Array.isArray(record.connectors) ? record.connectors : [],
+    plugins: Array.isArray(record.plugins) ? record.plugins : [],
+  };
+}
+
 export class IdentityConnectorStore {
   readonly #workDir: string;
 
@@ -86,6 +101,19 @@ export class IdentityConnectorStore {
   }
 
   /**
+   * The connectors and plugins together, read synchronously because the per-run
+   * skill pool (`Runtime.loadConversationSkills`) is.
+   */
+  readNow(userId: string): IdentityConnectors {
+    try {
+      return parseRecord(readFileSync(this.#recordPath(userId), "utf-8"));
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return { connectors: [], plugins: [] };
+      throw err;
+    }
+  }
+
+  /**
    * Write one plugin's record: replace the record of the same address in place
    * (an update keeps its install order), else append it.
    */
@@ -117,9 +145,7 @@ export class IdentityConnectorStore {
    * (hand-edited, partial) reads that array as empty; a JSON *syntax* error
    * propagates, since a corrupt record is a real fault the caller must see.
    */
-  async #read(
-    userId: string,
-  ): Promise<{ connectors: ConnectorRef[]; plugins: InstalledPluginRecord[] }> {
+  async #read(userId: string): Promise<IdentityConnectors> {
     let content: string;
     try {
       content = await readFile(this.#recordPath(userId), "utf-8");
@@ -127,11 +153,7 @@ export class IdentityConnectorStore {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return { connectors: [], plugins: [] };
       throw err;
     }
-    const record = JSON.parse(content) as IdentityConnectorRecord;
-    return {
-      connectors: Array.isArray(record.connectors) ? record.connectors : [],
-      plugins: Array.isArray(record.plugins) ? record.plugins : [],
-    };
+    return parseRecord(content);
   }
 
   /**

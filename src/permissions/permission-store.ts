@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { writeJsonAtomic } from "../util/atomic-json.ts";
 import { assertWorkspaceRootExists, WorkspaceContext } from "../workspace/context.ts";
+import { keyedChain } from "../workspace/serialize.ts";
 import { WORKSPACE_ID_RE } from "../workspace/workspace-store.ts";
 
 /**
@@ -15,7 +16,8 @@ import { WORKSPACE_ID_RE } from "../workspace/workspace-store.ts";
  * Schema:
  *   {
  *     connectors: { <serverName>: { tools: { <toolName>: "allow" | "disallow" } } },
- *     grants:     { <serverName>: [ <wsId>, ... ] }
+ *     grants:     { <serverName>: [ <wsId>, ... ] },
+ *     pluginGrants: { <name@catalog>: [ <wsId>, ... ] }
  *   }
  *
  * Default policy: tools not present in the store are treated as "allow".
@@ -32,7 +34,8 @@ import { WORKSPACE_ID_RE } from "../workspace/workspace-store.ts";
  * revoking it is theirs). Absence of a grant means "not granted" — the
  * dispatch-time check fails closed uniformly, in every workspace including one
  * the user alone belongs to — no free-at-home. The store is a dumb ledger; it
- * faithfully records whatever grant it is handed.
+ * faithfully records whatever grant it is handed. `pluginGrants` is the same
+ * for a personal plugin that has no connector to grant.
  *
  * Future expansion (see WORKSPACE_SECRETS_BROKER_SPEC): "needs_approval"
  * as a third state once the agent-pause-and-confirm flow lands.
@@ -57,12 +60,46 @@ export interface ConnectorPermissions {
 /** Personal-connector grants: connector serverName → the workspace ids it may be used in. */
 export type ConnectorGrants = Record<string, string[]>;
 
+/** Grants of personal plugins with no connection: plugin address → workspace ids. */
+export type PluginGrants = Record<string, string[]>;
+
 export interface PermissionsRecord {
   connectors: Record<string, ConnectorPermissions>;
   grants?: ConnectorGrants;
+  pluginGrants?: PluginGrants;
 }
 
+type GrantKind = "grants" | "pluginGrants";
+
 const ID_RE = /^[a-z0-9_-]{1,128}$/i;
+/** A plugin's address, `name@catalog`. */
+const ADDRESS_RE = /^[^\s@][^\s]{0,254}@[^\s@]{1,128}$/;
+
+const recordWrites = keyedChain();
+
+/** A stored record; a missing or malformed `connectors` reads as empty and costs no grant. */
+function parseRecord(content: string): PermissionsRecord {
+  const parsed = JSON.parse(content) as PermissionsRecord;
+  if (parsed.connectors && typeof parsed.connectors === "object") return parsed;
+  return { ...parsed, connectors: {} };
+}
+
+/** Remove one grant in place, pruning what it empties. Returns whether it was there. */
+function dropGrant(
+  record: PermissionsRecord,
+  kind: GrantKind,
+  name: string,
+  wsId: string,
+): boolean {
+  const grants = record[kind];
+  const existing = grants?.[name];
+  if (!grants || !existing?.includes(wsId)) return false;
+  const remaining = existing.filter((id) => id !== wsId);
+  if (remaining.length > 0) grants[name] = remaining;
+  else delete grants[name];
+  if (Object.keys(grants).length === 0) delete record[kind];
+  return true;
+}
 
 /**
  * File-backed permission store. One instance is shared across user-scope
@@ -106,31 +143,34 @@ export class PermissionStore {
     serverName: string,
     tools: Record<string, ToolPolicy>,
   ): Promise<void> {
-    const record = (await this.load(owner)) ?? { connectors: {} };
-    const existing = record.connectors[serverName]?.tools ?? {};
-    const merged: Record<string, ToolPolicy> = { ...existing };
-    for (const [name, policy] of Object.entries(tools)) {
-      if (policy === "allow") {
-        delete merged[name];
-      } else {
-        merged[name] = policy;
+    await this.exclusive(owner, async () => {
+      const record = (await this.load(owner)) ?? { connectors: {} };
+      const existing = record.connectors[serverName]?.tools ?? {};
+      const merged: Record<string, ToolPolicy> = { ...existing };
+      for (const [name, policy] of Object.entries(tools)) {
+        if (policy === "allow") {
+          delete merged[name];
+        } else {
+          merged[name] = policy;
+        }
       }
-    }
-    if (Object.keys(merged).length === 0) {
-      delete record.connectors[serverName];
-    } else {
-      record.connectors[serverName] = { tools: merged };
-    }
-    await this.save(owner, record);
+      if (Object.keys(merged).length === 0) {
+        delete record.connectors[serverName];
+      } else {
+        record.connectors[serverName] = { tools: merged };
+      }
+      await this.save(owner, record);
+    });
   }
 
   /** Drop all tool policies for a connector (e.g., on uninstall). */
   async deleteConnector(owner: PermissionOwner, serverName: string): Promise<void> {
-    const record = await this.load(owner);
-    if (!record) return;
-    if (!record.connectors[serverName]) return;
-    delete record.connectors[serverName];
-    await this.save(owner, record);
+    await this.exclusive(owner, async () => {
+      const record = await this.load(owner);
+      if (!record?.connectors[serverName]) return;
+      delete record.connectors[serverName];
+      await this.save(owner, record);
+    });
   }
 
   // ── personal-connector grants ─────────────────────────────────
@@ -195,16 +235,7 @@ export class PermissionStore {
    */
   async grantConnector(userId: string, serverName: string, wsId: string): Promise<boolean> {
     if (!ID_RE.test(serverName)) throw new Error(`Invalid connector name: ${serverName}`);
-    if (!WORKSPACE_ID_RE.test(wsId)) throw new Error(`Invalid workspace id: ${wsId}`);
-    const owner: PermissionOwner = { scope: "user", userId };
-    const record = (await this.load(owner)) ?? { connectors: {} };
-    const grants = record.grants ?? {};
-    const existing = grants[serverName] ?? [];
-    if (existing.includes(wsId)) return false;
-    grants[serverName] = [...existing, wsId];
-    record.grants = grants;
-    await this.save(owner, record);
-    return true;
+    return this.addGrant(userId, "grants", serverName, wsId);
   }
 
   /**
@@ -214,41 +245,120 @@ export class PermissionStore {
    * Returns whether the stored grants changed.
    */
   async revokeConnector(userId: string, serverName: string, wsId: string): Promise<boolean> {
-    // No ID_RE / WORKSPACE_ID_RE guard here (unlike grantConnector): a
-    // malformed key can never be in a strictly-written ledger, so revoking
-    // one is a safe no-op — the includes() check below simply misses.
+    return this.removeGrant(userId, "grants", serverName, wsId);
+  }
+
+  // ── grants of a plugin that has no connection ─────────────────
+  //
+  // A grant is per plugin (ADR-0069). A plugin's connections carry it where it
+  // has any; one that brings only skills has none, so its grant is stored under
+  // its address. `personalPluginGranted` is the rule that reads the two.
+
+  /** The workspaces a user turned the plugin at `address` on in, by address. */
+  async getPluginGrants(userId: string, address: string): Promise<string[]> {
+    return (await this.load({ scope: "user", userId }))?.pluginGrants?.[address] ?? [];
+  }
+
+  /** Every such grant of a user, `address → workspace ids`, in one file load. */
+  async listPluginGrants(userId: string): Promise<PluginGrants> {
+    return (await this.load({ scope: "user", userId }))?.pluginGrants ?? {};
+  }
+
+  /** Turn a plugin that has no connection on in a workspace. As `grantConnector`. */
+  async grantPlugin(userId: string, address: string, wsId: string): Promise<boolean> {
+    if (!ADDRESS_RE.test(address)) throw new Error(`Invalid plugin address: ${address}`);
+    return this.addGrant(userId, "pluginGrants", address, wsId);
+  }
+
+  /** Turn it off again. As `revokeConnector`. */
+  async revokePlugin(userId: string, address: string, wsId: string): Promise<boolean> {
+    return this.removeGrant(userId, "pluginGrants", address, wsId);
+  }
+
+  /**
+   * End every grant a user made to `wsId`, of connectors and plugins: a grant
+   * ends when its owner leaves the workspace (ADR-0069), so coming back turns
+   * nothing on.
+   */
+  async revokeWorkspace(userId: string, wsId: string): Promise<void> {
     const owner: PermissionOwner = { scope: "user", userId };
-    const record = await this.load(owner);
-    const existing = record?.grants?.[serverName];
-    if (!record?.grants || !existing?.includes(wsId)) return false;
-    const grants = record.grants;
-    const remaining = existing.filter((id) => id !== wsId);
-    if (remaining.length === 0) {
-      delete grants[serverName];
-    } else {
-      grants[serverName] = remaining;
+    await this.exclusive(owner, async () => {
+      const record = await this.load(owner);
+      if (!record) return;
+      let changed = false;
+      for (const kind of ["grants", "pluginGrants"] as const) {
+        for (const name of Object.keys(record[kind] ?? {})) {
+          changed = dropGrant(record, kind, name, wsId) || changed;
+        }
+      }
+      if (changed) await this.save(owner, record);
+    });
+  }
+
+  /**
+   * Both kinds of a user's grants, read synchronously because the per-run
+   * skill pool (`Runtime.loadConversationSkills`) is.
+   */
+  grantsNow(userId: string): { connectors: ConnectorGrants; plugins: PluginGrants } {
+    const path = this.permissionPath({ scope: "user", userId });
+    let record: PermissionsRecord | null = null;
+    try {
+      if (path) record = parseRecord(readFileSync(path, "utf-8"));
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     }
-    if (Object.keys(grants).length === 0) {
-      record.grants = undefined;
-    }
-    await this.save(owner, record);
-    return true;
+    return { connectors: record?.grants ?? {}, plugins: record?.pluginGrants ?? {} };
   }
 
   // ── internals ─────────────────────────────────────────────────
+
+  private addGrant(userId: string, kind: GrantKind, name: string, wsId: string): Promise<boolean> {
+    if (!WORKSPACE_ID_RE.test(wsId)) throw new Error(`Invalid workspace id: ${wsId}`);
+    const owner: PermissionOwner = { scope: "user", userId };
+    return this.exclusive(owner, async () => {
+      const record = (await this.load(owner)) ?? { connectors: {} };
+      const grants = record[kind] ?? {};
+      const existing = grants[name] ?? [];
+      if (existing.includes(wsId)) return false;
+      grants[name] = [...existing, wsId];
+      record[kind] = grants;
+      await this.save(owner, record);
+      return true;
+    });
+  }
+
+  private removeGrant(
+    userId: string,
+    kind: GrantKind,
+    name: string,
+    wsId: string,
+  ): Promise<boolean> {
+    // No name or workspace-id guard here (unlike `addGrant`): a malformed key
+    // can never be in a strictly-written ledger, so revoking one is a no-op.
+    const owner: PermissionOwner = { scope: "user", userId };
+    return this.exclusive(owner, async () => {
+      const record = await this.load(owner);
+      if (!record || !dropGrant(record, kind, name, wsId)) return false;
+      await this.save(owner, record);
+      return true;
+    });
+  }
+
+  /**
+   * Run one read-through-write of an owner's record at a time: the record is
+   * replaced whole, so two overlapping writes would each persist their own
+   * read, and a policy write could bring back a grant just revoked.
+   */
+  private exclusive<T>(owner: PermissionOwner, task: () => Promise<T>): Promise<T> {
+    return recordWrites.run(this.permissionPath(owner) ?? "", task);
+  }
 
   private async load(owner: PermissionOwner): Promise<PermissionsRecord | null> {
     const path = this.permissionPath(owner);
     if (!path) return null;
     try {
       const content = await readFile(path, "utf-8");
-      const parsed = JSON.parse(content) as PermissionsRecord;
-      if (!parsed.connectors || typeof parsed.connectors !== "object") {
-        // Normalize a malformed/absent `connectors` without discarding a
-        // valid `grants` block that shares the same file.
-        return parsed.grants ? { connectors: {}, grants: parsed.grants } : { connectors: {} };
-      }
-      return parsed;
+      return parseRecord(content);
     } catch (err: unknown) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw err;

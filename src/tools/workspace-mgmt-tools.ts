@@ -886,6 +886,9 @@ async function handleRemoveMember(
   }
 
   try {
+    // First, so a failure leaves a member with nothing on rather than a former
+    // member whose grants come back when they do (ADR-0069).
+    await ctx.runtime.getPermissionStore().revokeWorkspace(userId, workspaceId);
     const updated = await ctx.workspaceStore.removeMember(workspaceId, userId);
     logMemberChange(ctx, "removed", workspaceId, userId);
     const data = {

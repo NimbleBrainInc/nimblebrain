@@ -473,15 +473,13 @@ describe("Skills tab", () => {
         id: "person:granola",
         displayName: "Granola",
         owner: { kind: "person" },
-        // Not every connection of it is on here. The listing sends only what
-        // reaches this workspace: the bound skill of a connection that is on,
-        // and the one bound to no server, which goes where its owner does.
+        // Not every connection of it is on here, so it is off here. The listing
+        // sends the bound skill of the connection that is on, and names the one
+        // bound to no server without saying how it loads, since it does not.
         granted: false,
         skills: [
           { name: "granola-notes", kind: "overlay", serverName: "granola" },
-          // Bound to no server: it goes where its owner does, on here or not.
-          // It loads when the agent asks, the default a list does not spell out.
-          { name: "meeting-recaps", kind: "unbound", loading: { mechanism: "on_request" } },
+          { name: "meeting-recaps", kind: "unbound" },
         ],
       }),
       // A skill installed on its own: a plugin with no server.
@@ -575,7 +573,9 @@ describe("Skills tab", () => {
     expect(line(group()!.querySelector('[data-skill-name="granola-notes"]')!)).toBe(
       "When Granola is used",
     );
-    expect(line(group()!.querySelector('[data-skill-name="meeting-recaps"]')!)).toBe("Granola");
+    expect(line(group()!.querySelector('[data-skill-name="meeting-recaps"]')!)).toBe(
+      "Granola · Off here",
+    );
     expect(line(group()!.querySelector('[data-skill-name="slack-threads"]')!)).toBe(
       "When Slack is used",
     );

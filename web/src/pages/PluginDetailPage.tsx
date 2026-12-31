@@ -19,6 +19,7 @@ import {
   readSkillBody,
   removePersonalConnector,
   revokeConnector,
+  setPluginOn,
   signOutPersonalConnector,
   uninstallPlugin,
   updatePlugin,
@@ -182,13 +183,7 @@ function PluginDetail({ slug, pluginRef }: { slug: string; pluginRef: string }) 
   }
   if (plugin.servers.length === 0) {
     return (
-      <SkillsPlugin
-        plugin={plugin}
-        plugins={plugins}
-        slug={slug}
-        wsId={wsId}
-        onChanged={() => void refresh()}
-      />
+      <SkillsPlugin plugin={plugin} plugins={plugins} slug={slug} wsId={wsId} onChanged={refresh} />
     );
   }
   return plugin.owner.kind === "workspace" ? (
@@ -413,7 +408,10 @@ function ownSkillRow(
   return {
     name: skill.name,
     description: skill.description,
-    loads: skillLoadsText(skill, plugins, { includeDefault: true }) ?? "",
+    // The listing leaves `loading` out for a plugin that is off here.
+    loads: skill.loading
+      ? (skillLoadsText(skill, plugins, { includeDefault: true }) ?? "")
+      : "Off here",
     details,
   };
 }
@@ -447,7 +445,7 @@ function PluginOwnSkills({
         title="Skills"
         hint={
           plugin.owner.kind === "person"
-            ? "These load like your own skills, in every workspace you are in. They are read-only: an update replaces them."
+            ? `These load only in workspaces where ${plugin.displayName} is on. They are read-only: an update replaces them.`
             : "These load like the workspace's own skills. They are read-only: an update replaces them."
         }
       />
@@ -482,9 +480,11 @@ function PluginOwnSkills({
 
 /**
  * A plugin with no server: skills installed from a catalog on their own. There
- * is no connection to sign in, grant or configure, so the page is its name,
- * its skills, its update, and Remove (by its address) for whoever may change
- * its owner: the person, or a workspace admin. A required one is not removed.
+ * is no connection to sign in or configure, so the page is its name, its
+ * skills, its update, and Remove (by its address) for whoever may change its
+ * owner: the person, or a workspace admin. A required one is not removed. A
+ * person's own is turned on here and off again at once, with no confirm: it
+ * brings no account the agent would act as.
  */
 function SkillsPlugin({
   plugin,
@@ -497,18 +497,39 @@ function SkillsPlugin({
   plugins: readonly Plugin[];
   slug: string;
   wsId: string;
-  onChanged: () => void;
+  onChanged: () => Promise<void>;
 }) {
   const navigate = useNavigate();
   const { workspaces } = useWorkspaceContext();
   const { refresh: refreshSidebarUpdates } = usePluginUpdates();
   const canWriteWorkspace = useCanWriteActiveWorkspace();
+  const notify = useNotice();
   const [confirmingRemove, setConfirmingRemove] = useState(false);
+  // The state a change in flight is moving to, shown until it lands or fails.
+  const [pending, setPending] = useState<boolean | null>(null);
   const mine = plugin.owner.kind === "person";
   const canManage = mine || canWriteWorkspace;
   const workspaceName = workspaces.find((w) => w.id === wsId)?.name ?? "this workspace";
   const name = plugin.displayName;
   const address = plugin.address;
+
+  const turn = async (on: boolean) => {
+    if (!address) return;
+    setPending(on);
+    try {
+      await setPluginOn(address, wsId, on);
+      notify({ level: "success", title: `${name} is ${on ? "on" : "off"} in ${workspaceName}` });
+    } catch (err) {
+      notify({
+        level: "error",
+        title: `Couldn't turn ${name} ${on ? "on" : "off"} in ${workspaceName}`,
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      await onChanged();
+      setPending(null);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -522,7 +543,7 @@ function SkillsPlugin({
           <h1 className="text-2xl font-semibold tracking-tight leading-tight">{name}</h1>
           <p className="mt-1 text-xs text-muted-foreground" data-testid="plugin-owner">
             {mine
-              ? "Skills for you, in every workspace"
+              ? "Skills for you, where you turn them on"
               : `Skills for everyone in ${workspaceName}`}
           </p>
           {plugin.description && (
@@ -550,8 +571,21 @@ function SkillsPlugin({
         workspaceName={workspaceName}
         wsId={wsId}
         canManage={canManage}
-        onUpdated={onChanged}
+        onUpdated={() => void onChanged()}
       />
+
+      {mine && address && (
+        <HereSection
+          name={name}
+          workspaceName={workspaceName}
+          on={pending ?? plugin.granted}
+          changing={pending !== null}
+          connected
+          ready
+          onUse={() => void turn(true)}
+          onStop={() => void turn(false)}
+        />
+      )}
 
       <PluginOwnSkills plugin={plugin} plugins={plugins} wsId={wsId} />
 

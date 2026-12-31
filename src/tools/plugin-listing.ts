@@ -1,5 +1,6 @@
 import type { ConnectedAccountIdentity } from "../connectors/providers/managed-provider.ts";
 import type { PlacementDeclaration, PlacementEntry } from "../connectors/runtime/types.ts";
+import type { PluginGrants } from "../permissions/permission-store.ts";
 import type {
   Plugin,
   PluginAccount,
@@ -8,6 +9,7 @@ import type {
   PluginSkill,
   PluginsListOutput,
 } from "../platform/schemas/plugins.ts";
+import { personalPluginGranted } from "../plugins/installed/grants.ts";
 import {
   boundConnectorOf,
   connectionOf,
@@ -115,6 +117,8 @@ export interface PluginListingFacts {
   workspacePool?: readonly PoolSkillFacts[];
   /** The caller's unbound managed skills, from their pool. */
   personalPool?: readonly PoolSkillFacts[];
+  /** The workspaces the caller's plugins with no connection are on in, by address. */
+  pluginGrants?: PluginGrants;
   /** The workspace's placements (`PlacementRegistry.forWorkspace`). */
   placements: readonly PlacementEntry[];
 }
@@ -151,16 +155,20 @@ export function projectPlugins(facts: PluginListingFacts): PluginsListOutput {
   // delivers it when that connection's tools are used, which is only where the
   // connection is granted (`Runtime.loadConnectorSkillCandidates`). So it is
   // listed by connection, from the owner's store, for each connection granted
-  // here. An unbound skill loads from its owner's pool in every workspace they
-  // are in, granted here or not, and the record names it. Its apps come from
-  // its own placements, and only where it is granted, since a view of a plugin
-  // that does not act here cannot render here. A person's plugin acts here
-  // when every connection it has here is granted.
+  // here. An unbound skill loads from its owner's pool where the plugin is
+  // granted; the record names it everywhere, and it says how it loads only
+  // where it does. Its apps come from its own placements, and only where it is
+  // granted, since a view of a plugin that does not act here cannot render
+  // here. `personalPluginGranted` says where a person's plugin acts.
   const personal = grouped(facts.personal, facts.personalRecords ?? [], facts.displays);
   // A personal connection's published skills reach no run, so none is listed.
   const personalSkillFacts = { overlays: facts.personalOverlays ?? [], published: [] };
   const personalPlugins = personal.map((g): Plugin => {
-    const granted = g.connectors.every((c) => c.grantedWorkspaces.includes(facts.wsId));
+    const granted = personalPluginGranted(
+      facts.wsId,
+      g.connectors.map((c) => c.grantedWorkspaces),
+      g.record && facts.pluginGrants?.[g.record.address],
+    );
     return {
       id: g.record ? `person:plugin:${g.record.address}` : `person:${g.connectors[0]?.serverName}`,
       ...g.display,
@@ -172,7 +180,9 @@ export function projectPlugins(facts: PluginListingFacts): PluginsListOutput {
         ...g.connectors
           .filter((c) => c.grantedWorkspaces.includes(facts.wsId))
           .flatMap((c) => skillsOf(c.serverName, personalSkillFacts)),
-        ...(g.record ? unboundSkills(g.record, facts.personalPool) : []),
+        ...(g.record
+          ? unboundSkills(g.record, facts.personalPool).map((s) => (granted ? s : notLoading(s)))
+          : []),
       ],
       apps: granted ? g.connectors.flatMap(personalAppsOf) : [],
     };
@@ -311,6 +321,11 @@ function unboundSkills(
   return record.skills
     .filter((skill) => !boundConnectorOf(record, skill))
     .map((skill) => unboundSkill(record, skill, pool));
+}
+
+/** An unbound skill of a plugin that is off here: readable, and loading nowhere here. */
+function notLoading({ loading: _, ...skill }: PluginSkill): PluginSkill {
+  return skill;
 }
 
 function unboundSkill(

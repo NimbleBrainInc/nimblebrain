@@ -233,6 +233,7 @@ function buildHarness(): Harness {
       stub<PermissionStore>({
         deleteConnector: async () => {},
         listConnectorGrants: async () => ({}),
+        getPluginGrants: async () => [],
         getConnectorGrants: async () => [],
         revokeConnector: async () => false,
       }),

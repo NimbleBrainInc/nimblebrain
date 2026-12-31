@@ -240,10 +240,11 @@ function pluginSkillLine(row: PluginSkillRow, input: SkillMechanismInput | undef
  * The line of a plugin's skill bound to none of its servers: its plugin, then
  * when it loads, as an authored skill's row says it (`skillLoadsText`), from
  * what the plugin listing reports of it. It loads as its owner's skills do, so
- * its tool patterns are its own and may reach any plugin's tools.
+ * its tool patterns are its own and may reach any plugin's tools. One of a
+ * person's plugin that is off here loads nowhere here, and says so.
  */
 function unboundSkillLine(row: PluginSkillRow, plugins: readonly Plugin[]): string {
-  const loads = skillLoadsText(row.skill, plugins);
+  const loads = row.plugin.granted ? skillLoadsText(row.skill, plugins) : "Off here";
   return loads ? `${row.plugin.displayName} · ${loads}` : row.plugin.displayName;
 }
 

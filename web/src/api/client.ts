@@ -989,6 +989,20 @@ export async function revokeConnector(serverName: string, wsId: string): Promise
 }
 
 /**
+ * Turn the caller's own plugin at `address` on or off in `wsId`, for one that
+ * has no connection: it brings only skills, so there is no connector to grant.
+ */
+export async function setPluginOn(address: string, wsId: string, on: boolean): Promise<void> {
+  const action = on ? "grant_connector" : "revoke_connector";
+  const result = await callToolWithoutWorkspace("nb", "manage_connectors", {
+    action,
+    address,
+    wsId,
+  });
+  unwrapStructured(result, action);
+}
+
+/**
  * Sign a PERSONAL connector out and keep it: deletes the identity credentials
  * and ends its live connection. The install, every workspace it is on in, and
  * its tool permissions stay, so Connect signs it back in.

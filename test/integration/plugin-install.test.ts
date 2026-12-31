@@ -439,15 +439,16 @@ describe("plugin install", () => {
       publish("notion", notionPlugin()),
       publish("notes", skill, { type: "application/agent-skills+md" }),
     ]);
-    const { call } = await boot();
+    const { wsId, call } = await boot();
     for (const address of ["notion@test", "notes@test"]) {
-      const installed = await call({ action: "install", address, scope: "identity" });
+      // Turned on here, so each says how it loads here.
+      const installed = await call({ action: "install", address, scope: "identity", wsId });
       expect(installed.isError).toBe(false);
     }
 
     const { plugins } = (await call({ action: "list_plugins" }))
       .structuredContent as PluginsListOutput;
-    // The bound skill is not a person's to list; the unbound ones are read
+    // The bound skill is its connection's, on here; the unbound ones are read
     // from the person's pool, which no workspace holds.
     const pooled = (address: string, name: string) => ({
       id: join(workDir, "users", ADMIN.id, "plugin-skills", address, `${name}.md`),
@@ -458,6 +459,12 @@ describe("plugin install", () => {
       [
         "person:plugin:notion@test",
         [
+          {
+            name: "notion",
+            description: "How to use notion.",
+            kind: "overlay",
+            serverName: NOTION_SERVER,
+          },
           {
             name: "writing",
             description: "How to use writing.",

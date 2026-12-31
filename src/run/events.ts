@@ -539,7 +539,10 @@ export type PlacementsChangedPayload = Static<typeof PlacementsChangedPayload>;
  */
 export const ConnectorGrantChangedPayload = Type.Object({
   userId: Type.String(),
-  serverName: Type.String(),
+  /** The connector granted. Absent when `address` names a plugin with no connection. */
+  serverName: Type.Optional(Type.String()),
+  /** The plugin granted, by its address, when it has no connection to name. */
+  address: Type.Optional(Type.String()),
   wsId: Type.String(),
   granted: Type.Boolean(),
 });

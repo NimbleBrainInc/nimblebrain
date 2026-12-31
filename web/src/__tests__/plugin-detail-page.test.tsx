@@ -54,6 +54,7 @@ const listPersonalConnectors = mock<typeof ApiClient.listPersonalConnectors>(asy
 }));
 const grantConnector = mock<typeof ApiClient.grantConnector>(async () => {});
 const revokeConnector = mock<typeof ApiClient.revokeConnector>(async () => {});
+const setPluginOn = mock<typeof ApiClient.setPluginOn>(async () => {});
 const readSkillBody = mock<typeof ApiClient.readSkillBody>(async (_wsId, id) => ({
   body: `Body of ${id}`,
 }));
@@ -115,6 +116,7 @@ mock.module("../api/client", () => ({
   listPersonalConnectors,
   grantConnector,
   revokeConnector,
+  setPluginOn,
   listConnectorSkills,
   readSkillBody,
   initiateIdentityConnect,
@@ -199,6 +201,7 @@ beforeEach(() => {
     listPersonalConnectors,
     grantConnector,
     revokeConnector,
+    setPluginOn,
     initiateIdentityConnect,
     initiateComposioIdentityConnect,
     signOutPersonalConnector,
@@ -856,7 +859,7 @@ describe("PluginDetailPage — skills bound to no server", () => {
     plugins = [mine];
     mounted = await mount(pagePath(mine.id), "member");
     expect(testId(mounted.container, "plugin-owner")?.textContent).toBe(
-      "Skills for you, in every workspace",
+      "Skills for you, where you turn them on",
     );
     await click(testId(mounted.container, "plugin-remove"));
     await click(button(dialog()!, "Remove"));
@@ -902,6 +905,38 @@ describe("PluginDetailPage — skills bound to no server", () => {
 
     mounted = await mount(pagePath("person:granola"));
     expect(ownSkills(mounted.container)).toEqual(["Meeting recaps"]);
+  });
+
+  test("a person turns their own on here and off again, and its skills say where they load", async () => {
+    const skill = { ...NOTES.skills[0]!, loading: undefined };
+    const mine: Plugin = { ...NOTES, id: "person:plugin:notes@acme", owner: { kind: "person" } };
+    plugins = [{ ...mine, granted: false, skills: [skill] }];
+    mounted = await mount(pagePath(mine.id), "member");
+    const here = () => testId(mounted!.container, "plugin-here")!;
+    expect(here().textContent).toContain("until you turn it on");
+    expect(ownSkills(mounted.container)[0]).toContain("Off here");
+
+    plugins = [mine];
+    await click(button(here(), "Use here"));
+    await settle();
+    expect(setPluginOn).toHaveBeenLastCalledWith("notes@acme", WS_ID, true);
+    expect(here().textContent).toContain("On here.");
+    expect(ownSkills(mounted.container)[0]).not.toContain("Off here");
+
+    // A failed change leaves it as it was.
+    setPluginOn.mockImplementationOnce(async () => {
+      throw new Error("no");
+    });
+    await click(button(here(), "Stop using here"));
+    await settle();
+    expect(setPluginOn).toHaveBeenLastCalledWith("notes@acme", WS_ID, false);
+    expect(here().textContent).toContain("On here.");
+  });
+
+  test("a workspace's skills-only plugin has nothing to turn on", async () => {
+    plugins = [NOTES];
+    mounted = await mount(pagePath(NOTES.id), "admin");
+    expect(testId(mounted.container, "plugin-here")).toBeNull();
   });
 });
 

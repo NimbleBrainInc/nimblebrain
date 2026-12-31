@@ -66,7 +66,11 @@ import type { RequirementCases } from "../permissions/kernel-requirement.ts";
 import type { PermissionOwner, ToolPolicy } from "../permissions/permission-store.ts";
 import type { PluginAccount, PluginsListOutput } from "../platform/schemas/plugins.ts";
 import { ArtifactError, obtainArtifact, readArtifact } from "../plugins/installed/artifact.ts";
-import type { InstalledPluginRecord, PluginOwner } from "../plugins/installed/record.ts";
+import {
+  connectionOf,
+  type InstalledPluginRecord,
+  type PluginOwner,
+} from "../plugins/installed/record.ts";
 import { textContent } from "../run/content-helpers.ts";
 import type { ToolResult } from "../run/types.ts";
 import type { Runtime } from "../runtime/runtime.ts";
@@ -91,6 +95,7 @@ import { CREDENTIAL_PROVIDER } from "./credential-transport-credential.ts";
 import type { KernelTool } from "./in-process-app.ts";
 import { hasMcpOAuthTokens, McpOAuthRecords } from "./mcp-oauth-records.ts";
 import { McpSource, REMOTE_TOOL_LIST_MAX_AGE_MS } from "./mcp-source.ts";
+import { setPersonalGrant } from "./personal-grants.ts";
 import {
   type ConnectorOps,
   findListedEntry,
@@ -405,7 +410,7 @@ export function createManageConnectorsTool(ctx: ManageConnectorsContext): Kernel
         address: {
           type: "string",
           description:
-            "A catalog item's address, `name@catalog` (e.g. `notion@nimblebrain`), as Browse lists it. For `install` it may stand in for `entry`; for `uninstall` it removes that plugin and exactly what its install produced; for `update_plugin` (required) it replaces the plugin with what its catalog lists now; for `get_setup` (required) it names the Browse row whose full install action to read; for `set_oauth_client` it names the row whose OAuth client is set, when the client's server is not installed yet. With `scope: \"identity\"` it is the caller's own plugin.",
+            "A catalog item's address, `name@catalog` (e.g. `notion@nimblebrain`), as Browse lists it. For `install` it may stand in for `entry`; for `uninstall` it removes that plugin and exactly what its install produced; for `update_plugin` (required) it replaces the plugin with what its catalog lists now; for `get_setup` (required) it names the Browse row whose full install action to read; for `set_oauth_client` it names the row whose OAuth client is set, when the client's server is not installed yet; for `grant_connector` and `revoke_connector` it stands in for `serverName` to turn one of the caller's own plugins that has no connection (it brings only skills) on or off in `wsId`. With `scope: \"identity\"` it is the caller's own plugin.",
         },
         entry: {
           type: "object",
@@ -562,9 +567,21 @@ export function createManageConnectorsTool(ctx: ManageConnectorsContext): Kernel
         case "list_personal_catalog":
           return handleListPersonalCatalog(ctx, args.callerId);
         case "grant_connector":
-          return handleGrantConnector(ctx, args.callerId, args.serverName, args.grantTargetWsId);
+          return handleGrantConnector(
+            ctx,
+            args.callerId,
+            args.serverName,
+            args.grantTargetWsId,
+            args.address,
+          );
         case "revoke_connector":
-          return handleRevokeConnector(ctx, args.callerId, args.serverName, args.grantTargetWsId);
+          return handleRevokeConnector(
+            ctx,
+            args.callerId,
+            args.serverName,
+            args.grantTargetWsId,
+            args.address,
+          );
         case "set_secret":
           return handleSetSecret(ctx, args.wsId, args.identity, args.key, args.value);
         case "delete_secret":
@@ -847,13 +864,15 @@ async function handleListPlugins(
   }
   if (!callerId) return errResult("Authentication required.");
   const records = ctx.runtime.getPluginRecords();
-  const [workspace, personal, published, workspaceRecords, personalRecords] = await Promise.all([
-    listInstalledEntries(ctx, wsId, callerId, { withIdentity: true }),
-    listPersonalConnectorEntries(ctx, callerId, { withPlacements: true }),
-    ctx.runtime.listPublishedSkills(wsId),
-    records.list({ kind: "workspace", wsId }),
-    records.list({ kind: "person", userId: callerId }),
-  ]);
+  const [workspace, personal, published, workspaceRecords, personalRecords, pluginGrants] =
+    await Promise.all([
+      listInstalledEntries(ctx, wsId, callerId, { withIdentity: true }),
+      listPersonalConnectorEntries(ctx, callerId, { withPlacements: true }),
+      ctx.runtime.listPublishedSkills(wsId),
+      records.list({ kind: "workspace", wsId }),
+      records.list({ kind: "person", userId: callerId }),
+      ctx.runtime.getPermissionStore().listPluginGrants(callerId),
+    ]);
   const output: PluginsListOutput = projectPlugins({
     wsId,
     workspaceRecords,
@@ -866,6 +885,7 @@ async function handleListPlugins(
     published,
     workspacePool: poolSkillFacts(ctx, { kind: "workspace", wsId }, workspaceRecords),
     personalPool: poolSkillFacts(ctx, { kind: "person", userId: callerId }, personalRecords),
+    pluginGrants,
     placements: ctx.runtime.getPlacementRegistry().forWorkspace(wsId),
   });
   const lines = output.plugins.map((p) => {
@@ -1897,8 +1917,8 @@ function pluginInstallContext(
 
 /**
  * `install` of a catalog item by its address (ADR-0077): the plugin install
- * path, recorded. A personal install with a `wsId` grants each connector it
- * connected there, as a personal connector install does (ADR-0069).
+ * path, recorded. A personal install with a `wsId` turns the plugin on there
+ * (ADR-0069): each connector it connected, or the plugin itself when it has none.
  */
 async function handleInstallPlugin(
   ctx: ManageConnectorsContext,
@@ -1919,7 +1939,10 @@ async function handleInstallPlugin(
   if (result.isError || !target) return result;
   const serverNames = (result.structuredContent?.serverNames as string[] | undefined) ?? [];
   for (const serverName of serverNames) {
-    await setPersonalGrant(ctx, identity.id, serverName, target.id, true);
+    await setPersonalGrant(ctx.runtime, identity.id, { serverName }, target.id, true);
+  }
+  if (serverNames.length === 0) {
+    await setPersonalGrant(ctx.runtime, identity.id, { address }, target.id, true);
   }
   return {
     ...result,
@@ -4783,10 +4806,12 @@ async function handleGrantConnector(
   callerId: string | null,
   serverName: string,
   targetWsId: string | null,
+  address: string | undefined,
 ): Promise<ToolResult> {
   if (!callerId) return errResult("Authentication required.");
-  if (!serverName) return errResult("serverName is required.");
+  if (!serverName && !address) return errResult("serverName or address is required.");
   if (!targetWsId) return errResult("wsId (the workspace to grant access to) is required.");
+  if (address) return grantPluginByAddress(ctx, callerId, address, targetWsId);
 
   // The connector must be one the caller installed on their identity.
   const installed = await new IdentityConnectorStore({ workDir: ctx.runtime.getWorkDir() }).get(
@@ -4801,7 +4826,7 @@ async function handleGrantConnector(
   const target = await personalGrantTarget(ctx, callerId, targetWsId, REQUIRES.grant_connector);
   if ("isError" in target) return target;
 
-  await setPersonalGrant(ctx, callerId, serverName, targetWsId, true);
+  await setPersonalGrant(ctx.runtime, callerId, { serverName }, targetWsId, true);
   return {
     content: textContent(`Granted "${serverName}" to ${target.name}.`),
     structuredContent: { ok: true, serverName, wsId: targetWsId },
@@ -4810,29 +4835,35 @@ async function handleGrantConnector(
 }
 
 /**
- * Turn a person's personal connector on (`granted`) or off in a workspace, and
- * tell that person's open tabs when the stored grants changed, so every surface
- * that shows the grant (the chat's plugin list, a plugin request card, the
- * sidebar's personal apps) refetches. A write that changed nothing (a re-grant,
- * a revoke of a grant that never existed) publishes nothing: no client state
- * can be stale from it. The event reaches the person alone (`SSE_ROUTES`).
+ * `grant_connector` with an `address`: turn the caller's own plugin that has no
+ * connection on in `targetWsId`, by the same checks. One with a connection is
+ * refused, since its connections' grants say where it is on.
  */
-async function setPersonalGrant(
+async function grantPluginByAddress(
   ctx: ManageConnectorsContext,
-  userId: string,
-  serverName: string,
-  wsId: string,
-  granted: boolean,
-): Promise<void> {
-  const store = ctx.runtime.getPermissionStore();
-  const changed = granted
-    ? await store.grantConnector(userId, serverName, wsId)
-    : await store.revokeConnector(userId, serverName, wsId);
-  if (!changed) return;
-  ctx.runtime.getEventSink().emit({
-    type: "connector.grant_changed",
-    data: { userId, serverName, wsId, granted },
-  });
+  callerId: string,
+  address: string,
+  targetWsId: string,
+): Promise<ToolResult> {
+  const store = new IdentityConnectorStore({ workDir: ctx.runtime.getWorkDir() });
+  const { connectors, plugins } = store.readNow(callerId);
+  const record = plugins.find((p) => p.address === address);
+  if (!record) return errResult(`"${address}" is not one of your plugins.`);
+  const installed = connectors.map(serverNameFromRef);
+  const connection = record.connectors.map(connectionOf).find((name) => installed.includes(name));
+  if (connection) {
+    return errResult(
+      `"${address}" is turned on by its connections: grant each by serverName ("${connection}").`,
+    );
+  }
+  const target = await personalGrantTarget(ctx, callerId, targetWsId, REQUIRES.grant_connector);
+  if ("isError" in target) return target;
+  await setPersonalGrant(ctx.runtime, callerId, { address }, targetWsId, true);
+  return {
+    content: textContent(`Turned "${address}" on in ${target.name}.`),
+    structuredContent: { ok: true, address, wsId: targetWsId },
+    isError: false,
+  };
 }
 
 /**
@@ -4862,7 +4893,8 @@ async function personalGrantTarget(
 }
 
 /**
- * `revoke_connector` — revoke the caller's grant of `serverName` to `targetWsId`.
+ * `revoke_connector` — revoke the caller's grant of `serverName`, or of the
+ * plugin at `address`, to `targetWsId`.
  * Idempotent and lenient: revoking a grant that doesn't exist is a safe no-op.
  */
 async function handleRevokeConnector(
@@ -4870,15 +4902,17 @@ async function handleRevokeConnector(
   callerId: string | null,
   serverName: string,
   targetWsId: string | null,
+  address: string | undefined,
 ): Promise<ToolResult> {
   if (!callerId) return errResult("Authentication required.");
-  if (!serverName) return errResult("serverName is required.");
+  if (!serverName && !address) return errResult("serverName or address is required.");
   if (!targetWsId) return errResult("wsId (the workspace to revoke access from) is required.");
 
-  await setPersonalGrant(ctx, callerId, serverName, targetWsId, false);
+  const subject = address ? { address } : { serverName };
+  await setPersonalGrant(ctx.runtime, callerId, subject, targetWsId, false);
   return {
-    content: textContent(`Revoked "${serverName}" from workspace.`),
-    structuredContent: { ok: true, serverName, wsId: targetWsId },
+    content: textContent(`Revoked "${address ?? serverName}" from workspace.`),
+    structuredContent: { ok: true, ...subject, wsId: targetWsId },
     isError: false,
   };
 }
@@ -4953,7 +4987,7 @@ async function handleUninstallIdentity(
     .getPermissionStore()
     .getConnectorGrants(callerId, serverName);
   for (const wsId of grantedWorkspaces) {
-    await setPersonalGrant(ctx, callerId, serverName, wsId, false);
+    await setPersonalGrant(ctx.runtime, callerId, { serverName }, wsId, false);
   }
 
   // Drop the connector's per-tool allow/deny policies too — personal-connector

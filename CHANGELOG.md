@@ -5,6 +5,7 @@
 ### Breaking
 
 - The tasks contract is `ai.nimblebrain.tasks` 1.2: a notice may say what it is about (`resource`) and whose it is (`ownerId`). A tasks plugin other than the built-in one must implement 1.2 to bind ([contract](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/tasks/CONTRACT.md)).
+- A plugin of your own that brings only skills is off in every workspace until you turn it on there, ones installed before this release included: open its page under **Plugins** and choose **Use here** ([docs](https://docs.nimblebrain.ai/using/personal-connectors/#plugins-that-bring-only-skills)).
 
 ### Changed
 
@@ -22,6 +23,9 @@
 - The inbox's **Mark all** clears every unread item the filters match, not just the rows loaded, and asks first when that includes items not on screen ([docs](https://docs.nimblebrain.ai/using/notifications/#the-inbox)).
 - A skill installed from a catalog on its own is listed with the other plugins, with a page that shows its skills and removes it, and **From your plugins** on the Skills page names every skill a plugin brings, the ones bound to no server included. `list_plugins` reports those as `kind: "unbound"` with no `serverName` ([docs](https://docs.nimblebrain.ai/using/skills/#auditing-what-connectors-contribute)).
 - A skill bound to a server of one of your own plugins reaches your chats and task runs in a workspace where that connection is on, before your connector's tool first runs; it was installed and never delivered ([docs](https://docs.nimblebrain.ai/using/skills/#connector-skill-overlays)).
+
+- The skills of a plugin of your own load only in workspaces where you turned the plugin on. Those bound to none of its servers loaded in every workspace you are in ([docs](https://docs.nimblebrain.ai/using/personal-connectors/#plugins-that-bring-only-skills)).
+- Leaving a workspace, or being removed from it, turns your own connectors and plugins off there, so coming back turns nothing on by itself.
 
 ## [0.105.1] - 2026-12-30
 

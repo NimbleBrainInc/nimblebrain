@@ -169,6 +169,7 @@ async function buildHarness(hostLoopback: string | null = null): Promise<Harness
           if (owner.scope === "user") delete toolPolicies[serverName];
         },
         listConnectorGrants: async (_userId: string) => grants,
+        getPluginGrants: async () => [],
         getConnectorGrants: async (_userId: string, serverName: string) => grants[serverName] ?? [],
         // Idempotent, as the real store is.
         grantConnector: async (_userId: string, serverName: string, wsId: string) => {

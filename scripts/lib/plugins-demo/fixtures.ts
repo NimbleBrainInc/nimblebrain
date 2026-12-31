@@ -584,6 +584,8 @@ export interface CatalogPlugin {
   description: string;
   /** The workspace (by name) it is installed for, or the dev user. */
   owner: { workspace: string } | "person";
+  /** The workspaces (by name) the dev user's plugin is on in. */
+  grantedIn?: readonly string[];
   server?: { key: string; name: string };
   skills: PluginSkillFixture[];
 }
@@ -595,6 +597,7 @@ export const CATALOG_PLUGINS: readonly CatalogPlugin[] = [
     title: "Meeting recaps",
     description: "How to recap a meeting: decisions, owners, and dates",
     owner: "person",
+    grantedIn: [SUPPORT],
     skills: [
       {
         name: "meeting-recaps",

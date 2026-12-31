@@ -76,6 +76,12 @@ Once a personal connector is **granted into the workspace you're chatting in**, 
 
 When a tool returns an app view (a `ui://` resource), the view renders in the chat as a workspace connector's does. It reaches only your own connection: its calls run with your account, and it cannot call the workspace's connector of the same service, nor can that connector's view call yours. A granted personal plugin's page and its row on **Plugins** list the sidebar views its service declares; they open from the chat, not the sidebar.
 
+## Plugins that bring only skills
+
+A plugin of your own can bring skills and no service to sign in to. It follows the same rule: its skills load only in workspaces where you turn it on, and only for you. Its page, under **Plugins**, has **Use here** and **Stop using here** for the workspace you are in. They act at once, with no confirm, because the plugin uses no account of yours. Installing it from inside a workspace turns it on there.
+
+When a plugin brings both a service and skills that belong to no service, those skills load where every connection it has is on. Two plugins that share their only connection are on and off together.
+
 ## Tool permissions
 
 On the connector's plugin page, open the **Permissions** tab. A table lists the connector's tools (with a filter input when there are more than 8), each set to **Allow** or **Disallow**, with **Allow all** and **Disallow all** for the whole set. A tool with no setting is allowed.
@@ -101,7 +107,7 @@ way it stops the agent — immediately, and visibly in the item's delivery ledge
 
 ## Signing out and removing
 
-A personal connector has the same three verbs as a [workspace one](/using/connectors#sign-out-and-remove): **Stop using here** ends a grant, **Sign out** ends the sign-in, and **Remove** ends the connector. Each asks you to confirm first.
+A personal connector has the same three verbs as a [workspace one](/using/connectors#sign-out-and-remove): **Stop using here** ends a grant (as does leaving the workspace, so coming back turns nothing on), **Sign out** ends the sign-in, and **Remove** ends the connector. Each asks you to confirm first.
 
 **Sign out**, in the **⋮** menu on the connector's plugin page, ends the sign-in and keeps everything else:
 

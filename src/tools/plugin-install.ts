@@ -65,6 +65,7 @@ import type { CatalogPolicy } from "../config/catalogs.ts";
 import { projectServerDetailToCatalogListing } from "../connectors/catalog/projection.ts";
 import type { CatalogListing } from "../connectors/catalog/types.ts";
 import type { ConnectorRef } from "../connectors/runtime/types.ts";
+import { IdentityConnectorStore } from "../identity/connector-store.ts";
 import { log } from "../observability/log.ts";
 import {
   ArtifactError,
@@ -72,6 +73,7 @@ import {
   type PluginContents,
   readArtifact,
 } from "../plugins/installed/artifact.ts";
+import { recordGrantedIn } from "../plugins/installed/grants.ts";
 import {
   boundConnectorOf,
   connectionOf,
@@ -89,6 +91,7 @@ import {
   removeManagedSkill,
 } from "../skills/managed-skills.ts";
 import { keyedChain } from "../workspace/serialize.ts";
+import { setPersonalGrant } from "./personal-grants.ts";
 
 /** The acts on a plugin that are admitted one by one. */
 export type PluginAct = "install" | "update" | "uninstall";
@@ -319,6 +322,37 @@ export function materializeSkills(
   return out;
 }
 
+/** The workspaces a person's plugin is on in. None for a workspace's plugin. */
+async function workspacesOn(
+  runtime: Runtime,
+  owner: PluginOwner,
+  record: InstalledPluginRecord,
+): Promise<string[]> {
+  if (owner.kind !== "person") return [];
+  const { connectors } = new IdentityConnectorStore({ workDir: runtime.getWorkDir() }).readNow(
+    owner.userId,
+  );
+  const grants = runtime.getPermissionStore().grantsNow(owner.userId);
+  const named = [...Object.values(grants.connectors), ...Object.values(grants.plugins)].flat();
+  return [...new Set(named)].filter((wsId) =>
+    recordGrantedIn(record, { connectors, grants }, wsId),
+  );
+}
+
+/** Make `wsIds` the workspaces a person's plugin is granted to by its address. */
+async function setPluginGrants(
+  runtime: Runtime,
+  owner: PluginOwner,
+  address: string,
+  wsIds: readonly string[],
+): Promise<void> {
+  if (owner.kind !== "person") return;
+  const current = await runtime.getPermissionStore().getPluginGrants(owner.userId, address);
+  for (const wsId of new Set([...current, ...wsIds])) {
+    await setPersonalGrant(runtime, owner.userId, { address }, wsId, wsIds.includes(wsId));
+  }
+}
+
 /** Remove the managed skills `record` lists. */
 function removeSkills(runtime: Runtime, owner: PluginOwner, record: InstalledPluginRecord): void {
   const roots = managedSkillRoots(runtime.getWorkDir(), owner);
@@ -544,6 +578,8 @@ async function uninstallPluginNow(
   }
   const others = records.filter((r) => r !== record);
 
+  // Before anything is removed, so no grant outlives its plugin.
+  await setPluginGrants(ctx.runtime, owner, address, []);
   removeSkills(ctx.runtime, owner, record);
   const released = await releaseConnections(
     ctx,
@@ -635,6 +671,8 @@ async function updatePluginNow(
   const dropped = record.connectors
     .map((c) => c.name)
     .filter((name) => !contents.servers.some((s) => s.name === name));
+  // Read before the release, which ends a dropped connection's grants.
+  const on = await workspacesOn(ctx.runtime, owner, record);
   removeSkills(ctx.runtime, owner, record);
   const released = await releaseConnections(ctx, owner, dropped, others);
   if ("isError" in released) return released;
@@ -647,6 +685,9 @@ async function updatePluginNow(
       required: requiredFor(ctx.runtime, owner, entry),
     }),
   );
+  // An update ends no grant (ADR-0069). With no connection left to carry it,
+  // the plugin's own does; with one, only its owner's grant of that turns it on.
+  await setPluginGrants(ctx.runtime, owner, address, contents.servers.length === 0 ? on : []);
   await reconcileWorkspaceUi(ctx.runtime, owner);
   return {
     content: textContent(`Updated ${address} to ${digest}.${reconnectedNote(connected.connected)}`),
