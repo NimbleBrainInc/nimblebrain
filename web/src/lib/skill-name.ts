@@ -24,6 +24,7 @@ const INITIALISMS = new Set([
   "ui",
   "url",
   "ux",
+  "vip",
 ]);
 
 /**

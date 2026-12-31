@@ -900,7 +900,7 @@ describe("PluginDetailPage — skills bound to no server", () => {
     mounted.unmount();
 
     mounted = await mount(pagePath("person:granola"));
-    expect(ownSkills(mounted.container)).toEqual(["meeting-recaps"]);
+    expect(ownSkills(mounted.container)).toEqual(["Meeting recaps"]);
   });
 });
 
