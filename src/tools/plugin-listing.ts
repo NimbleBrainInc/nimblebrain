@@ -147,6 +147,8 @@ export function projectPlugins(facts: PluginListingFacts): PluginsListOutput {
   // that does not act here cannot render here. A person's plugin acts here
   // when every connection it has here is granted.
   const personal = grouped(facts.personal, facts.personalRecords ?? [], facts.displays);
+  // A personal connection's published skills reach no run, so none is listed.
+  const personalSkillFacts = { overlays: facts.personalOverlays ?? [], published: [] };
   const personalPlugins = personal.map((g): Plugin => {
     const granted = g.connectors.every((c) => c.grantedWorkspaces.includes(facts.wsId));
     return {
@@ -159,7 +161,7 @@ export function projectPlugins(facts: PluginListingFacts): PluginsListOutput {
       skills: [
         ...g.connectors
           .filter((c) => c.grantedWorkspaces.includes(facts.wsId))
-          .flatMap((c) => overlaysOf(c.serverName, facts.personalOverlays ?? [])),
+          .flatMap((c) => skillsOf(c.serverName, personalSkillFacts)),
         ...(g.record ? unboundSkills(g.record, facts.personalPool) : []),
       ],
       apps: granted ? g.connectors.flatMap(personalAppsOf) : [],
@@ -265,34 +267,30 @@ export function accountOf(identity: ConnectedAccountIdentity | undefined): Plugi
   return account.email || account.name ? account : null;
 }
 
-/** The skills bound to a workspace connection: its overlays, then what its server publishes. */
-function skillsOf(serverName: string, facts: PluginListingFacts): PluginSkill[] {
-  return [
-    ...overlaysOf(serverName, facts.overlays),
-    ...boundTo(serverName, "published", facts.published),
-  ];
-}
-
-/** A connection's overlays, as its owner's store (`overlays`) holds them. */
-function overlaysOf(serverName: string, overlays: readonly BoundSkillFacts[]): PluginSkill[] {
-  return boundTo(serverName, "overlay", overlays);
-}
-
-function boundTo(
+/**
+ * The skills bound to a connection, as its owner's store and server give them:
+ * its overlays, then what its server publishes.
+ */
+function skillsOf(
   serverName: string,
-  kind: "overlay" | "published",
-  skills: readonly BoundSkillFacts[],
+  facts: Pick<PluginListingFacts, "overlays" | "published">,
 ): PluginSkill[] {
-  return skills
-    .filter((s) => s.server === serverName)
-    .map(
-      (s): PluginSkill => ({
-        name: s.name,
-        ...(s.description ? { description: s.description } : {}),
-        kind,
-        serverName,
-      }),
-    );
+  const kinds = [
+    ["overlay", facts.overlays],
+    ["published", facts.published],
+  ] as const;
+  return kinds.flatMap(([kind, skills]) =>
+    skills
+      .filter((s) => s.server === serverName)
+      .map(
+        (s): PluginSkill => ({
+          name: s.name,
+          ...(s.description ? { description: s.description } : {}),
+          kind,
+          serverName,
+        }),
+      ),
+  );
 }
 
 /** The skills a record names that are bound to none of its connections. */
