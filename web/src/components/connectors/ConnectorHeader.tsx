@@ -7,6 +7,8 @@ import {
   initiateComposioOAuth,
   initiateMcpOAuth,
 } from "../../api/client";
+import { cn } from "../../lib/utils";
+import { TITLE_ACTION, TITLE_ROW, TITLE_TEXT } from "../plugins/list-parts";
 import { Button } from "../ui/button";
 import { ConfirmDialog } from "../ui/confirm-dialog";
 import { ComposioApiKeyModal } from "./ComposioApiKeyModal";
@@ -260,13 +262,13 @@ function IdentityRow({
   menu: ReactNode;
 }) {
   return (
-    <div className="flex items-start gap-4">
+    <div className={actions ? TITLE_ROW : "flex items-start gap-4"}>
       <ConnectorIcon
         name={name}
         iconUrl={installed.iconUrl}
         className="mt-0.5 h-11 w-11 rounded-sm text-base"
       />
-      <div className="flex-1 min-w-0">
+      <div className={actions ? TITLE_TEXT : "min-w-0 flex-1"}>
         <div className="flex items-center gap-3 flex-wrap">
           <h1 className="text-2xl font-semibold tracking-tight leading-tight">{name}</h1>
           <StatusBadge installed={installed} />
@@ -278,7 +280,7 @@ function IdentityRow({
           </p>
         )}
       </div>
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className={cn("flex items-center gap-1.5", actions ? TITLE_ACTION : "shrink-0")}>
         {actions}
         {menu}
       </div>
