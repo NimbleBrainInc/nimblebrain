@@ -16,7 +16,7 @@ import {
   isUpdate,
   pluginNameOf,
 } from "../plugins/installed/record.ts";
-import { managedPoolSkillName } from "../skills/managed-skills.ts";
+import { managedPoolSkillName, managedSkillPlugin } from "../skills/managed-skills.ts";
 
 /**
  * The plugin listing (`manage_connectors` `list_plugins`), read from the
@@ -63,6 +63,8 @@ export interface BoundSkillFacts {
   server: string;
   name: string;
   description?: string;
+  /** An overlay's provenance source: `plugin:<address>:<skill>` for a managed one. */
+  source?: string;
 }
 
 /** An unbound managed skill as its owner's skill pool holds it. */
@@ -125,7 +127,11 @@ export function projectPlugins(facts: PluginListingFacts): PluginsListOutput {
         // plugins share lists a bound skill under its owner alone. A
         // connector no record names has only what its store holds.
         ...(g.record
-          ? ownedSkills(g.record, { overlays: facts.overlays, pool: facts.workspacePool })
+          ? ownedSkills(
+              g.record,
+              { overlays: facts.overlays, pool: facts.workspacePool },
+              new Set(g.connectors.map((c) => c.serverName)),
+            )
           : g.connectors.flatMap((c) => boundSkills("overlay", c.serverName, facts.overlays))),
         ...g.connectors.flatMap((c) => boundSkills("published", c.serverName, facts.published)),
       ],
@@ -290,23 +296,30 @@ interface OwnerSkillFacts {
 
 /**
  * The skills a record names, in its order: its connection's overlay for a
- * bound one, else an unbound skill. The record says each is the plugin's; a
- * description is read from where its owner's skill was materialized. With
- * `reaches`, a bound skill is listed only for a connection named there: a
- * person's bound skill goes where its connection is granted.
+ * bound one, else an unbound skill. The record says each is the plugin's. A
+ * bound skill is listed only for a connection in `reaches`, the ones whose
+ * tools deliver it here: a workspace's installed connections, or a person's
+ * that are granted here. Otherwise nothing delivers it, and the plugin lists
+ * no server to name it by. Its description is read from the overlay this
+ * plugin materialized in its owner's store. A connection holds one file per
+ * skill name, so a file another plugin wrote under the same name is that
+ * plugin's and describes nothing here.
  */
 function ownedSkills(
   record: InstalledPluginRecord,
   owner: OwnerSkillFacts,
-  reaches?: ReadonlySet<string>,
+  reaches: ReadonlySet<string>,
 ): PluginSkill[] {
   return record.skills.flatMap((skill): PluginSkill[] => {
     const connector = boundConnectorOf(record, skill);
     if (!connector) return [unboundSkill(record, skill, owner.pool)];
     const serverName = connectionOf(connector);
-    if (reaches && !reaches.has(serverName)) return [];
+    if (!reaches.has(serverName)) return [];
     const description = owner.overlays.find(
-      (o) => o.server === serverName && o.name === skill.name,
+      (o) =>
+        o.server === serverName &&
+        o.name === skill.name &&
+        managedSkillPlugin(o.source) === record.address,
     )?.description;
     return [
       {

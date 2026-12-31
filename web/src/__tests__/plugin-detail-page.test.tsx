@@ -394,6 +394,42 @@ describe("PluginDetailPage — a workspace plugin", () => {
     expect(mounted.container.textContent).toContain("Tool permissions");
   });
 
+  test("on a connection two plugins share, the Skills tab counts and reads this plugin's alone", async () => {
+    const writing: Plugin = {
+      ...GITHUB,
+      id: "workspace:plugin:writing@acme",
+      address: "writing@acme",
+      skills: [{ name: "writing", kind: "overlay", serverName: "github" }],
+      apps: [],
+    };
+    plugins = [{ ...GITHUB, apps: [] }, writing];
+    // The connection's store holds both plugins' skills.
+    const shared: Awaited<ReturnType<typeof ApiClient.listConnectorSkills>> = {
+      overlays: [
+        { server: "github", name: "usage", toolAffinity: ["github__search"] },
+        { server: "github", name: "writing", toolAffinity: ["github__search"] },
+      ],
+      published: [],
+    };
+    const skillRows = (scope: ParentNode) =>
+      [...scope.querySelectorAll('section[aria-label="Skills"] li')].map(
+        (li) => li.querySelector("button span span")?.textContent,
+      );
+    for (const [id, own] of [
+      [GITHUB.id, "usage"],
+      [writing.id, "writing"],
+    ] as const) {
+      listConnectorSkills.mockImplementationOnce(async () => shared);
+      mounted = await mount(pagePath(id));
+      const tab = mounted.container.querySelector('[data-tab="skills"]');
+      expect(tab?.textContent).toBe("Skills1");
+      await click(tab);
+      expect(skillRows(mounted.container)).toEqual([own]);
+      mounted.unmount();
+      mounted = null;
+    }
+  });
+
   test("tabs wire tabpanel, aria-controls, aria-labelledby, and arrow-key focus movement", async () => {
     plugins = [GITHUB];
     mounted = await mount(pagePath(GITHUB.id));
@@ -654,6 +690,7 @@ describe("PluginDetailPage — skills bound to no server", () => {
     plugins = [
       {
         ...GITHUB,
+        address: "github@acme",
         skills: [...GITHUB.skills, { name: "writing", description: "Write well", kind: "unbound" }],
       },
       {
@@ -666,6 +703,13 @@ describe("PluginDetailPage — skills bound to no server", () => {
     expect(ownSkills(mounted.container)).toEqual(["writingWrite well"]);
     // The server's Skills tab counts its own skill only.
     expect(mounted.container.querySelector('[data-tab="skills"]')?.textContent).toBe("Skills1");
+    // The plugin's address line closes the page, beneath its skills.
+    const footer = mounted.container.querySelector("footer");
+    expect(footer?.textContent).toBe("github@acme");
+    expect(
+      testId(mounted.container, "plugin-own-skills")!.compareDocumentPosition(footer!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     mounted.unmount();
 
     mounted = await mount(pagePath("person:granola"));

@@ -296,7 +296,14 @@ describe("projectPlugins", () => {
         workspace: [ready("com-notion-mcp"), ready("com-linear-mcp")],
         // The same connection under a second plugin, which owns no skill.
         workspaceRecords: [suite, record("other@test", ["com.notion/mcp"])],
-        overlays: [{ server: "com-notion-mcp", name: "notion", description: "Notion guidance" }],
+        overlays: [
+          {
+            server: "com-notion-mcp",
+            name: "notion",
+            description: "Notion guidance",
+            source: "plugin:suite@test:notion",
+          },
+        ],
         published: [{ server: "com-linear-mcp", name: "triage", description: "Triage issues" }],
         workspacePool: [
           { name: "plugin:suite@test:writing", description: "Write well" },
@@ -326,6 +333,81 @@ describe("projectPlugins", () => {
     expect(skillsOf("workspace:plugin:other@test")).toEqual([]);
   });
 
+  test("a bound skill whose connection is not installed here is not listed", () => {
+    const suite: InstalledPluginRecord = {
+      ...record("suite@test", ["com.notion/mcp", "x.y/z"]),
+      skills: [
+        { name: "notion", server: "com.notion/mcp", sha: "1".repeat(64) },
+        { name: "guide", server: "x.y/z", sha: "2".repeat(64) },
+        { name: "writing", sha: "3".repeat(64) },
+      ],
+    };
+    const gone: InstalledPluginRecord = {
+      ...record("gone@test", ["x.y/z"]),
+      skills: [{ name: "guide", server: "x.y/z", sha: "2".repeat(64) }],
+    };
+    const out = projectPlugins(
+      facts({
+        workspace: [ready("com-notion-mcp")],
+        workspaceRecords: [suite, gone],
+        // The file of a connection that is gone is still in the store.
+        overlays: [{ server: "x-y-z", name: "guide", source: "plugin:gone@test:guide" }],
+      }),
+    );
+    expectValid(out);
+    expect(out.plugins.map((p) => [p.id, p.servers.map((s) => s.serverName), p.skills])).toEqual([
+      [
+        "workspace:plugin:suite@test",
+        ["com-notion-mcp"],
+        [
+          { name: "notion", kind: "overlay", serverName: "com-notion-mcp" },
+          { name: "writing", kind: "unbound" },
+        ],
+      ],
+      ["workspace:plugin:gone@test", [], []],
+    ]);
+  });
+
+  test("two plugins binding one skill name to a shared connection: the description is its writer's alone", () => {
+    const bind = (address: string): InstalledPluginRecord => ({
+      ...record(address, ["com.notion/mcp"]),
+      skills: [{ name: "usage", server: "com.notion/mcp", sha: "1".repeat(64) }],
+    });
+    const out = projectPlugins(
+      facts({
+        workspace: [ready("com-notion-mcp")],
+        workspaceRecords: [bind("notes@test"), bind("wiki@test")],
+        // One file per connection and name: the later install's.
+        overlays: [
+          {
+            server: "com-notion-mcp",
+            name: "usage",
+            description: "Guidance from wiki.",
+            source: "plugin:wiki@test:usage",
+          },
+        ],
+      }),
+    );
+    expectValid(out);
+    expect(out.plugins.map((p) => [p.id, p.skills])).toEqual([
+      [
+        "workspace:plugin:notes@test",
+        [{ name: "usage", kind: "overlay", serverName: "com-notion-mcp" }],
+      ],
+      [
+        "workspace:plugin:wiki@test",
+        [
+          {
+            name: "usage",
+            description: "Guidance from wiki.",
+            kind: "overlay",
+            serverName: "com-notion-mcp",
+          },
+        ],
+      ],
+    ]);
+  });
+
   test("a person's plugin lists its unbound skills wherever its owner is, and a bound one where its connection is granted", () => {
     const suite: InstalledPluginRecord = {
       ...record("suite@test", ["com.notion/mcp", "app.linear/mcp"]),
@@ -349,10 +431,27 @@ describe("projectPlugins", () => {
           personalRecords: [suite, notes],
           // The workspace's own bound skill for a connection of the same name
           // is the workspace's: the person's is described from their store.
-          overlays: [{ server: "com-notion-mcp", name: "notion", description: "The team's" }],
+          overlays: [
+            {
+              server: "com-notion-mcp",
+              name: "notion",
+              description: "The team's",
+              source: "plugin:suite@test:notion",
+            },
+          ],
           personalOverlays: [
-            { server: "com-notion-mcp", name: "notion", description: "How to use Notion" },
-            { server: "app-linear-mcp", name: "linear", description: "How to use Linear" },
+            {
+              server: "com-notion-mcp",
+              name: "notion",
+              description: "How to use Notion",
+              source: "plugin:suite@test:notion",
+            },
+            {
+              server: "app-linear-mcp",
+              name: "linear",
+              description: "How to use Linear",
+              source: "plugin:suite@test:linear",
+            },
           ],
           personalPool: [{ name: "plugin:suite@test:writing", description: "Write well" }],
         }),
