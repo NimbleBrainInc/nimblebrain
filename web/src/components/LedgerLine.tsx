@@ -46,7 +46,7 @@ export function LedgerLine({ skills }: { skills: SkillsLoadedContext | undefined
   // its skill loads under: any other is an authored skill, whose bare name
   // could equal a plugin's skill name.
   const pluginOf = (s: (typeof entries)[number]) =>
-    s.connector ? pluginForSkill(s, plugins) : pluginForLoadedName(s.name, plugins);
+    s.connector ? pluginForSkill(s, plugins) : pluginForLoadedName(s.name, plugins, s.id);
   const headPlugin = count === 1 ? pluginOf(entries[0]!) : undefined;
   // One skill → its (stripped) reason; many → the aggregate token cost.
   const meta =

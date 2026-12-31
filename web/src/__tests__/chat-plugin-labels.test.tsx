@@ -96,7 +96,11 @@ interface Label {
  * Render `node` under the listing and read every plugin label it shows, after
  * opening its disclosure when `open` is set.
  */
-async function labelsIn(node: React.ReactElement, open = false): Promise<Label[]> {
+async function labelsIn(
+  node: React.ReactElement,
+  open = false,
+  plugins: Plugin[] = PLUGINS,
+): Promise<Label[]> {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = ReactDOMClient.createRoot(container);
@@ -104,7 +108,7 @@ async function labelsIn(node: React.ReactElement, open = false): Promise<Label[]
     root.render(
       React.createElement(
         ChatPluginsContext.Provider,
-        { value: PLUGINS },
+        { value: plugins },
         React.createElement(MemoryRouter, null, node),
       ),
     );
@@ -291,6 +295,48 @@ describe("plugin labels on loaded skills", () => {
         true,
       ),
     ).toEqual([label]);
+  });
+
+  test("a plugin both the workspace and the viewer installed is labeled by the copy that loaded", async () => {
+    const copy = (id: string, owner: Plugin["owner"], file: string): Plugin => ({
+      ...NOTES,
+      id,
+      owner,
+      skills: [{ name: "notes", kind: "unbound", loadsAs: "plugin:notes@acme:notes", id: file }],
+    });
+    const theirs = copy(
+      NOTES.id,
+      { kind: "workspace" },
+      "/work/workspaces/ws/plugin-skills/notes@acme/notes.md",
+    );
+    const mine = copy(
+      "person:plugin:notes@acme",
+      { kind: "person" },
+      "/work/users/pat/plugin-skills/notes@acme/notes.md",
+    );
+    const both = [theirs, mine];
+    const row = (id: string): SkillsLoadedContext["skills"][number] => ({
+      id,
+      name: "plugin:notes@acme:notes",
+      scope: "provided",
+      tokens: 120,
+      loadedBy: "always",
+      reason: "always-on",
+    });
+    const owners = async (node: React.ReactElement) =>
+      (await labelsIn(node, false, both)).map((l) => l.owner);
+    // The skills line records the file that loaded, which says whose copy it is.
+    for (const [plugin, owner] of [
+      [mine, "person"],
+      [theirs, "workspace"],
+    ] as const) {
+      const skills = { skills: [row(plugin.skills[0]?.id ?? "")], totalTokens: 120 };
+      expect(await owners(React.createElement(LedgerLine, { skills }))).toEqual([owner]);
+    }
+    // A call names only the skill, and the viewer's own loads in place of the workspace's.
+    expect(
+      await owners(timeline([call("t1", "nb__use_skill", { name: "plugin:notes@acme:notes" })])),
+    ).toEqual(["person"]);
   });
 
   test("an authored skill has no plugin label", async () => {

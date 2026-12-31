@@ -47,6 +47,8 @@ const CONNECTOR_SKILL_NAME_PREFIX = "connector:";
 export interface SkillRef {
   /** The skill's name: bare, or the catalog's `connector:<server>:<name>` form. */
   name: string;
+  /** The skill's file, when the reference says which loaded (the ledger does). */
+  id?: string;
   /** The server that published it, when the reference says so (the ledger does). */
   connector?: string;
 }
@@ -56,9 +58,23 @@ export interface SkillRef {
  * gives that name as a skill's `loadsAs`, which is how a skill bound to none of
  * its plugin's servers loads. The name is the server's own and names its
  * plugin, so no authored skill can carry it.
+ *
+ * The name carries no owner, so a plugin installed both for the workspace and
+ * by the viewer lists it twice. The file that loaded (`id`, which the listing
+ * gives each skill) says which; with none, it is the viewer's own, since a
+ * person's skill loads in place of a workspace's of the same name.
  */
-export function pluginForLoadedName(name: string, plugins: readonly Plugin[]): Plugin | undefined {
-  return plugins.find((p) => p.skills.some((s) => s.loadsAs !== undefined && s.loadsAs === name));
+export function pluginForLoadedName(
+  name: string,
+  plugins: readonly Plugin[],
+  id?: string,
+): Plugin | undefined {
+  const brought = (p: Plugin) =>
+    p.skills.filter((s) => s.loadsAs !== undefined && s.loadsAs === name);
+  const matches = plugins.filter((p) => brought(p).length > 0);
+  if (matches.length <= 1) return matches[0];
+  const byFile = id ? matches.find((p) => brought(p).some((s) => s.id === id)) : undefined;
+  return byFile ?? matches.find((p) => p.owner.kind === "person") ?? matches[0];
 }
 
 /**
@@ -72,7 +88,7 @@ export function pluginForLoadedName(name: string, plugins: readonly Plugin[]): P
  * only be a curated overlay, which the catalog names plainly.
  */
 export function pluginForSkill(ref: SkillRef, plugins: readonly Plugin[]): Plugin | undefined {
-  const byLoadedName = pluginForLoadedName(ref.name, plugins);
+  const byLoadedName = pluginForLoadedName(ref.name, plugins, ref.id);
   if (byLoadedName) return byLoadedName;
   return plugins.find((p) =>
     p.skills.some((s) => {

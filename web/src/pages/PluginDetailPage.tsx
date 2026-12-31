@@ -463,17 +463,14 @@ function PluginOwnSkills({
             />
           ) : (
             // Its file is not in its owner's pool, so there is nothing to read
-            // and nothing loads: the record's name is all there is to show.
+            // and nothing loads: the record's name is all the listing gives.
             <li
               key={skill.name}
-              className="py-2.5"
+              className="py-2.5 text-sm text-foreground"
               data-testid="plugin-own-skill"
               data-skill-name={skill.name}
             >
-              <div className="text-sm text-foreground">{skill.name}</div>
-              {skill.description && (
-                <div className="mt-0.5 text-xs text-muted-foreground">{skill.description}</div>
-              )}
+              {skill.name}
             </li>
           ),
         )}

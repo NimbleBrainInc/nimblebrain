@@ -868,12 +868,21 @@ export async function readConnectorSkill(
 }
 
 /**
- * One skill's body, by the id a listing gives it: `skills__list`'s `id`, or a
- * plugin listing's for a skill bound to none of its servers.
+ * One skill's stored body, by the id a listing gives it: `skills__list`'s `id`,
+ * or a plugin listing's for a skill bound to none of its servers. `overLimitBy`
+ * is set when the body is longer than the platform delivers, by that many
+ * characters: its last sections are cut when the skill loads.
  */
-export async function readSkillBody(workspaceId: string, id: string): Promise<string> {
+export async function readSkillBody(
+  workspaceId: string,
+  id: string,
+): Promise<{ body: string; overLimitBy?: number }> {
   const result = await callTool("skills", "read", { id }, { workspaceId });
-  return unwrapStructured<SkillDetail>(result, "read").content;
+  const detail = unwrapStructured<SkillDetail>(result, "read");
+  return {
+    body: detail.content,
+    ...(detail.overLimitBy ? { overLimitBy: detail.overLimitBy } : {}),
+  };
 }
 
 /**
