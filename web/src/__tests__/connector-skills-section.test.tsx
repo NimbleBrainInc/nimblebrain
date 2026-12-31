@@ -166,7 +166,7 @@ describe("ConnectorSkillsSection", () => {
     const text = container.textContent ?? "";
     expect(text).toContain("acme-docs");
     expect(text).toContain("acme-mail");
-    expect(text).toContain("house-style");
+    expect(text).toContain("House style");
     expect(text).toContain("Always on");
     expect(readConnectorSkill).not.toHaveBeenCalled();
     // Read-only: nothing on the section offers to change a skill.
@@ -174,7 +174,7 @@ describe("ConnectorSkillsSection", () => {
     expect(labels.some((l) => /edit|delete|turn (on|off)/i.test(l))).toBe(false);
 
     const row = [...container.querySelectorAll("button")].find((b) =>
-      b.textContent?.includes("publishing"),
+      b.textContent?.includes("Publishing"),
     );
     await click(row);
     await settle();
@@ -191,7 +191,7 @@ describe("ConnectorSkillsSection", () => {
     });
     const container = await mount();
     const row = [...container.querySelectorAll("button")].find((b) =>
-      b.textContent?.includes("house-style"),
+      b.textContent?.includes("House style"),
     );
     await click(row);
     await settle();

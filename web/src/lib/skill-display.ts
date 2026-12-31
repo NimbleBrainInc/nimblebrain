@@ -4,8 +4,8 @@
  * scope colors identically.
  *
  * The runtime records each skill's own name on the `skills.loaded` event, so a
- * display surface renders `skill.name` directly rather than picking a name out
- * of the id — doing that is what rendered every connector skill as `SKILL` (a
+ * display surface shows `skill.name` through `skillDisplayName`
+ * (`skill-name.ts`) rather than picking a name out of the id — doing that is what rendered every connector skill as `SKILL` (a
  * connector skill's id is its `skill://…/SKILL.md` entrypoint).
  * `nameFromSkillId` below is for what carries no name: a stream frame that
  * arrives without one, and a traced prompt layer, which records only its path.
@@ -14,6 +14,7 @@
 import type { Plugin } from "../_generated/platform-schemas/plugins";
 import type { SkillScope } from "../_generated/platform-schemas/skills";
 import { pluginsForToolPattern } from "./plugin-attribution";
+import { pluginNameInSkillName } from "./skill-name";
 
 /**
  * A name from a skill id, for something that carries only the id.
@@ -271,8 +272,9 @@ export const SCOPE_CLASS: ScopeMap = {
  * only be a skill that came with a plugin — the platform's vendored skills are
  * excluded from the event upstream, by `collectLoadedSkills` — so it reads
  * "plugin". A skill one of the plugin's connectors publishes records that
- * connector and is named by it (`skillProvenanceLabel`); the label is what is
- * left for a skill bound to none of them, which has no connector to name.
+ * connector and is named by it, and one bound to none of them is named by the
+ * plugin in its recorded name (`skillProvenanceLabel`); the label is what is
+ * left for a row that recorded neither.
  * Settings → Skills reads the same value where it CAN be the built-in authoring
  * guide, and labels it "System". The map is per-surface for that reason, not
  * because either label is the wire value's real name.
@@ -289,11 +291,14 @@ export interface SkillProvenanceInput {
   /** The recorded tier: a `SkillScope`, or a tier name an older run recorded. */
   scope: string;
   connector?: string;
+  /** The name it was recorded under, which names the plugin of one bound to no connector. */
+  name?: string;
 }
 
 /**
- * Where a skill came from, in one word: the publishing connector when there is
- * one, otherwise its tier. Connector guidance is conventionally named for its
+ * Where a skill came from, in a word or two: the publishing connector when
+ * there is one, the plugin its recorded name carries when it is bound to none
+ * of that plugin's connectors, otherwise its tier. Connector guidance is conventionally named for its
  * job (`usage`, `workflows`), so several connectors' skills collide by name in
  * a list — the publisher is what tells them apart.
  */
@@ -302,7 +307,8 @@ export function skillProvenanceLabel(skill: SkillProvenanceInput): string {
   // tier this build's union does not list — the runtime never rewrites history
   // to match a later vocabulary (ADR-0034). Fall back to the stored string so a
   // historical row reads as what it was, rather than as a blank.
-  return skill.connector ?? SCOPE_LABEL[skill.scope] ?? skill.scope;
+  const plugin = skill.name ? pluginNameInSkillName(skill.name) : undefined;
+  return skill.connector ?? plugin ?? SCOPE_LABEL[skill.scope] ?? skill.scope;
 }
 
 /** Heading for a group of skills that loaded by the same mechanism. */

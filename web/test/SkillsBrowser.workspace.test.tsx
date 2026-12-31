@@ -412,17 +412,17 @@ describe("SkillsBrowser with surface='workspace' (workspace settings tab)", () =
   test("locked toggles announce the correct management location for each tier", async () => {
     mounted = await mount(React.createElement(SkillsBrowser, { surface: "workspace" }));
 
-    expect(toggleFor(mounted.container, "workflow")?.getAttribute("aria-label")).toBe(
-      "workflow — on, managed by workspace admins",
+    expect(toggleFor(mounted.container, "Workflow")?.getAttribute("aria-label")).toBe(
+      "Workflow — on, managed by workspace admins",
     );
-    expect(toggleFor(mounted.container, "personal-1")?.getAttribute("aria-label")).toBe(
-      "personal-1 — on, managed elsewhere",
+    expect(toggleFor(mounted.container, "Personal 1")?.getAttribute("aria-label")).toBe(
+      "Personal 1 — on, managed elsewhere",
     );
-    expect(toggleFor(mounted.container, "voice")?.getAttribute("aria-label")).toBe(
-      "voice — on, managed elsewhere",
+    expect(toggleFor(mounted.container, "Voice")?.getAttribute("aria-label")).toBe(
+      "Voice — on, managed elsewhere",
     );
-    expect(toggleFor(mounted.container, "provided-skill")?.getAttribute("aria-label")).toBe(
-      "provided-skill — on, built in",
+    expect(toggleFor(mounted.container, "Provided skill")?.getAttribute("aria-label")).toBe(
+      "Provided skill — on, built in",
     );
   });
 
@@ -683,12 +683,12 @@ describe("SkillsBrowser with surface='workspace' — composition list", () => {
     mounted = await mountAsAdmin();
     // The toggle is a sibling of the row's expander, so it's addressed by its
     // accessible name rather than by nesting.
-    expect(toggleFor(mounted.container, "provided-skill")?.disabled).toBe(true);
+    expect(toggleFor(mounted.container, "Provided skill")?.disabled).toBe(true);
     // `toBeFalsy` is satisfied by `undefined`, so a lookup that finds nothing
     // would assert nothing. Pin the lookup first. (The locked assertion above
     // needs no such guard — `toBe(true)` already fails on `undefined`.)
-    expect(toggleFor(mounted.container, "workflow")).not.toBeNull();
-    expect(toggleFor(mounted.container, "workflow")?.disabled).toBeFalsy();
+    expect(toggleFor(mounted.container, "Workflow")).not.toBeNull();
+    expect(toggleFor(mounted.container, "Workflow")?.disabled).toBeFalsy();
   });
 
   test("no control in a row is nested inside another control", async () => {
@@ -708,7 +708,7 @@ describe("SkillsBrowser with surface='workspace' — composition list", () => {
     expect(expander?.getAttribute("aria-expanded")).toBe("false");
 
     await act(async () => {
-      toggleFor(mounted!.container, "workflow")?.click();
+      toggleFor(mounted!.container, "Workflow")?.click();
     });
     await act(async () => {
       await Promise.resolve();
@@ -732,7 +732,7 @@ describe("SkillsBrowser with surface='workspace' — composition list", () => {
     // `aria-disabled` later (the usual way to keep a locked control focusable)
     // would silently turn `onClick={onChange}` into a live mutation.
     mounted = await mount(React.createElement(SkillsBrowser, { surface: "workspace" }));
-    const locked = toggleFor(mounted.container, "provided-skill");
+    const locked = toggleFor(mounted.container, "Provided skill");
     // Guard against a vacuous pass — a missing toggle would satisfy the
     // assertion below for the wrong reason.
     expect(locked).not.toBeNull();
@@ -929,7 +929,7 @@ describe("SkillsBrowser with surface='workspace' — the workspace-admin write g
     // Addressed by accessible name, not by DOM nesting — the locked `Toggle`
     // announces itself the same way wherever it sits in the row (see #720).
     const toggle = mounted.container.querySelector(
-      'button[aria-label^="workflow —"]',
+      'button[aria-label^="Workflow —"]',
     ) as HTMLButtonElement | null;
     // Same locked treatment the read-only context tiers get.
     expect(toggle?.disabled).toBe(true);

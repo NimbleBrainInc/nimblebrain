@@ -443,9 +443,7 @@ describe("plugin labels on loaded skills", () => {
       );
     });
     expect(byClass(container, "plugin-label")).toEqual([]);
-    expect(byClass(container, "ledger-line__scope").map((el) => el.textContent)).toEqual([
-      "plugin",
-    ]);
+    expect(byClass(container, "ledger-line__scope").map((el) => el.textContent)).toEqual(["Gone"]);
     await act(async () => {
       root.unmount();
     });

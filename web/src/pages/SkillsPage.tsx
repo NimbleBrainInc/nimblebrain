@@ -21,6 +21,7 @@ import {
 } from "../lib/plugin-lists";
 import { pluginPath, skillPath } from "../lib/plugins";
 import { type SkillMechanismInput, skillLoadsText, whenUsedText } from "../lib/skill-display";
+import { skillDisplayName } from "../lib/skill-name";
 import { cn } from "../lib/utils";
 import { toWsId } from "../lib/workspace-slug";
 import { usePluginsList } from "./PluginsLayout";
@@ -284,7 +285,7 @@ function SkillRow({
               ROW_LINK,
             )}
           >
-            {skill.name}
+            {skillDisplayName(skill.name)}
           </Link>
           {skill.scope === "org" && (
             <Badge variant="outline" className="relative" data-testid="skill-org-tag">
@@ -324,7 +325,7 @@ function PluginSkillRowView({ row, to, line }: { row: PluginSkillRow; to: string
     >
       <div className={ROW_TEXT}>
         <Link to={to} className={cn("min-w-0 truncate text-sm text-muted-foreground", ROW_LINK)}>
-          {skill.name}
+          {skillDisplayName(skill.name)}
         </Link>
         <span
           className="min-w-0 truncate text-xs text-muted-foreground"

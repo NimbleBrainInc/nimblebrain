@@ -649,6 +649,18 @@ describe("Skills tab", () => {
     ).toEqual(["notes"]);
   });
 
+  test("a skill's name reads as words, and is found by them or by the name it is stored under", async () => {
+    mounted = await mount(`/w/${SLUG}/skills`);
+    const link = rowFor(mounted.container, "house-style")!.querySelector("a");
+    expect(link?.textContent).toBe("House style");
+    const input = mounted.container.querySelector<HTMLInputElement>('[data-testid="list-search"]')!;
+    for (const query of ["house style", "house-style"]) {
+      await type(input, query);
+      await settle();
+      expect(rows(mounted.container)).toEqual(["workspace/house-style"]);
+    }
+  });
+
   test("with no plugin skills, the group is absent", async () => {
     mounted = await mount(`/w/${SLUG}/plugins/skills`);
     expect(mounted.container.querySelector('[data-testid="skills-from-plugins"]')).toBeNull();
@@ -696,7 +708,7 @@ describe("A skill's page", () => {
     expect(body?.value).toBe("Body of house-style");
     expect(button(mounted.container, "Delete skill")).toBeDefined();
 
-    await click(mounted.container.querySelector('button[aria-label="Turn off house-style"]'));
+    await click(mounted.container.querySelector('button[aria-label="Turn off House style"]'));
     const status = calls(callTool, "set_status")[0];
     expect(status?.[2]).toEqual({ id: WORKSPACE_SKILL.id, status: "disabled" });
     expect(status?.[3]).toEqual({ workspaceId: WS_ID });
@@ -710,7 +722,7 @@ describe("A skill's page", () => {
     expect(button(mounted.container, "Delete skill")).toBeUndefined();
     expect(
       mounted.container.querySelector(
-        '[aria-label="house-style — on, managed by workspace admins"]',
+        '[aria-label="House style — on, managed by workspace admins"]',
       ),
     ).not.toBeNull();
   });
@@ -718,7 +730,7 @@ describe("A skill's page", () => {
   test("a member edits their own skill, which is written with no workspace", async () => {
     mounted = await mount(`/w/${SLUG}/plugins/skills/user/my-voice`, "member");
     expect(mounted.container.querySelector("#rule-body")).not.toBeNull();
-    await click(mounted.container.querySelector('button[aria-label="Turn off my-voice"]'));
+    await click(mounted.container.querySelector('button[aria-label="Turn off My voice"]'));
     expect(calls(callToolWithoutWorkspace, "set_status")).toHaveLength(1);
     expect(calls(callTool, "set_status")).toHaveLength(0);
   });
@@ -863,7 +875,7 @@ describe("On here", () => {
     const mine = onHere(mounted.container, "my-voice");
     // No visible label: the switch's name says what it switches.
     expect(mine?.textContent).toBe("");
-    expect(switchIn(mine)?.getAttribute("aria-label")).toBe("On here: my-voice");
+    expect(switchIn(mine)?.getAttribute("aria-label")).toBe("On here: My voice");
     expect(switchIn(mine)?.getAttribute("aria-checked")).toBe("true");
     expect(rowFor(mounted.container, "my-voice")?.textContent).not.toContain("On here");
     expect(state(mounted.container, "my-voice")).toBeUndefined();
@@ -922,7 +934,7 @@ describe("On here", () => {
     const mine = onHere(mounted.container, "my-voice");
     expect(state(mounted.container, "my-voice")).toBeUndefined();
     expect(switchIn(mine)?.getAttribute("aria-checked")).toBe("true");
-    expect(document.body.textContent).toContain("Couldn't turn my-voice off here");
+    expect(document.body.textContent).toContain("Couldn't turn My voice off here");
     expect(document.body.textContent).toContain("Not yours to change");
   });
 

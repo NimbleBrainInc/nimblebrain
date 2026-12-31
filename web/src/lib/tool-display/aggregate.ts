@@ -73,7 +73,7 @@ export function aggregateGroup(descriptions: ReadonlyArray<ToolDescription>): Gr
     verbPresent: PRESENT_TENSE[verb] ?? verb,
     verbIsFallback,
     object: verbIsFallback ? null : agreedField(descriptions, (d) => d.object),
-    subject: agreedField(descriptions, (d) => d.headSubject),
+    subject: sameSkill(descriptions) ? agreedField(descriptions, (d) => d.headSubject) : null,
     count: descriptions.length,
     totalMs: sumDurations(descriptions),
     tone: aggregateTone(descriptions),
@@ -114,6 +114,11 @@ function agreedField(
     if (v) seen.add(v);
   }
   return seen.size === 1 ? [...seen][0] : null;
+}
+
+/** Whether the calls that load a skill all load one: two may share a displayed name. */
+function sameSkill(descriptions: ReadonlyArray<ToolDescription>): boolean {
+  return new Set(descriptions.flatMap((d) => d.skill ?? [])).size <= 1;
 }
 
 function sumDurations(descriptions: ReadonlyArray<ToolDescription>): number | null {

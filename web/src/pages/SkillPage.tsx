@@ -26,6 +26,7 @@ import {
 } from "../lib/authored-skills";
 import { type AuthoredSkillScope, skillPath, skillsPath } from "../lib/plugins";
 import { skillLoadsText } from "../lib/skill-display";
+import { ownDescription, skillDisplayName } from "../lib/skill-name";
 import { linkSafety, rehypePlugins } from "../lib/streamdown-config";
 import { parseToolResponse } from "../lib/tool-response";
 import { cn } from "../lib/utils";
@@ -219,13 +220,13 @@ function SkillDetailView({
       <header className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <h1 className="truncate font-mono text-xl font-semibold tracking-tight">
-              {skill.name}
+            <h1 className="truncate text-xl font-semibold tracking-tight">
+              {skillDisplayName(skill.name)}
             </h1>
             <SkillScopeBadge scope={skill.scope} />
           </div>
-          {skill.description && (
-            <p className="mt-1 text-sm text-muted-foreground">{skill.description}</p>
+          {ownDescription(skill) && (
+            <p className="mt-1 text-sm text-muted-foreground">{ownDescription(skill)}</p>
           )}
           {loads && (
             <p className="mt-0.5 text-xs text-muted-foreground" data-testid="skill-mechanism">
@@ -238,7 +239,7 @@ function SkillDetailView({
           onChange={() => void toggle(skill)}
           disabled={!editable || pending}
           disabledNote={editable ? undefined : lockedToggleNote(scope)}
-          label={skill.name}
+          label={skillDisplayName(skill.name)}
         />
       </header>
 

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { setSkillOnHere } from "../../api/client";
 import type { AuthoredSkill } from "../../lib/authored-skills";
+import { skillDisplayName } from "../../lib/skill-name";
 import { cn } from "../../lib/utils";
 import { useNotice } from "../notices";
 import { Switch } from "../ui/switch";
@@ -60,7 +61,7 @@ export function SkillHereSwitch({
       onChange?.(!next);
       notify({
         level: "error",
-        title: `Couldn't turn ${skill.name} ${next ? "on" : "off"} here`,
+        title: `Couldn't turn ${skillDisplayName(skill.name)} ${next ? "on" : "off"} here`,
         description: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -74,7 +75,7 @@ export function SkillHereSwitch({
         checked={on}
         onCheckedChange={(next) => void flip(next)}
         disabled={pending}
-        aria-label={`On here: ${skill.name}`}
+        aria-label={`On here: ${skillDisplayName(skill.name)}`}
       />
     </span>
   );
