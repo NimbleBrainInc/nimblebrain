@@ -515,16 +515,17 @@ function SkillsPlugin({
   const workspaceName = workspaces.find((w) => w.id === wsId)?.name ?? "this workspace";
   const name = plugin.displayName;
   const address = plugin.address;
+  const removable = canManage && !!address && !plugin.required;
 
   return (
     <div className="space-y-6">
-      <div className={TITLE_ROW}>
+      <div className={removable ? TITLE_ROW : "flex items-start gap-4"}>
         <ConnectorIcon
           name={name}
           iconUrl={plugin.iconUrl}
           className="mt-0.5 h-11 w-11 rounded-sm text-base"
         />
-        <div className={TITLE_TEXT}>
+        <div className={removable ? TITLE_TEXT : "min-w-0 flex-1"}>
           <h1 className="text-2xl font-semibold tracking-tight leading-tight">{name}</h1>
           <p className="mt-1 text-xs text-muted-foreground" data-testid="plugin-owner">
             {mine
@@ -537,7 +538,7 @@ function SkillsPlugin({
             </p>
           )}
         </div>
-        {canManage && address && !plugin.required && (
+        {removable && (
           <Button
             type="button"
             variant="outline"
