@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { skillDisplayName } from "../lib/skill-name";
+import { ownDescription, skillDisplayName } from "../lib/skill-name";
+import { aggregateGroup } from "../lib/tool-display/aggregate";
 import { describeCall } from "../lib/tool-display/describe";
 
 describe("skillDisplayName", () => {
@@ -28,6 +29,17 @@ describe("skillDisplayName", () => {
   });
 });
 
+describe("ownDescription", () => {
+  test("is what the author wrote, unless it only repeats the name", () => {
+    expect(ownDescription({ name: "refund-rules", description: "When to refund" })).toBe(
+      "When to refund",
+    );
+    expect(ownDescription({ name: "refund-rules", description: "refund-rules" })).toBeUndefined();
+    expect(ownDescription({ name: "refund-rules", description: "Refund rules" })).toBeUndefined();
+    expect(ownDescription({ name: "refund-rules" })).toBeUndefined();
+  });
+});
+
 describe("a call that loads a skill", () => {
   const call = (name: string, input: Record<string, unknown>) =>
     describeCall({ id: "t1", name, status: "done", input });
@@ -43,6 +55,15 @@ describe("a call that loads a skill", () => {
     expect(call("nb__use_skill", { name: "connector:acme:billing/usage" }).headSubject).toBe(
       "Billing / Usage",
     );
+  });
+
+  test("reads the same in a group's rows, and two skills of one name are not one subject", () => {
+    const a = call("nb__use_skill", { name: "connector:acme:usage" });
+    const b = call("nb__use_skill", { name: "connector:helpdesk:usage" });
+    expect([a.summary, b.summary]).toEqual(["Usage", "Usage"]);
+    expect(a.input[0]?.display).toBe("connector:acme:usage");
+    expect(aggregateGroup([a, b]).subject).toBeNull();
+    expect(aggregateGroup([a, a]).subject).toBe("Usage");
   });
 
   test("any other call's subject is untouched", () => {

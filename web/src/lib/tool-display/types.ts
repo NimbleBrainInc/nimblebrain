@@ -45,6 +45,11 @@ export interface ToolDescription {
    * subject (e.g. input has many keys, or a nested object).
    */
   headSubject: string | null;
+  /**
+   * The skill the call loads or activates, as its input names it. Two skills
+   * may show one name, so a group agrees on its subject only when this agrees.
+   */
+  skill?: string;
   input: InputField[];
   /** First MCP `content[].text` entry, if any. */
   resultText: string | null;

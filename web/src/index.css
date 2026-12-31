@@ -885,9 +885,15 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ledger-line__row .plugin-label {
+.ledger-line__row .plugin-label,
+.ledger-line__row .ledger-line__scope {
   flex-shrink: 0;
   max-width: 50%;
+}
+.ledger-line__row .ledger-line__scope {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ledger-line__row-detail {
   flex: 1 1 0;

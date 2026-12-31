@@ -218,7 +218,7 @@ describe("SkillsBrowser with lockedScope='org' (org-admin /org/skills surface)",
   test("a single-tier surface still shows the count, and no segment filter", async () => {
     mounted = await mount(React.createElement(SkillsBrowser, { lockedScope: "org" }));
     const text = mounted.container.textContent ?? "";
-    // The count is visible even though there's only one tier (one active, one off).
+    // The count is visible even though there's only one tier (two active, one off).
     expect(text).toContain("3 skills · 2 on");
     // One tier → nothing to slice → no segment chips.
     expect(mounted.container.querySelector("button[aria-pressed]")).toBeNull();

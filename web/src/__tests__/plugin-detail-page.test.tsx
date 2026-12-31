@@ -393,7 +393,8 @@ describe("PluginDetailPage — a workspace plugin", () => {
     await click(mounted.container.querySelector('[data-tab="skills"]'));
     expect(listConnectorSkills).toHaveBeenCalledWith(WS_ID);
     expect(mounted.container.textContent).toContain("Usage");
-    expect(mounted.container.textContent).not.toContain("triage");
+    expect(mounted.container.querySelector('[data-skill-name="usage"]')).not.toBeNull();
+    expect(mounted.container.querySelector('[data-skill-name="triage"]')).toBeNull();
 
     // Switching to Permissions renders the tool permissions table expanded.
     await click(mounted.container.querySelector('[data-tab="permissions"]'));

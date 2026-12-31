@@ -54,6 +54,16 @@ function asWords(name: string): string {
 }
 
 /**
+ * What a skill's author wrote about it, or undefined when that only repeats its
+ * name: a skill created with no description stores its name as one.
+ */
+export function ownDescription(skill: { name: string; description?: string }): string | undefined {
+  const text = skill.description?.trim();
+  if (!text || text === skill.name || text === skillDisplayName(skill.name)) return undefined;
+  return text;
+}
+
+/**
  * The plugin that brought a skill, as a reader sees it, from the name the skill
  * loads under when it is bound to none of its plugin's servers
  * (`plugin:<plugin>@<catalog>:<name>`), or undefined for any other name. A

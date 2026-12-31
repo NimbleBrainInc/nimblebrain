@@ -22,13 +22,14 @@ describe("skillProvenanceLabel", () => {
     expect(skillProvenanceLabel({ scope: "provided", connector: "acme-mcp" })).toBe("acme-mcp");
   });
 
-  // A row with no recorded connector has the tier and nothing else: a plugin's
-  // skill bound to none of its connectors, or one recorded before the entry
-  // carried a `connector` field. In the ledger that tier can only be a skill
-  // that came with a plugin, so it reads "plugin" rather than the stored tier
-  // name.
+  // A row that recorded neither a connector nor a name that carries its plugin
+  // has only the tier. In the ledger the provided tier can only be a skill that
+  // came with a plugin, so it reads "plugin" rather than the stored tier name.
   test("falls back to the tier, which reads `plugin` for the provided tier", () => {
     expect(skillProvenanceLabel({ scope: "provided" })).toBe("plugin");
+    expect(skillProvenanceLabel({ scope: "org" })).toBe("org");
+    expect(skillProvenanceLabel({ scope: "workspace" })).toBe("workspace");
+    expect(skillProvenanceLabel({ scope: "user" })).toBe("user");
   });
 
   test("names the plugin a recorded name carries, for a skill bound to no connector", () => {
@@ -37,9 +38,6 @@ describe("skillProvenanceLabel", () => {
     expect(from("plugin:asana-playbooks@acme:usage")).toBe("Asana playbooks");
     expect(from("plugin:notes@acme:usage")).toBe("Notes");
     expect(from("usage")).toBe("plugin");
-    expect(skillProvenanceLabel({ scope: "org" })).toBe("org");
-    expect(skillProvenanceLabel({ scope: "workspace" })).toBe("workspace");
-    expect(skillProvenanceLabel({ scope: "user" })).toBe("user");
   });
 
   // A recorded event may name a tier this build's union does not list — the

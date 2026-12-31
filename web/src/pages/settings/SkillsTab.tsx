@@ -15,7 +15,7 @@ import { Card, CardContent } from "../../components/ui/card";
 import { useWorkspaceContext } from "../../context/WorkspaceContext";
 import { roleAtLeast, useCanWriteActiveWorkspace, useScopedRole } from "../../hooks/useScopedRole";
 import { skillMechanismLabel } from "../../lib/skill-display";
-import { skillDisplayName } from "../../lib/skill-name";
+import { ownDescription, skillDisplayName } from "../../lib/skill-name";
 import { linkSafety, rehypePlugins } from "../../lib/streamdown-config";
 import { parseToolResponse } from "../../lib/tool-response";
 import { cn } from "../../lib/utils";
@@ -714,8 +714,8 @@ function TierGroup({
  * for rules without a description.
  */
 function rowLabel(skill: ListedSkill): string {
-  const desc = skill.description?.trim();
-  if (desc && desc.length <= 140 && desc !== skill.name) return desc;
+  const desc = ownDescription(skill);
+  if (desc && desc.length <= 140) return desc;
   return skillDisplayName(skill.name);
 }
 

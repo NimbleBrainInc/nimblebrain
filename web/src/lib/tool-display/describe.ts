@@ -70,15 +70,14 @@ function genericDescribe(call: ToolCallDisplay): ToolDescription {
   const { verb, object } = asksForPlugin
     ? { verb: REQUEST_PLUGIN_VERB, object: "" }
     : inferVerb(name);
-  const summary = summarizeInput(call.input);
   // A call that loads a skill is about that skill, so it reads as the skill's
   // name does everywhere else; the open row keeps the input as it was sent.
   const skill = skillNamedByCall(call);
-  const headSubject = asksForPlugin
-    ? null
-    : skill
-      ? skillDisplayName(isSkillFile(skill) ? nameFromSkillId(skill) : skill)
-      : extractHeadSubject(call.input);
+  const skillName = skill
+    ? skillDisplayName(isSkillFile(skill) ? nameFromSkillId(skill) : skill)
+    : null;
+  const summary = skillName ?? summarizeInput(call.input);
+  const headSubject = asksForPlugin ? null : (skillName ?? extractHeadSubject(call.input));
   const input = describeInput(call.input);
   const resultText = extractResultText(call.result);
   const resultJson = extractResultJson(call.result);
@@ -93,6 +92,7 @@ function genericDescribe(call: ToolCallDisplay): ToolDescription {
     tone,
     summary,
     headSubject,
+    ...(skill ? { skill } : {}),
     input,
     resultText,
     resultJson,
