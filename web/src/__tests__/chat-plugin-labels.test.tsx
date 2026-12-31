@@ -259,15 +259,20 @@ describe("plugin labels on loaded skills", () => {
   });
 
   test("a skill bound to no server is labeled with its plugin, in the line and in its row", async () => {
-    const loaded = (name: string, id: string): SkillsLoadedContext["skills"][number] => ({
+    type Loaded = SkillsLoadedContext["skills"][number];
+    const loaded = (name: string, id: string, scope: Loaded["scope"]): Loaded => ({
       id,
       name,
-      scope: "provided",
+      scope,
       tokens: 120,
       loadedBy: "trigger",
       reason: 'trigger matched "take notes"',
     });
-    const notes = loaded("plugin:notes@acme:notes", "/work/plugin-skills/notes@acme/notes.md");
+    const notes = loaded(
+      "plugin:notes@acme:notes",
+      "/work/plugin-skills/notes@acme/notes.md",
+      "provided",
+    );
     const label = { name: "Notes", owner: "workspace", yoursTitle: null };
     // One skill: the line itself names its plugin.
     expect(
@@ -277,7 +282,7 @@ describe("plugin labels on loaded skills", () => {
     ).toEqual([label]);
     // Several: each row does, and an authored skill named like the plugin's
     // skill is not taken for it.
-    const authored = { ...loaded("notes", "skills/notes.md"), scope: "workspace" };
+    const authored = loaded("notes", "skills/notes.md", "workspace");
     expect(
       await labelsIn(
         React.createElement(LedgerLine, {
