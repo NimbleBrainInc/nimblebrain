@@ -430,7 +430,12 @@ async function seedCatalogPlugins(
     for (const name of plugin.grantedIn ?? []) {
       const wsId = workspaceIds.get(name);
       if (!wsId) throw new Error(`[plugins-demo] no demo workspace named ${name}`);
-      await new PermissionStore(workDir).grantPlugin(DEMO_USER_ID, address, wsId);
+      await new IdentityConnectorStore({ workDir }).setPluginGrant(
+        DEMO_USER_ID,
+        address,
+        wsId,
+        true,
+      );
     }
   }
   return CATALOG_PLUGINS.length;

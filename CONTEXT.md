@@ -320,7 +320,7 @@ plugin into the workspace's registry, so other members gain nothing. It ends
 when its owner revokes it, leaves the workspace, or removes the plugin.
 It is stored per connection (ADR-0006): a plugin is granted where every
 connection it has is, so two plugins that share their only connection are
-granted together. A plugin with no connection is granted by its address.
+granted together. A plugin with no connection is granted on its own install record.
 
 ### System plugin *(ADR-0076)*
 A plugin the operator lists as `system` in the instance's configuration: it holds

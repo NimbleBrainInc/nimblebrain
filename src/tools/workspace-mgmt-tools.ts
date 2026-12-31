@@ -1,6 +1,7 @@
 import { catalogEntryForRef } from "../connectors/catalog/catalog.ts";
 import { serverNameFromRef } from "../connectors/runtime/paths.ts";
 import type { ConnectorRef } from "../connectors/runtime/types.ts";
+import { IdentityConnectorStore } from "../identity/connector-store.ts";
 import type { UserIdentity } from "../identity/provider.ts";
 import { ORG_ADMIN_ROLES } from "../identity/types.ts";
 import type { UserStore } from "../identity/user.ts";
@@ -891,7 +892,11 @@ async function handleRemoveMember(
     const updated = await ctx.runtime
       .getPermissionStore()
       .revokeWorkspace(userId, workspaceId, () =>
-        ctx.workspaceStore.removeMember(workspaceId, userId),
+        new IdentityConnectorStore({ workDir: ctx.runtime.getWorkDir() }).revokeWorkspace(
+          userId,
+          workspaceId,
+          () => ctx.workspaceStore.removeMember(workspaceId, userId),
+        ),
       );
     logMemberChange(ctx, "removed", workspaceId, userId);
     const data = {

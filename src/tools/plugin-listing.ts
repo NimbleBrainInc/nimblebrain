@@ -1,6 +1,5 @@
 import type { ConnectedAccountIdentity } from "../connectors/providers/managed-provider.ts";
 import type { PlacementDeclaration, PlacementEntry } from "../connectors/runtime/types.ts";
-import type { PluginGrants } from "../permissions/permission-store.ts";
 import type {
   Plugin,
   PluginAccount,
@@ -117,8 +116,6 @@ export interface PluginListingFacts {
   workspacePool?: readonly PoolSkillFacts[];
   /** The caller's unbound managed skills, from their pool. */
   personalPool?: readonly PoolSkillFacts[];
-  /** The workspaces the caller's plugins with no connection are on in, by address. */
-  pluginGrants?: PluginGrants;
   /** The workspace's placements (`PlacementRegistry.forWorkspace`). */
   placements: readonly PlacementEntry[];
 }
@@ -167,7 +164,7 @@ export function projectPlugins(facts: PluginListingFacts): PluginsListOutput {
     const granted = personalPluginGranted(
       facts.wsId,
       g.connectors.map((c) => c.grantedWorkspaces),
-      g.record && facts.pluginGrants?.[g.record.address],
+      g.record?.grantedIn,
     );
     return {
       id: g.record ? `person:plugin:${g.record.address}` : `person:${g.connectors[0]?.serverName}`,

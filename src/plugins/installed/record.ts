@@ -72,6 +72,14 @@ export interface InstalledPluginRecord {
    * catalog no longer lists it. A workspace's records only.
    */
   required?: true;
+  /**
+   * The workspaces its owner turned it on in (ADR-0069), for a person's plugin
+   * with no connection to grant (`personalPluginGranted`). It is part of the
+   * install, so it goes with it: nothing can grant a plugin that is not
+   * installed, and no grant outlives one. Written only by
+   * `IdentityConnectorStore`, which keeps it when an update replaces the record.
+   */
+  grantedIn?: string[];
 }
 
 /** A plugin's name in its catalog: its address before `@`. */

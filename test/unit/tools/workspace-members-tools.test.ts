@@ -37,7 +37,10 @@ function makeCtx(): ManageWorkspacesContext {
     workspaceStore: wsStore,
     // Member management reaches the runtime for one thing, the grants a removed
     // member made; the stub throws on any other read.
-    runtime: stub<Runtime>({ getPermissionStore: () => new PermissionStore(workDir) }),
+    runtime: stub<Runtime>({
+      getPermissionStore: () => new PermissionStore(workDir),
+      getWorkDir: () => workDir,
+    }),
     userStore,
   };
 }

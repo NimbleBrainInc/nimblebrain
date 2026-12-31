@@ -416,8 +416,7 @@ describe("projectPlugins", () => {
             { ...ready("com-notion-mcp"), grantedWorkspaces: notionGrants },
             { ...ready("app-linear-mcp"), grantedWorkspaces: linearGrants },
           ],
-          personalRecords: [suite, notes],
-          pluginGrants: { "notes@test": notionGrants },
+          personalRecords: [suite, { ...notes, grantedIn: notionGrants }],
           // The workspace's own bound skill for a connection of the same name
           // is the workspace's: the person's comes from their own store.
           overlays: [{ server: "com-notion-mcp", name: "notion", description: "The team's" }],

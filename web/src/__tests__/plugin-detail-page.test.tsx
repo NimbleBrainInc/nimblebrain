@@ -1018,7 +1018,7 @@ describe("PluginDetailPage — a person's plugin", () => {
     ).not.toBeNull();
   });
 
-  test("a workspace where only some of its connections are granted reads Off", async () => {
+  test("a workspace where only some of its connections are granted reads Partly on, and can be turned on or off", async () => {
     const both = granola(true);
     plugins = [
       { ...both, servers: [...both.servers, { ...both.servers[0]!, serverName: "calendar" }] },
@@ -1030,10 +1030,30 @@ describe("PluginDetailPage — a person's plugin", () => {
     mounted = await mount(pagePath("person:granola"));
     expect(workspaceRows(mounted.container)).toEqual([
       { name: "Helix", current: true, state: "On" },
-      { name: "Orbit", current: false, state: "Off" },
+      { name: "Orbit", current: false, state: "Partly on" },
       { name: "Quarry", current: false, state: "On" },
     ]);
-    expect(button(row(mounted.container, "Orbit"), "Use in Orbit")).toBeDefined();
+    const orbit = row(mounted.container, "Orbit");
+    expect(button(orbit, "Use in Orbit")).toBeDefined();
+    await click(button(orbit, "Stop using"));
+    await click(button(dialog()!, "Stop using"));
+    expect(revokeConnector.mock.calls).toEqual([
+      ["granola", OTHER_WS_ID],
+      ["calendar", OTHER_WS_ID],
+    ]);
+  });
+
+  test("partly on in this workspace, it says so and offers both", async () => {
+    const both = granola(false);
+    plugins = [
+      { ...both, servers: [...both.servers, { ...both.servers[0]!, serverName: "calendar" }] },
+    ];
+    personal = [granolaConnector([WS_ID]), { ...granolaConnector([]), serverName: "calendar" }];
+    mounted = await mount(pagePath("person:granola"));
+    const here = testId(mounted.container, "plugin-here")!;
+    expect(here.textContent).toContain("only some of Granola's connections in Helix");
+    expect(button(here, "Use here")).toBeDefined();
+    expect(button(here, "Stop using here")).toBeDefined();
   });
 
   test("the workspace the page is in comes first", async () => {

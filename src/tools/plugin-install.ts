@@ -330,7 +330,9 @@ async function endPluginGrants(
   address: string,
 ): Promise<void> {
   if (owner.kind !== "person") return;
-  for (const wsId of await runtime.getPermissionStore().getPluginGrants(owner.userId, address)) {
+  const store = new IdentityConnectorStore({ workDir: runtime.getWorkDir() });
+  const record = (await store.listPlugins(owner.userId)).find((p) => p.address === address);
+  for (const wsId of record?.grantedIn ?? []) {
     await setPersonalGrant(runtime, owner.userId, { address }, wsId, false);
   }
 }
@@ -363,7 +365,7 @@ async function carryGrantsToAddress(
     recordGrantedIn(record, { connectors, grants: grantsNow() }, wsId);
 
   await endPluginGrants(runtime, owner, address);
-  for (const wsId of new Set(Object.values(grantsNow().connectors).flat())) {
+  for (const wsId of new Set(Object.values(grantsNow()).flat())) {
     if (!stillOn(wsId)) continue;
     await setPersonalGrant(runtime, userId, { address }, wsId, true, () => stillOn(wsId));
   }
@@ -594,8 +596,6 @@ async function uninstallPluginNow(
   }
   const others = records.filter((r) => r !== record);
 
-  // Before anything is removed, so no grant outlives its plugin.
-  await endPluginGrants(ctx.runtime, owner, address);
   removeSkills(ctx.runtime, owner, record);
   const released = await releaseConnections(
     ctx,

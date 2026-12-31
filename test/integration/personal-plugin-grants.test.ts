@@ -5,11 +5,12 @@
  * `manage_connectors`, and the skills are read from the pool every run composes.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
+import { IdentityConnectorStore } from "../../src/identity/connector-store.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
 import type { Plugin, PluginsListOutput } from "../../src/platform/schemas/plugins.ts";
 import { createSkillsSource } from "../../src/platform/skills/source.ts";
@@ -287,17 +288,41 @@ describe("a personal plugin's unbound skills", () => {
     list({ suite: suite({}) });
     // Once the update has granted the plugin by its address here, its owner
     // turns one of its connections off, before the update removes them.
-    const store = rt.getPermissionStore();
-    const grantPlugin = store.grantPlugin.bind(store);
-    store.grantPlugin = async (...args) => {
-      store.grantPlugin = grantPlugin;
-      const granted = await grantPlugin(...args);
+    const { setPluginGrant } = IdentityConnectorStore.prototype;
+    const spy = spyOn(IdentityConnectorStore.prototype, "setPluginGrant");
+    spy.mockImplementationOnce(async function (this: IdentityConnectorStore, ...args) {
+      const outcome = await setPluginGrant.apply(this, args);
       await turnOff({ serverName: NOTION_SERVER }, here);
-      return granted;
-    };
+      return outcome;
+    });
     await update(SUITE);
     expect(await reaching(here)).toEqual([]);
     expect(await reaching(elsewhere)).toEqual([SUITE_SKILL]);
+    spy.mockRestore();
+  }, 30_000);
+
+  test("turned on while it is being removed, it is off when installed again", async () => {
+    await install(NOTES);
+    // The grant passed every check, and the plugin is gone when it is written.
+    const { setPluginGrant } = IdentityConnectorStore.prototype;
+    const spy = spyOn(IdentityConnectorStore.prototype, "setPluginGrant");
+    spy.mockImplementationOnce(async function (this: IdentityConnectorStore, ...args) {
+      await ok({ action: "uninstall", address: NOTES, scope: "identity" });
+      return setPluginGrant.apply(this, args);
+    });
+    const late = await call({ action: "grant_connector", address: NOTES, wsId: here });
+    expect(late.isError).toBe(true);
+    spy.mockRestore();
+    await install(NOTES);
+    expect(await reaching(here)).toEqual([]);
+
+    // Whichever of the two is first, with nothing holding either back.
+    await Promise.all([
+      call({ action: "grant_connector", address: NOTES, wsId: here }),
+      ok({ action: "uninstall", address: NOTES, scope: "identity" }),
+    ]);
+    await install(NOTES);
+    expect(await reaching(here)).toEqual([]);
   }, 30_000);
 
   test("installed into a workspace its owner leaves meanwhile, it is on nowhere when they return", async () => {

@@ -6,7 +6,7 @@
 
 import { serverNameFromRef } from "../../connectors/runtime/paths.ts";
 import type { ConnectorRef } from "../../connectors/runtime/types.ts";
-import type { ConnectorGrants, PluginGrants } from "../../permissions/permission-store.ts";
+import type { ConnectorGrants } from "../../permissions/permission-store.ts";
 import { connectionOf, type InstalledPluginRecord } from "./record.ts";
 
 /**
@@ -18,7 +18,7 @@ export function personalPluginGranted(
   wsId: string,
   /** The workspaces each of its installed connections is granted to. */
   connections: ReadonlyArray<readonly string[]>,
-  /** The workspaces its address is granted to. */
+  /** The workspaces it is granted to itself (`InstalledPluginRecord.grantedIn`). */
   plugin: readonly string[] | undefined,
 ): boolean {
   if (connections.length === 0) return plugin?.includes(wsId) === true;
@@ -29,7 +29,7 @@ export function personalPluginGranted(
 export interface PersonalPluginFacts {
   records: readonly InstalledPluginRecord[];
   connectors: readonly ConnectorRef[];
-  grants: { connectors: ConnectorGrants; plugins: PluginGrants };
+  grants: ConnectorGrants;
 }
 
 /** Whether the plugin `record` installed is on in `wsId`. */
@@ -42,8 +42,8 @@ export function recordGrantedIn(
   const connections = record.connectors.map(connectionOf).filter((name) => installed.has(name));
   return personalPluginGranted(
     wsId,
-    connections.map((name) => facts.grants.connectors[name] ?? []),
-    facts.grants.plugins[record.address],
+    connections.map((name) => facts.grants[name] ?? []),
+    record.grantedIn,
   );
 }
 

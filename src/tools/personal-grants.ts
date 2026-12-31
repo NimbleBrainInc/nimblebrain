@@ -1,9 +1,10 @@
+import { IdentityConnectorStore } from "../identity/connector-store.ts";
 import type { Runtime } from "../runtime/runtime.ts";
 
 /** What a personal grant names: a connection, or a plugin that has none by its address. */
 export type PersonalGrantSubject = { serverName: string } | { address: string };
 
-/** What {@link setPersonalGrant} did. `refused`: the grant may no longer be made. */
+/** What {@link setPersonalGrant} did. `refused`: the grant may not, or no longer, be made. */
 export type PersonalGrantOutcome = "changed" | "unchanged" | "refused";
 
 /**
@@ -27,7 +28,6 @@ export async function setPersonalGrant(
   granted: boolean,
   stillDue?: () => boolean,
 ): Promise<PersonalGrantOutcome> {
-  const store = runtime.getPermissionStore();
   let refused = false;
   const admits = async () => {
     const ws = await runtime.getWorkspaceStore().get(wsId);
@@ -35,17 +35,18 @@ export async function setPersonalGrant(
     refused = !seated || stillDue?.() === false;
     return !refused;
   };
-  let changed: boolean;
-  if ("serverName" in subject) {
-    changed = granted
+  let outcome: PersonalGrantOutcome;
+  if ("address" in subject) {
+    const store = new IdentityConnectorStore({ workDir: runtime.getWorkDir() });
+    outcome = await store.setPluginGrant(userId, subject.address, wsId, granted, admits);
+  } else {
+    const store = runtime.getPermissionStore();
+    const changed = granted
       ? await store.grantConnector(userId, subject.serverName, wsId, admits)
       : await store.revokeConnector(userId, subject.serverName, wsId);
-  } else {
-    changed = granted
-      ? await store.grantPlugin(userId, subject.address, wsId, admits)
-      : await store.revokePlugin(userId, subject.address, wsId);
+    outcome = changed ? "changed" : refused ? "refused" : "unchanged";
   }
-  if (!changed) return refused ? "refused" : "unchanged";
+  if (outcome !== "changed") return outcome;
   runtime.getEventSink().emit({
     type: "connector.grant_changed",
     data: { userId, ...subject, wsId, granted },

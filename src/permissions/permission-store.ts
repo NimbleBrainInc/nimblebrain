@@ -16,8 +16,7 @@ import { WORKSPACE_ID_RE } from "../workspace/workspace-store.ts";
  * Schema:
  *   {
  *     connectors: { <serverName>: { tools: { <toolName>: "allow" | "disallow" } } },
- *     grants:     { <serverName>: [ <wsId>, ... ] },
- *     pluginGrants: { <name@catalog>: [ <wsId>, ... ] }
+ *     grants:     { <serverName>: [ <wsId>, ... ] }
  *   }
  *
  * Default policy: tools not present in the store are treated as "allow".
@@ -34,8 +33,9 @@ import { WORKSPACE_ID_RE } from "../workspace/workspace-store.ts";
  * revoking it is theirs). Absence of a grant means "not granted" — the
  * dispatch-time check fails closed uniformly, in every workspace including one
  * the user alone belongs to — no free-at-home. The store is a dumb ledger; it
- * faithfully records whatever grant it is handed. `pluginGrants` is the same
- * for a personal plugin that has no connector to grant.
+ * faithfully records whatever grant it is handed. A
+ * personal plugin with no connector is granted on its own install record
+ * (`InstalledPluginRecord.grantedIn`), not here.
  *
  * Future expansion (see WORKSPACE_SECRETS_BROKER_SPEC): "needs_approval"
  * as a third state once the agent-pause-and-confirm flow lands.
@@ -60,16 +60,10 @@ export interface ConnectorPermissions {
 /** Personal-connector grants: connector serverName → the workspace ids it may be used in. */
 export type ConnectorGrants = Record<string, string[]>;
 
-/** Grants of personal plugins with no connection: plugin address → workspace ids. */
-export type PluginGrants = Record<string, string[]>;
-
 export interface PermissionsRecord {
   connectors: Record<string, ConnectorPermissions>;
   grants?: ConnectorGrants;
-  pluginGrants?: PluginGrants;
 }
-
-type GrantKind = "grants" | "pluginGrants";
 
 /**
  * Whether a grant may still be stored, asked as it is written and with no other
@@ -79,8 +73,6 @@ type GrantKind = "grants" | "pluginGrants";
 export type GrantCheck = () => Promise<boolean>;
 
 const ID_RE = /^[a-z0-9_-]{1,128}$/i;
-/** A plugin's address, `name@catalog`. */
-const ADDRESS_RE = /^[^\s@][^\s]{0,254}@[^\s@]{1,128}$/;
 
 const recordWrites = keyedChain();
 
@@ -92,19 +84,14 @@ function parseRecord(content: string): PermissionsRecord {
 }
 
 /** Remove one grant in place, pruning what it empties. Returns whether it was there. */
-function dropGrant(
-  record: PermissionsRecord,
-  kind: GrantKind,
-  name: string,
-  wsId: string,
-): boolean {
-  const grants = record[kind];
+function dropGrant(record: PermissionsRecord, name: string, wsId: string): boolean {
+  const grants = record.grants;
   const existing = grants?.[name];
   if (!grants || !existing?.includes(wsId)) return false;
   const remaining = existing.filter((id) => id !== wsId);
   if (remaining.length > 0) grants[name] = remaining;
   else delete grants[name];
-  if (Object.keys(grants).length === 0) delete record[kind];
+  if (Object.keys(grants).length === 0) delete record.grants;
   return true;
 }
 
@@ -247,7 +234,7 @@ export class PermissionStore {
     admits?: GrantCheck,
   ): Promise<boolean> {
     if (!ID_RE.test(serverName)) throw new Error(`Invalid connector name: ${serverName}`);
-    return this.addGrant(userId, "grants", serverName, wsId, admits);
+    return this.addGrant(userId, serverName, wsId, admits);
   }
 
   /**
@@ -257,43 +244,11 @@ export class PermissionStore {
    * Returns whether the stored grants changed.
    */
   async revokeConnector(userId: string, serverName: string, wsId: string): Promise<boolean> {
-    return this.removeGrant(userId, "grants", serverName, wsId);
-  }
-
-  // ── grants of a plugin that has no connection ─────────────────
-  //
-  // A grant is per plugin (ADR-0069). A plugin's connections carry it where it
-  // has any; one that brings only skills has none, so its grant is stored under
-  // its address. `personalPluginGranted` is the rule that reads the two.
-
-  /** The workspaces a user turned the plugin at `address` on in, by address. */
-  async getPluginGrants(userId: string, address: string): Promise<string[]> {
-    return (await this.load({ scope: "user", userId }))?.pluginGrants?.[address] ?? [];
-  }
-
-  /** Every such grant of a user, `address → workspace ids`, in one file load. */
-  async listPluginGrants(userId: string): Promise<PluginGrants> {
-    return (await this.load({ scope: "user", userId }))?.pluginGrants ?? {};
-  }
-
-  /** Turn a plugin that has no connection on in a workspace. As `grantConnector`. */
-  async grantPlugin(
-    userId: string,
-    address: string,
-    wsId: string,
-    admits?: GrantCheck,
-  ): Promise<boolean> {
-    if (!ADDRESS_RE.test(address)) throw new Error(`Invalid plugin address: ${address}`);
-    return this.addGrant(userId, "pluginGrants", address, wsId, admits);
-  }
-
-  /** Turn it off again. As `revokeConnector`. */
-  async revokePlugin(userId: string, address: string, wsId: string): Promise<boolean> {
-    return this.removeGrant(userId, "pluginGrants", address, wsId);
+    return this.removeGrant(userId, serverName, wsId);
   }
 
   /**
-   * End every grant a user made to `wsId`, of connectors and plugins: a grant
+   * End every connector grant a user made to `wsId`: a grant
    * ends when its owner leaves the workspace (ADR-0069), so coming back turns
    * nothing on. `leave` removes the seat before another write of the record
    * runs, so a grant in flight either lands first and ends here, or finds the
@@ -305,10 +260,8 @@ export class PermissionStore {
       const record = await this.load(owner);
       if (record) {
         let changed = false;
-        for (const kind of ["grants", "pluginGrants"] as const) {
-          for (const name of Object.keys(record[kind] ?? {})) {
-            changed = dropGrant(record, kind, name, wsId) || changed;
-          }
+        for (const name of Object.keys(record.grants ?? {})) {
+          changed = dropGrant(record, name, wsId) || changed;
         }
         if (changed) await this.save(owner, record);
       }
@@ -317,25 +270,24 @@ export class PermissionStore {
   }
 
   /**
-   * Both kinds of a user's grants, read synchronously because the per-run
-   * skill pool (`Runtime.loadConversationSkills`) is.
+   * A user's connector grants, read synchronously because the per-run skill pool
+   * (`Runtime.loadConversationSkills`) is.
    */
-  grantsNow(userId: string): { connectors: ConnectorGrants; plugins: PluginGrants } {
+  grantsNow(userId: string): ConnectorGrants {
     const path = this.permissionPath({ scope: "user", userId });
-    let record: PermissionsRecord | null = null;
+    if (!path) return {};
     try {
-      if (path) record = parseRecord(readFileSync(path, "utf-8"));
+      return parseRecord(readFileSync(path, "utf-8")).grants ?? {};
     } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
+      throw err;
     }
-    return { connectors: record?.grants ?? {}, plugins: record?.pluginGrants ?? {} };
   }
 
   // ── internals ─────────────────────────────────────────────────
 
   private addGrant(
     userId: string,
-    kind: GrantKind,
     name: string,
     wsId: string,
     admits?: GrantCheck,
@@ -345,28 +297,23 @@ export class PermissionStore {
     return this.exclusive(owner, async () => {
       if (admits && !(await admits())) return false;
       const record = (await this.load(owner)) ?? { connectors: {} };
-      const grants = record[kind] ?? {};
+      const grants = record.grants ?? {};
       const existing = grants[name] ?? [];
       if (existing.includes(wsId)) return false;
       grants[name] = [...existing, wsId];
-      record[kind] = grants;
+      record.grants = grants;
       await this.save(owner, record);
       return true;
     });
   }
 
-  private removeGrant(
-    userId: string,
-    kind: GrantKind,
-    name: string,
-    wsId: string,
-  ): Promise<boolean> {
+  private removeGrant(userId: string, name: string, wsId: string): Promise<boolean> {
     // No name or workspace-id guard here (unlike `addGrant`): a malformed key
     // can never be in a strictly-written ledger, so revoking one is a no-op.
     const owner: PermissionOwner = { scope: "user", userId };
     return this.exclusive(owner, async () => {
       const record = await this.load(owner);
-      if (!record || !dropGrant(record, kind, name, wsId)) return false;
+      if (!record || !dropGrant(record, name, wsId)) return false;
       await this.save(owner, record);
       return true;
     });

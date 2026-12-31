@@ -1109,6 +1109,9 @@ function PersonalPlugin({
     (id === wsId
       ? plugin.granted
       : mine.length > 0 && mine.every((c) => c.grantedWorkspaces.includes(id)));
+  // Some connections granted and not all: the agent can use those, and the
+  // plugin's own skills do not load. It can be turned fully on, or off.
+  const isPartlyOn = (id: string) => !(id in pending) && !isOn(id) && grantedIds.includes(id);
   const name = plugin.displayName;
   const connected = pluginConnected(plugin);
   // Sign out has something to end while any of its servers holds an account.
@@ -1285,6 +1288,7 @@ function PersonalPlugin({
               name={name}
               workspaceName={workspaceName}
               on={isOn(wsId)}
+              partly={isPartlyOn(wsId)}
               changing={wsId in pending}
               connected={connected}
               // Signing in follows the connector's record, so Use here waits for it.
@@ -1312,6 +1316,7 @@ function PersonalPlugin({
                       workspace={ws}
                       current={ws.id === wsId}
                       on={isOn(ws.id)}
+                      partly={isPartlyOn(ws.id)}
                       changing={ws.id in pending}
                       connected={connected}
                       onUse={() => {
@@ -1490,6 +1495,7 @@ function HereSection({
   name,
   workspaceName,
   on,
+  partly = false,
   changing,
   connected,
   ready,
@@ -1499,6 +1505,8 @@ function HereSection({
   name: string;
   workspaceName: string;
   on: boolean;
+  /** Off, with some of its connections on. */
+  partly?: boolean;
   /** A change to this workspace's grant is in flight; `on` is where it is going. */
   changing: boolean;
   connected: boolean;
@@ -1512,11 +1520,13 @@ function HereSection({
       <PanelHeading
         title="In this workspace"
         hint={
-          !on
-            ? `Your agent can't use ${name} in ${workspaceName} until you turn it on.`
-            : connected
-              ? "On here. Only you can use it; other members can't."
-              : `On here. Connect to sign in to ${name} so your agent can use it.`
+          partly
+            ? `Partly on: your agent can use only some of ${name}'s connections in ${workspaceName}.`
+            : !on
+              ? `Your agent can't use ${name} in ${workspaceName} until you turn it on.`
+              : connected
+                ? "On here. Only you can use it; other members can't."
+                : `On here. Connect to sign in to ${name} so your agent can use it.`
         }
       />
       {on ? (
@@ -1538,15 +1548,28 @@ function HereSection({
           </Button>
         </div>
       ) : (
-        <Button
-          type="button"
-          size="sm"
-          className={cn("shrink-0", SECTION_ACTION)}
-          disabled={!ready || changing}
-          onClick={onUse}
-        >
-          {changing ? "Stopping…" : "Use here"}
-        </Button>
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          {partly && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={SECTION_ACTION}
+              onClick={onStop}
+            >
+              Stop using here
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            className={cn("shrink-0", SECTION_ACTION)}
+            disabled={!ready || changing}
+            onClick={onUse}
+          >
+            {changing ? "Stopping…" : "Use here"}
+          </Button>
+        </div>
       )}
     </section>
   );
@@ -1566,6 +1589,7 @@ function WorkspaceRow({
   workspace,
   current,
   on,
+  partly,
   changing,
   connected,
   onUse,
@@ -1576,6 +1600,8 @@ function WorkspaceRow({
   /** The workspace the page is in. */
   current: boolean;
   on: boolean;
+  /** Off, with some of its connections on. */
+  partly: boolean;
   /** A change to this workspace's grant is in flight. */
   changing: boolean;
   connected: boolean;
@@ -1584,7 +1610,7 @@ function WorkspaceRow({
 }) {
   // While a change is in flight the row already shows where it is going, and
   // its disabled action says it is on the way.
-  const state = on ? (connected ? "On" : "On · Not signed in") : "Off";
+  const state = on ? (connected ? "On" : "On · Not signed in") : partly ? "Partly on" : "Off";
   return (
     <li
       className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border/60 py-2.5 last:border-b-0 last:pb-0"
@@ -1609,31 +1635,34 @@ function WorkspaceRow({
           {state}
         </div>
       </div>
-      {on ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="shrink-0 @max-[40rem]/main:min-h-11"
-          disabled={changing}
-          onClick={onStop}
-          aria-label={`Stop using ${pluginName} in ${workspace.name}`}
-        >
-          {changing ? "Turning on…" : "Stop using"}
-        </Button>
-      ) : (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="max-w-full shrink-0 @max-[40rem]/main:min-h-11"
-          disabled={changing}
-          onClick={onUse}
-          aria-label={`Use ${pluginName} in ${workspace.name}`}
-        >
-          <span className="truncate">{changing ? "Stopping…" : `Use in ${workspace.name}`}</span>
-        </Button>
-      )}
+      <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5">
+        {(on || partly) && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="shrink-0 @max-[40rem]/main:min-h-11"
+            disabled={changing}
+            onClick={onStop}
+            aria-label={`Stop using ${pluginName} in ${workspace.name}`}
+          >
+            {changing ? "Turning on…" : "Stop using"}
+          </Button>
+        )}
+        {!on && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="max-w-full shrink-0 @max-[40rem]/main:min-h-11"
+            disabled={changing}
+            onClick={onUse}
+            aria-label={`Use ${pluginName} in ${workspace.name}`}
+          >
+            <span className="truncate">{changing ? "Stopping…" : `Use in ${workspace.name}`}</span>
+          </Button>
+        )}
+      </div>
     </li>
   );
 }

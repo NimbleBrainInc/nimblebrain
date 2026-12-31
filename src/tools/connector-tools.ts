@@ -864,15 +864,13 @@ async function handleListPlugins(
   }
   if (!callerId) return errResult("Authentication required.");
   const records = ctx.runtime.getPluginRecords();
-  const [workspace, personal, published, workspaceRecords, personalRecords, pluginGrants] =
-    await Promise.all([
-      listInstalledEntries(ctx, wsId, callerId, { withIdentity: true }),
-      listPersonalConnectorEntries(ctx, callerId, { withPlacements: true }),
-      ctx.runtime.listPublishedSkills(wsId),
-      records.list({ kind: "workspace", wsId }),
-      records.list({ kind: "person", userId: callerId }),
-      ctx.runtime.getPermissionStore().listPluginGrants(callerId),
-    ]);
+  const [workspace, personal, published, workspaceRecords, personalRecords] = await Promise.all([
+    listInstalledEntries(ctx, wsId, callerId, { withIdentity: true }),
+    listPersonalConnectorEntries(ctx, callerId, { withPlacements: true }),
+    ctx.runtime.listPublishedSkills(wsId),
+    records.list({ kind: "workspace", wsId }),
+    records.list({ kind: "person", userId: callerId }),
+  ]);
   const output: PluginsListOutput = projectPlugins({
     wsId,
     workspaceRecords,
@@ -885,7 +883,6 @@ async function handleListPlugins(
     published,
     workspacePool: poolSkillFacts(ctx, { kind: "workspace", wsId }, workspaceRecords),
     personalPool: poolSkillFacts(ctx, { kind: "person", userId: callerId }, personalRecords),
-    pluginGrants,
     placements: ctx.runtime.getPlacementRegistry().forWorkspace(wsId),
   });
   const lines = output.plugins.map((p) => {
@@ -4861,7 +4858,11 @@ async function grantPluginByAddress(
   const target = await personalGrantTarget(ctx, callerId, targetWsId, REQUIRES.grant_connector);
   if ("isError" in target) return target;
   const outcome = await setPersonalGrant(ctx.runtime, callerId, { address }, targetWsId, true);
-  if (outcome === "refused") return notMember(targetWsId);
+  if (outcome === "refused") {
+    return errResult(
+      `"${address}" was not turned on: it was removed, or you left ${target.name}, just now.`,
+    );
+  }
   return {
     content: textContent(`Turned "${address}" on in ${target.name}.`),
     structuredContent: { ok: true, address, wsId: targetWsId },
