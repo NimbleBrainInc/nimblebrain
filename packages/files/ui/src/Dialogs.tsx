@@ -98,8 +98,8 @@ export function NameDialog({
 
   return (
     <Modal title={title} onClose={onClose}>
-      {/* No <form>: the host's sandbox withholds allow-forms, so a submit is
-          blocked before any handler runs. Enter and the button call `submit`. */}
+      {/* No <form>: a host whose sandbox withholds allow-forms blocks a submit
+          before any handler runs. Enter and the button call `submit`. */}
       <input
         className="text-input"
         aria-label="Folder name"

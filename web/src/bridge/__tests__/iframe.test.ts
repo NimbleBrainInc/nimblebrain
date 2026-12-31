@@ -18,6 +18,14 @@ describe("createAppIframe sandbox", () => {
   test("still grants allow-scripts (the app is an interactive UI)", () => {
     expect(sandboxTokens()).toContain("allow-scripts");
   });
+
+  // Without allow-forms the browser drops a submit before the app's handler runs, so
+  // Save does nothing. With it, only form-action keeps the form's data in the frame.
+  test("grants allow-forms, and the app's own CSP refuses every form target", () => {
+    const { app } = loadAppFrame(createAppIframe("<p>hi</p>", "test-app"), { postMessage() {} });
+    expect(sandboxTokens()).toContain("allow-forms");
+    expect(app.getAttribute("srcdoc")).toContain("form-action 'none'");
+  });
 });
 
 describe("createAppIframe nests the app in the frame page", () => {

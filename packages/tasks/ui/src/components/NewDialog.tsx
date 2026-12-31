@@ -31,8 +31,8 @@ export function NewDialog({
     onCreate(sentence ? describedTemplate(sentence) : undefined);
   }
 
-  // No <form>: the host's sandbox withholds allow-forms, so a submit is
-  // blocked before any handler runs. Enter and the button call `submit`.
+  // No <form>: a host whose sandbox withholds allow-forms blocks a submit
+  // before any handler runs. Enter and the button call `submit`.
   return (
     <Modal title="What should run, and when?" onClose={onClose} wide>
       <label className="sr-only" htmlFor={`${id}-say`}>

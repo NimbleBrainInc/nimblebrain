@@ -140,6 +140,9 @@ export function buildCSP(options?: CreateIframeOptions): string {
     `frame-src ${frameSrc}`,
     "object-src 'none'",
     `base-uri ${baseUri}`,
+    // The frame grants `allow-forms` so an app's submit handler runs; this stops the
+    // submission itself from going anywhere. `default-src` does not cover it.
+    "form-action 'none'",
   ].join("; ");
 }
 
@@ -298,6 +301,10 @@ export function onAppMessage(
  *   Files app's "Download" action, which fetches via the bridge and saves
  *   from a blob: URL). Gesture-gated by the browser; without it Chromium
  *   silently blocks the download.
+ * - allow-forms: Lets a `<form>` work as it does on any page. Without it the browser
+ *   drops a submit before validation and before the app's `submit` handler, so Save
+ *   and Enter do nothing. It is safe only beside `form-action 'none'` in `buildCSP`,
+ *   which refuses the submission the handler does not cancel: grant both or neither.
  *
  * Deliberately NOT granted:
  * - allow-same-origin: App HTML is third-party (connector / remote-MCP-server
@@ -309,7 +316,7 @@ export function onAppMessage(
  *   appWindowOf(iframe)` (not origin), so postMessage still works; a real
  *   per-app origin, if ever needed, comes from the sandbox-proxy pattern in
  *   the TODO below — never from same-origin.
- * - allow-forms, allow-top-navigation.
+ * - allow-top-navigation.
  * - allow-modals: withheld deliberately. A sandboxed app calling native
  *   `<dialog>.showModal()` / `alert()` / `print()` throws here and white-screens
  *   the app — do NOT grant this to "fix" that. App UIs must use a non-modal
@@ -382,6 +389,7 @@ export function createAppIframe(
       "allow-popups",
       "allow-popups-to-escape-sandbox",
       "allow-downloads",
+      "allow-forms",
     );
     app.allow = allow;
     app.title = appName;

@@ -1,6 +1,6 @@
 /**
- * The name dialog must not use a <form>: the host's sandbox withholds
- * allow-forms, so the browser blocks a form submit before any handler runs and
+ * The name dialog must not use a <form>: in a host whose sandbox withholds
+ * allow-forms, the browser blocks a form submit before any handler runs and
  * Create or Rename does nothing.
  */
 import { describe, expect, test } from "bun:test";
