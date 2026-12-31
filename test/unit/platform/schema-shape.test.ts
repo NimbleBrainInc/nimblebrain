@@ -316,7 +316,7 @@ describe("platform tool schemas — convention shape", () => {
           `Platform source "${name}" has ${allViolations.length} schema-shape violation(s):\n  ${allViolations.join("\n  ")}\n\n` +
             `Every \`object\`-typed property must declare \`properties\`. Every \`array\` must declare \`items\`. ` +
             `An output schema has an object root and stays open, and every platform tool declares one (§2.1). ` +
-            `A nested object in a write tool's input sets \`additionalProperties: false\`, so a misspelled field is refused rather than ignored (§1.2). ` +
+            `A nested object in a write tool's input sets \`additionalProperties: false\`, so a misspelled field is refused rather than ignored (rule 7 in this test's header). ` +
             `A field clears with \`null\`, declared as \`anyOf\` with a \`{ type: "null" }\` branch (src/platform/AGENTS.md §1.3). ` +
             `Bare \`{ type: "object" }\` lets the model invent structure under-spec — see src/platform/skills/source.ts for the canonical pattern.`,
         );

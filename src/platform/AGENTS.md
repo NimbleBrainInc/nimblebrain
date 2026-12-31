@@ -89,10 +89,6 @@ Every tool's `inputSchema` is a fully typed JSON Schema. The lint enforces:
 - Every nested property of type `"object"` declares `properties`, or is a
   map with typed values (`Type.Record`, which compiles to `patternProperties`).
 - Every property of type `"array"` declares `items`.
-- Every nested object in a write tool's input sets `additionalProperties`:
-  `false`, or `true` where it is open on purpose. Unset, a misspelled field is
-  ignored and the write can cover more than the caller meant. A `Type.Record`
-  that takes any string key is exempt.
 
 Beyond what the lint catches, you SHOULD also:
 
