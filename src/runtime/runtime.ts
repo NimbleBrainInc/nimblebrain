@@ -277,6 +277,7 @@ import {
   type ConnectorOverlayInfo,
   listConnectorOverlays,
   readConnectorSkillCandidates,
+  readPersonalConnectorSkillCandidates,
 } from "../skills/connector-skill-store.ts";
 import {
   CONNECTOR_INSTRUCTIONS_SKILL,
@@ -3345,14 +3346,15 @@ export class Runtime {
     // other channel delivers it again.
     const composedNames = [skill, guideSkill].flatMap((s) => (s ? [s.manifest.name] : []));
 
-    // Skill catalog + surface-once candidates share one read of the workspace's
-    // connector-overlay store — the pools are all computed above on this path
+    // Skill catalog + surface-once candidates share one read of the overlay
+    // stores (the workspace's, and the person's own for the connections granted
+    // here) — the pools are all computed above on this path
     // already; no second discovery pass. The catalog is name+description only
     // (never load state), so the stable segment's bytes move only on
     // install/authoring events. An unattended run gets the same catalog: it
     // benefits from on-demand guidance at least as much as a chat.
     const connectorOverlayCandidates = candidatesWithoutSuppressed(
-      this.loadConnectorSkillCandidates(spec.workspaceId),
+      await this.loadConnectorSkillCandidates(spec.workspaceId, userId),
       suppressed,
     );
     // Every run can open the catalog: `nb__use_skill` passes any `allowedTools`
@@ -7154,18 +7156,69 @@ export class Runtime {
   /**
    * Connector-skill overlay candidates for a turn — curated connector
    * guidance materialized into the FOCUSED workspace's `connector-skills/`
-   * store (a sibling of `skills/`). Returned as the engine's lightweight
-   * candidate shape and handed to `engine.run` via
+   * store (a sibling of `skills/`), and the bound skills of `userId`'s own
+   * plugins for the connections they granted this workspace
+   * ({@link personalConnectorSkillCandidates}). Returned as the engine's
+   * lightweight candidate shape and handed to `engine.run` via
    * `RunConfig.connectorSkillCandidates`, where the surface-once hook
    * matches them by tool-affinity. They are deliberately NOT merged into
    * `loadConversationSkills` — that pool composes into the system prompt /
    * Layer-3, and connector overlays must only ever ride the conversation
    * history. Empty when nothing was materialized (feature off, or no overlay
-   * curated for the workspace's connectors).
+   * curated for the connectors).
+   *
+   * The one reader of both stores: a run's candidates, its skill catalog,
+   * `nb__use_skill` and the mute's validation set all take this union, so a
+   * name one of them accepts is a name the others know.
    */
-  loadConnectorSkillCandidates(wsId: string): ConnectorSkillCandidate[] {
+  async loadConnectorSkillCandidates(
+    wsId: string,
+    userId: string | null,
+  ): Promise<ConnectorSkillCandidate[]> {
     const dir = this.getWorkspaceContext(wsId).getDataPath(CONNECTOR_SKILLS_SUBDIR);
-    return readConnectorSkillCandidates(dir);
+    const workspace = readConnectorSkillCandidates(dir);
+    if (!userId) return workspace;
+    return [...workspace, ...(await this.personalConnectorSkillCandidates(userId, wsId))];
+  }
+
+  /**
+   * The bound skills of a person's own plugins, for that person's run in
+   * `wsId`. A bound skill goes where its connection's tools go: a personal
+   * connection's tools reach only its owner's runs, only in a workspace the
+   * owner granted it to, and under the `my_` marker
+   * ({@link listToolsForWorkspace}). So this reads the owner's store alone,
+   * keeps the skills of the connections granted to `wsId` (the grant read
+   * `_listGrantedPersonalConnectorTools` makes), and names and binds each
+   * under the marked source, which a workspace connection of the same server
+   * name never carries. No other member's store is read, and an ungranted workspace gets
+   * none, so the workspace wall holds for the skill as it does for the tools.
+   */
+  private async personalConnectorSkillCandidates(
+    userId: string,
+    wsId: string,
+  ): Promise<ConnectorSkillCandidate[]> {
+    // Contained like the tool listing's grant read: a person whose grants
+    // cannot be read gets no personal tools, so no guidance for them, and the
+    // run goes on.
+    let granted: string[];
+    try {
+      granted = await this.getPermissionStore().connectorsGrantedTo(userId, wsId);
+    } catch (err) {
+      log.debug(
+        "mcp",
+        `[runtime] personal-connector skills: skipping for "${userId}" in "${wsId}" — ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return [];
+    }
+    if (granted.length === 0) return [];
+    const { connectorSkills } = managedSkillRoots(this.getWorkDir(), { kind: "person", userId });
+    return readPersonalConnectorSkillCandidates(
+      connectorSkills,
+      granted,
+      personalConnectorWireName,
+    );
   }
 
   /**
@@ -7204,11 +7257,12 @@ export class Runtime {
   /**
    * Every skill the given workspace's conversations can activate on demand —
    * the union the skill catalog is projected from: the conversation tiers'
-   * `dynamic` skills, the workspace's `dynamic` connector skills, and its curated
-   * connector overlays. Backs the `nb__use_skill` tool's name validation and
-   * body lookup, resolving through the same workspace-walled loaders the
-   * request path composes with — a skill in another workspace can neither
-   * appear nor be activated here.
+   * `dynamic` skills, the workspace's `dynamic` connector skills, its curated
+   * connector overlays, and `userId`'s own for the personal connections they
+   * granted here. Backs the `nb__use_skill` tool's name validation and body
+   * lookup, resolving through the same workspace-walled loaders the request
+   * path composes with — a skill in another workspace, or of another member,
+   * can neither appear nor be activated here.
    */
   async listActivatableSkills(wsId: string, userId: string | null): Promise<ActivatableSkill[]> {
     const fsCapability = partitionSkillsByRole(
@@ -7220,7 +7274,7 @@ export class Runtime {
     return collectActivatableSkills({
       fsCapability,
       connectorCapability,
-      connectorCandidates: this.loadConnectorSkillCandidates(wsId),
+      connectorCandidates: await this.loadConnectorSkillCandidates(wsId, userId),
     });
   }
 
@@ -7240,7 +7294,7 @@ export class Runtime {
       ...this.loadConversationSkills(wsId, userId).map((sk) => sk.manifest.name),
       ...connector.context.map((sk) => sk.manifest.name),
       ...connector.capability.map((sk) => sk.manifest.name),
-      ...this.loadConnectorSkillCandidates(wsId).map((c) => c.name),
+      ...(await this.loadConnectorSkillCandidates(wsId, userId)).map((c) => c.name),
     ]);
   }
 
@@ -8690,7 +8744,8 @@ async function resolveDeclaredSkills(
 /**
  * Every skill bound to a tool, from every source, as the engine's delivery
  * candidates: the conversation tiers' `dynamic` skills (core, org, workspace,
- * user), the workspace's server-published ones, and its curated overlays. One
+ * user), the workspace's server-published ones, and the overlays (the
+ * workspace's, and the person's own for their granted connections). One
  * candidate set, so a tenant's skill bound to a connector's tool reaches the
  * model on the same call as the connector's own.
  *

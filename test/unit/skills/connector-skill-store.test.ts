@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   listConnectorOverlays,
   materializeConnectorSkill,
   readConnectorSkillCandidates,
+  readPersonalConnectorSkillCandidates,
   removeConnectorSkillsForServer,
 } from "../../../src/skills/connector-skill-store.ts";
 
@@ -185,6 +186,81 @@ Confirm the recipient before sending.
     expect(readFileSync(res!.path, "utf-8")).toContain("loading-strategy: dynamic");
     expect(readConnectorSkillCandidates(root)[0]!.toolAffinity).toEqual(["work-mail__send_*"]);
     expect(listConnectorOverlays(root)[0]!.toolAffinity).toEqual(["work-mail__send_*"]);
+  });
+});
+
+describe("an overlay file that cannot be read as a skill", () => {
+  it("is skipped by every reader, and the rest of the store is read", () => {
+    const root = tmp();
+    const good = materializeConnectorSkill({
+      connectorSkillsDir: root,
+      serverName: "gmail",
+      overlayBody: OVERLAY,
+      source: "connector:gmail@v0.2.0",
+      now: "2026-01-01T00:00:00.000Z",
+    });
+    // Frontmatter that is not YAML throws in the parser.
+    writeFileSync(join(root, "gmail", "broken.md"), "---\nname: [unclosed\n---\n\nBody.\n");
+
+    expect(readConnectorSkillCandidates(root).map((c) => c.name)).toEqual(["gmail-usage"]);
+    expect(listConnectorOverlays(root).map((o) => o.path)).toEqual([good!.path]);
+    expect(
+      readPersonalConnectorSkillCandidates(root, ["gmail"], (n) => `my_${n}`).map((c) => c.name),
+    ).toEqual(["my_gmail:gmail-usage"]);
+  });
+});
+
+describe("readPersonalConnectorSkillCandidates", () => {
+  const wire = (name: string) => `my_${name}`;
+  const overlay = (body: string, affinity = "") => `---
+name: usage
+description: How to use it
+${affinity}---
+
+${body}
+`;
+  const materialize = (root: string, serverName: string, overlayBody: string) =>
+    materializeConnectorSkill({
+      connectorSkillsDir: root,
+      serverName,
+      overlayBody,
+      source: `plugin:${serverName}@test:usage`,
+      now: "2026-01-01T00:00:00.000Z",
+    });
+
+  it("reads only the granted connections, each skill named and bound by its own connection", () => {
+    const root = tmp();
+    materialize(root, "mail", overlay("Mail guidance."));
+    materialize(root, "notes", overlay("Notes guidance."));
+    materialize(root, "calendar", overlay("Calendar guidance."));
+
+    // Two connections whose skills share a name stay two skills.
+    const candidates = readPersonalConnectorSkillCandidates(root, ["mail", "notes"], wire);
+    expect(candidates.map((c) => [c.name, c.toolAffinity, c.body.trim()]).sort()).toEqual([
+      ["my_mail:usage", ["my_mail__*"], "Mail guidance."],
+      ["my_notes:usage", ["my_notes__*"], "Notes guidance."],
+    ]);
+    expect(readPersonalConnectorSkillCandidates(root, [], wire)).toEqual([]);
+    expect(readPersonalConnectorSkillCandidates(join(root, "nope"), ["mail"], wire)).toEqual([]);
+  });
+
+  it("binds a declared tool-affinity under the wire source, and nothing outside its own server", () => {
+    const root = tmp();
+    const declared =
+      "metadata:\n  nimblebrain:\n    tool-affinity:\n      - draft_email\n      - send_*\n";
+    const written = materialize(root, "mail", overlay("Mail guidance.", declared));
+    expect(readPersonalConnectorSkillCandidates(root, ["mail"], wire)[0]?.toolAffinity).toEqual([
+      "my_mail__draft_email",
+      "my_mail__send_*",
+    ]);
+
+    // A file edited to name another connection's tools binds none of them.
+    const path = written!.path;
+    writeFileSync(path, readFileSync(path, "utf-8").replace("mail__send_*", "crm__*"));
+    expect(readConnectorSkillCandidates(root)[0]?.toolAffinity).toContain("crm__*");
+    expect(readPersonalConnectorSkillCandidates(root, ["mail"], wire)[0]?.toolAffinity).toEqual([
+      "my_mail__draft_email",
+    ]);
   });
 });
 

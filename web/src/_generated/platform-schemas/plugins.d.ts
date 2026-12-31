@@ -100,9 +100,11 @@ export declare const Plugin: import("@sinclair/typebox").TObject<{
         }>, import("@sinclair/typebox").TNull]>;
     }>>;
     /**
-     * For a person's plugin, the unbound skills only: they load in every
-     * workspace their owner is in, granted here or not, and a bound one is
-     * delivered only to a workspace's own connection.
+     * The skills that reach the requested workspace. For a person's plugin: an
+     * unbound one loads in every workspace its owner is in, granted here or not,
+     * and a bound (`overlay`) one is delivered by its connection's tools, so it
+     * is listed only where that connection is granted. A person's skills reach
+     * their owner's runs alone.
      */
     skills: import("@sinclair/typebox").TArray<import("@sinclair/typebox").TObject<{
         name: import("@sinclair/typebox").TString;
@@ -189,9 +191,11 @@ export declare const PluginsListOutput: import("@sinclair/typebox").TObject<{
             }>, import("@sinclair/typebox").TNull]>;
         }>>;
         /**
-         * For a person's plugin, the unbound skills only: they load in every
-         * workspace their owner is in, granted here or not, and a bound one is
-         * delivered only to a workspace's own connection.
+         * The skills that reach the requested workspace. For a person's plugin: an
+         * unbound one loads in every workspace its owner is in, granted here or not,
+         * and a bound (`overlay`) one is delivered by its connection's tools, so it
+         * is listed only where that connection is granted. A person's skills reach
+         * their owner's runs alone.
          */
         skills: import("@sinclair/typebox").TArray<import("@sinclair/typebox").TObject<{
             name: import("@sinclair/typebox").TString;

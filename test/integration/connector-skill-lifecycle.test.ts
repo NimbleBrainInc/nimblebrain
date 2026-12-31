@@ -93,7 +93,7 @@ describe("connector-skill binding lifecycle (runtime wiring)", () => {
     bindOverlay(runtime, "gmail@nimblebrain", "gmail");
 
     // Loaded into the engine candidate pool with the right tool-affinity.
-    const candidates = runtime.loadConnectorSkillCandidates(TEST_WORKSPACE_ID);
+    const candidates = await runtime.loadConnectorSkillCandidates(TEST_WORKSPACE_ID, null);
     expect(candidates).toHaveLength(1);
     expect(candidates[0]!.name).toBe("gmail-usage");
     expect(candidates[0]!.scope).toBe("connector");
@@ -112,7 +112,7 @@ describe("connector-skill binding lifecycle (runtime wiring)", () => {
 
     // --- Uninstall: removeBoundSkills cleans up. ---
     lifecycle.removeBoundSkills("gmail", TEST_WORKSPACE_ID, runtime.getWorkDir());
-    expect(runtime.loadConnectorSkillCandidates(TEST_WORKSPACE_ID)).toEqual([]);
+    expect(await runtime.loadConnectorSkillCandidates(TEST_WORKSPACE_ID, null)).toEqual([]);
     expect(runtime.listConnectorOverlays(TEST_WORKSPACE_ID)).toEqual([]);
 
     await runtime.shutdown();

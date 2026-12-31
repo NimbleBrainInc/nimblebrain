@@ -137,9 +137,10 @@ own to tell a personal plugin from a workspace one.
 
 ### Open
 
-- Which of two installs of the same plugin wins a skill name when both are in
-  reach, and whether each skill should bind to its own install's connector
-  namespace (`gmail` and `my_gmail`) rather than collide on one name.
+- Which of two installs of the same plugin wins the name of a skill bound to
+  none of its servers, when both are in reach. A skill bound to a server does
+  not collide: each install's binds to its own connector namespace (`gmail` and
+  `my_gmail`) and is named for its own connection.
 - Whether an organization's policy (ADR-0068) can require or forbid personal
   install of a plugin separately from workspace install.
 

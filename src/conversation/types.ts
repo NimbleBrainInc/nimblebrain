@@ -605,7 +605,7 @@ export interface ConnectorSkillInjectedEvent {
   type: "ai.nimblebrain.connector.skill.injected";
   /** The connector tool call that triggered the surfacing (e.g. `gmail__send`). */
   toolName: string;
-  /** The overlay's skill name (matches the materialized manifest `name`). */
+  /** The skill's name in the run (`ConnectorSkillCandidate.name`), not always its manifest's. */
   skillName: string;
   /** The overlay body (markdown), surfaced verbatim into history. */
   skillBody: string;
