@@ -24,8 +24,8 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { listNotifications, type NotificationView } from "../../api/notifications";
 import { useNotifications } from "../../context/NotificationsContext";
-import { useWorkspaceAppIcons } from "../../context/WorkspaceAppIconsContext";
 import { useWorkspaceContext } from "../../context/WorkspaceContext";
+import { useNotificationSource } from "../../hooks/useNotificationSource";
 import { INBOX_READ_MAX, LEVEL_RANK } from "../../lib/notification-levels";
 import { toSlug } from "../../lib/workspace-slug";
 import { ConnectorIcon } from "../connectors/ConnectorIcon";
@@ -109,15 +109,11 @@ export function InboxToggle() {
   const [open, setOpen] = useState(false);
   const popupRef = useRef<HTMLDivElement>(null);
   const { items, error } = useUnreadPreview(activeWorkspace?.id, open, revision);
-  const { connectors } = useWorkspaceAppIcons();
+  const app = useNotificationSource();
   if (!activeWorkspace) return null;
 
   const inboxPath = `/w/${toSlug(activeWorkspace.id)}/notifications`;
   const label = unread > 0 ? `Inbox, ${unread} unread` : "Inbox";
-  const app = (source: string) => {
-    const found = connectors?.installed.find((c) => c.serverName === source);
-    return { name: found?.displayName ?? source, iconUrl: found?.iconUrl };
-  };
   const close = () => setOpen(false);
 
   return (

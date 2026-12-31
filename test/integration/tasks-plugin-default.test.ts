@@ -23,7 +23,7 @@
  * - Deleting a workspace purges its tasks through the plugin.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -798,6 +798,16 @@ describe("notices", () => {
     await create("Strict", "answer in prose", {
       outputSchema: { type: "object", required: ["x"] },
     });
+    // The dev identity has no user record, so the owner's name is supplied here.
+    const named = spyOn(runtime.getUserStore(), "get").mockImplementation(async (id) => ({
+      id,
+      email: OWNER.email,
+      displayName: "Dana Reyes",
+      orgRole: "member",
+      preferences: {},
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    }));
     const asked = await runNow(idOf("Strict"));
     await waitForRun(runtime, OWNER, WS, asked.runId);
     await eventually(
@@ -809,12 +819,23 @@ describe("notices", () => {
       10_000,
       "a tasks notice",
     );
+    named.mockRestore();
     const notice = runtime
       .getNotificationStore(WS)
       .list()
       .find((n) => n.source === "tasks");
     // A notice names no task: the inbox is the workspace's, and a task is its owner's.
     expect(JSON.stringify(notice?.envelope)).not.toContain("Strict");
+    // It says whose it is by name, and links to the run, which opens the Scheduled screen on it.
+    const uri = `tasks://runs/${asked.runId}`;
+    const shown = notice?.envelope._meta?.["ai.nimblebrain/notification"];
+    expect(shown?.subject).toBe("Dana Reyes");
+    expect(shown?.link).toEqual({ resource: uri });
+    const nb = (await runtime.ensureWorkspaceRegistry(WS)).getSource("nb");
+    const opened = await runWithRequestContext({ identity: OWNER, workspaceId: WS }, () =>
+      nb!.execute("open_app", { uri }),
+    );
+    expect(opened.structuredContent).toMatchObject({ name: "Scheduled", target: uri });
   }, 30_000);
 });
 

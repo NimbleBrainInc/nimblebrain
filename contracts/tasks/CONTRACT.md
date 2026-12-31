@@ -1,4 +1,4 @@
-# The tasks contract, `ai.nimblebrain.tasks` 1.1
+# The tasks contract, `ai.nimblebrain.tasks` 1.2
 
 An implementation of this contract holds a deployment's unattended work: task definitions,
 their schedules, their runs and their batches. The **host** (the NimbleBrain runtime) owns the
@@ -20,7 +20,7 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 ```json
 { "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.nimblebrain.ai/contracts/tasks/v1/contract.json",
-  "contract": "ai.nimblebrain.tasks", "version": "1.1", "cardinality": "singleton",
+  "contract": "ai.nimblebrain.tasks", "version": "1.2", "cardinality": "singleton",
   "tools": { "create": { "visibility": "public", "unattended": "refused",
                          "consent": { "scope": "definition", "subject": "/task/id",
                                       "statedTools": "/manifest/allowedTools" },
@@ -502,8 +502,7 @@ the host makes the calls and reports each one's end. Nothing here names a channe
   stands: a repeat records nothing and answers the first's notices. A run whose `end_run` has
   not landed, or an `index` its work did not deliver, fails `invalid_input`; a run `begin_run`
   never answered, or one `delete_runs` removed, `run_not_found`.
-- **A `failed` or `denied` target raises a notice** (§11): content-free, naming the run and the
-  owner by id.
+- **A `failed` or `denied` target raises a notice** (§11): content-free, about the run.
 - **The recorded targets are on the run's result**, as `run_result`'s `result.deliveries`, in
   the definition's order; one still being tried is absent. They are removed with the run (§5.8).
 - **The implementation never calls a tool**, and never renders `{{headline}}`, `{{output}}` or
@@ -721,16 +720,22 @@ this contract. For this contract:
 Notices are how the implementation tells a workspace that something about a task needs
 attention (a run failed, a task was disabled, a batch paused, a deliverable failed its schema).
 They come back on `end_run`, on a `begin_run` skip, on `offer_event` and on
-`record_delivery`; the implementation keeps no outbox. A notice is `{ id, title, body, level }`, `level` one of `info`, `attention`,
-`urgent`.
+`record_delivery`; the implementation keeps no outbox. A notice is
+`{ id, title, body, level, resource?, ownerId? }`, `level` one of `info`, `attention`, `urgent`.
 
 - **The host delivers each notice to the workspace's inbox once.** Notice ids are unique and
   never reused. The host deduplicates on them, by (contract, workspace, `id`), for as long as
   it may retry the call that answered them, so a repeated `end_run` delivers nothing twice.
 - **A notice carries nothing a member of the workspace may not read.** The inbox is the
-  workspace's and a task is private to its owner, so a notice names the run and the owner by id
-  and says what happened, never the task's name, prompt, input, output or error text; the
-  detail stays on the run, which only its owner can open.
+  workspace's and a task is private to its owner, so a notice says what happened, never the
+  task's name, prompt, input, output or error text; the detail stays on the run, which only its
+  owner can open.
+- **`title` and `body` are for a person.** They say what happened and what to do about it, and
+  carry no id. What the notice is about is `resource` and whose it is `ownerId`; the host turns
+  the first into a link and the second into a name.
+- **`resource` opens on the implementation's screen.** It is a URI matching a template the
+  implementation advertises (`resources/templates/list`), and its screen shows it when the host
+  hands it over. A read of it answers its owner alone; to anyone else it reads as not found.
 
 ## 12. Errors
 
@@ -788,8 +793,8 @@ is [`contracts/VERSIONING.md`](../VERSIONING.md), shared by every contract. For 
 - **Versioning holds both ways.** Every call carries the version of this contract the host
   binds the implementation under, as the host context's `contractVersion` (host-context spec,
   §8). An implementation MUST NOT answer a decision, a work `kind`, a work-spec field, an
-  occurrence field, a spend `unit` or `end_run`'s `recorded` (defined from 1.1) that version
-  does not define, and a host MUST refuse what it does not know (§7). The host likewise sends
+  occurrence field, a spend `unit`, `end_run`'s `recorded` (defined from 1.1) or a notice's
+  `resource` and `ownerId` (defined from 1.2) that version does not define, and a host MUST refuse what it does not know (§7). The host likewise sends
   an implementation only the `stopReason`,
   `error.code` and `errorReason` values its declared minor defines, mapping a newer one to
   `other`, `internal` or `tool_error`.

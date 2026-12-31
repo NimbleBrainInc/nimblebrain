@@ -16,15 +16,16 @@ import {
   isUpdate,
   pluginNameOf,
 } from "../plugins/installed/record.ts";
-import { managedPoolSkillName, managedSkillPlugin } from "../skills/managed-skills.ts";
+import { managedPoolSkillName } from "../skills/managed-skills.ts";
 
 /**
  * The plugin listing (`manage_connectors` `list_plugins`), read from the
  * installed-plugin records (ADR-0077): each record of the workspace is a
  * workspace plugin and each record of the caller's is a person's plugin,
  * granted here or not (ADR-0069), with the connections it lists that are
- * installed and the skills it owns. A record lists as a plugin whether or not
- * it has a connection, since a catalog may list a skill on its own. A
+ * installed, the skills bound to those connections, and the unbound skills it
+ * names. A record lists as a plugin whether or not it has a connection, since
+ * a catalog may list a skill on its own. A
  * connector no record names (one added by URL, or a catalog install adoption
  * left plain) is listed as a plugin of its own, with one server. Nothing opens
  * an archive.
@@ -58,13 +59,11 @@ export interface PersonalConnectorFacts extends ConnectorFacts {
   placements?: readonly PlacementDeclaration[];
 }
 
-/** A skill bound to a connection, as its owner's store holds it (a workspace's: `list_bound_skills`). */
+/** A skill bound to a workspace connector, as `list_bound_skills` reports it. */
 export interface BoundSkillFacts {
   server: string;
   name: string;
   description?: string;
-  /** An overlay's provenance source: `plugin:<address>:<skill>` for a managed one. */
-  source?: string;
 }
 
 /** An unbound managed skill as its owner's skill pool holds it. */
@@ -99,7 +98,7 @@ export interface PluginListingFacts {
    */
   listedDigests?: ReadonlyMap<string, string>;
   overlays: readonly BoundSkillFacts[];
-  /** The caller's own plugins' bound skills, from the caller's store. */
+  /** The caller's own connections' bound skills, as the caller's store holds them. */
   personalOverlays?: readonly BoundSkillFacts[];
   published: readonly BoundSkillFacts[];
   /** The workspace's unbound managed skills, from its pool. */
@@ -123,17 +122,13 @@ export function projectPlugins(facts: PluginListingFacts): PluginsListOutput {
       granted: true,
       servers: g.connectors.map(serverOf),
       skills: [
-        // A record says which skills its plugin owns, so a connection two
-        // plugins share lists a bound skill under its owner alone. A
-        // connector no record names has only what its store holds.
-        ...(g.record
-          ? ownedSkills(
-              g.record,
-              { overlays: facts.overlays, pool: facts.workspacePool },
-              new Set(g.connectors.map((c) => c.serverName)),
-            )
-          : g.connectors.flatMap((c) => boundSkills("overlay", c.serverName, facts.overlays))),
-        ...g.connectors.flatMap((c) => boundSkills("published", c.serverName, facts.published)),
+        // A bound skill is its connection's: the store holds one file per
+        // connection and skill name, delivered when that connection's tools
+        // are used, whichever plugin wrote it. So it is listed by connection,
+        // with every plugin that has the connection, as a published one is.
+        // An unbound skill is in no connection's store: the record names it.
+        ...g.connectors.flatMap((c) => skillsOf(c.serverName, facts)),
+        ...(g.record ? unboundSkills(g.record, facts.workspacePool) : []),
       ],
       apps: g.connectors.flatMap((c) => appsOf(c, facts)),
     }),
@@ -141,13 +136,16 @@ export function projectPlugins(facts: PluginListingFacts): PluginsListOutput {
   // A personal connector's skills and views are its owner's, never the
   // workspace's: the workspace's overlays, published skills and placements
   // are keyed by its own connectors, whose server name a personal one may
-  // share. A person's plugin lists the skills its record names that reach
-  // here: an unbound one loads from its owner's pool in every workspace they
-  // are in, granted here or not, and a bound one goes where its connection's
-  // tools go, so it is listed where that connection is granted. Its apps come
-  // from its own placements, and only where it is granted, since a view of a
-  // plugin that does not act here cannot render here. A person's plugin acts
-  // here when every connection it has here is granted.
+  // share. A person's bound skill is its connection's, as a workspace's is:
+  // the owner's store holds one file per connection and skill name, and a run
+  // delivers it when that connection's tools are used, which is only where the
+  // connection is granted (`Runtime.loadConnectorSkillCandidates`). So it is
+  // listed by connection, from the owner's store, for each connection granted
+  // here. An unbound skill loads from its owner's pool in every workspace they
+  // are in, granted here or not, and the record names it. Its apps come from
+  // its own placements, and only where it is granted, since a view of a plugin
+  // that does not act here cannot render here. A person's plugin acts here
+  // when every connection it has here is granted.
   const personal = grouped(facts.personal, facts.personalRecords ?? [], facts.displays);
   const personalPlugins = personal.map((g): Plugin => {
     const granted = g.connectors.every((c) => c.grantedWorkspaces.includes(facts.wsId));
@@ -158,13 +156,12 @@ export function projectPlugins(facts: PluginListingFacts): PluginsListOutput {
       owner: { kind: "person" },
       granted,
       servers: g.connectors.map(serverOf),
-      skills: g.record
-        ? ownedSkills(
-            g.record,
-            { overlays: facts.personalOverlays ?? [], pool: facts.personalPool },
-            grantedHere(g.connectors, facts.wsId),
-          )
-        : [],
+      skills: [
+        ...g.connectors
+          .filter((c) => c.grantedWorkspaces.includes(facts.wsId))
+          .flatMap((c) => overlaysOf(c.serverName, facts.personalOverlays ?? [])),
+        ...(g.record ? unboundSkills(g.record, facts.personalPool) : []),
+      ],
       apps: granted ? g.connectors.flatMap(personalAppsOf) : [],
     };
   });
@@ -268,10 +265,22 @@ export function accountOf(identity: ConnectedAccountIdentity | undefined): Plugi
   return account.email || account.name ? account : null;
 }
 
-/** The skills of one kind bound to a workspace connection. */
-function boundSkills(
-  kind: "overlay" | "published",
+/** The skills bound to a workspace connection: its overlays, then what its server publishes. */
+function skillsOf(serverName: string, facts: PluginListingFacts): PluginSkill[] {
+  return [
+    ...overlaysOf(serverName, facts.overlays),
+    ...boundTo(serverName, "published", facts.published),
+  ];
+}
+
+/** A connection's overlays, as its owner's store (`overlays`) holds them. */
+function overlaysOf(serverName: string, overlays: readonly BoundSkillFacts[]): PluginSkill[] {
+  return boundTo(serverName, "overlay", overlays);
+}
+
+function boundTo(
   serverName: string,
+  kind: "overlay" | "published",
   skills: readonly BoundSkillFacts[],
 ): PluginSkill[] {
   return skills
@@ -286,57 +295,14 @@ function boundSkills(
     );
 }
 
-/** An owner's materialized skills, where a listed skill's description is read. */
-interface OwnerSkillFacts {
-  /** The owner's bound skills, by connection. */
-  overlays: readonly BoundSkillFacts[];
-  /** The owner's unbound managed skills. */
-  pool: readonly PoolSkillFacts[] | undefined;
-}
-
-/**
- * The skills a record names, in its order: its connection's overlay for a
- * bound one, else an unbound skill. The record says each is the plugin's. A
- * bound skill is listed only for a connection in `reaches`, the ones whose
- * tools deliver it here: a workspace's installed connections, or a person's
- * that are granted here. Otherwise nothing delivers it, and the plugin lists
- * no server to name it by. Its description is read from the overlay this
- * plugin materialized in its owner's store. A connection holds one file per
- * skill name, so a file another plugin wrote under the same name is that
- * plugin's and describes nothing here.
- */
-function ownedSkills(
+/** The skills a record names that are bound to none of its connections. */
+function unboundSkills(
   record: InstalledPluginRecord,
-  owner: OwnerSkillFacts,
-  reaches: ReadonlySet<string>,
+  pool: readonly PoolSkillFacts[] | undefined,
 ): PluginSkill[] {
-  return record.skills.flatMap((skill): PluginSkill[] => {
-    const connector = boundConnectorOf(record, skill);
-    if (!connector) return [unboundSkill(record, skill, owner.pool)];
-    const serverName = connectionOf(connector);
-    if (!reaches.has(serverName)) return [];
-    const description = owner.overlays.find(
-      (o) =>
-        o.server === serverName &&
-        o.name === skill.name &&
-        managedSkillPlugin(o.source) === record.address,
-    )?.description;
-    return [
-      {
-        name: skill.name,
-        ...(description ? { description } : {}),
-        kind: "overlay",
-        serverName,
-      },
-    ];
-  });
-}
-
-/** The personal connections their owner granted to workspace `wsId`. */
-function grantedHere(connectors: readonly PersonalConnectorFacts[], wsId: string): Set<string> {
-  return new Set(
-    connectors.filter((c) => c.grantedWorkspaces.includes(wsId)).map((c) => c.serverName),
-  );
+  return record.skills
+    .filter((skill) => !boundConnectorOf(record, skill))
+    .map((skill) => unboundSkill(record, skill, pool));
 }
 
 function unboundSkill(

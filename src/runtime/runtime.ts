@@ -1930,16 +1930,21 @@ export class Runtime {
   /**
    * Put a contract implementation's notices in a workspace's inbox, under the
    * kernel's source name for the contract. The inbox keeps one item per
-   * (source, id), so a notice answered twice is delivered once. Best-effort: a
-   * refused write is logged and changes nothing else.
+   * (source, id), so a notice answered twice is delivered once. What a notice is
+   * about becomes the item's link, and its owner's name the item's subject, since
+   * an id tells a reader nothing. Best-effort: a refused write is logged and
+   * changes nothing else, so this never rejects.
    */
-  private deliverContractNotices(
+  private async deliverContractNotices(
     contract: string,
     wsId: string,
     notices: readonly RunNotice[],
-  ): void {
+  ): Promise<void> {
     const source = CONTRACT_SOURCE_NAMES.get(contract) ?? contract;
     for (const notice of notices) {
+      const owner = notice.ownerId
+        ? await this._userStore.get(notice.ownerId).catch(() => null)
+        : null;
       try {
         this.getNotificationStore(wsId).append(source, {
           eventId: notice.id,
@@ -1951,6 +1956,8 @@ export class Runtime {
               level: notice.level,
               title: notice.title,
               body: notice.body,
+              ...(owner?.displayName ? { subject: owner.displayName } : {}),
+              ...(notice.resource ? { link: { resource: notice.resource } } : {}),
             },
           },
         });
@@ -6587,7 +6594,7 @@ export class Runtime {
     // biome-ignore lint/plugin/double-cast: `BoundServer.call` checked the answer against `offer_event`'s output schema, which this type states
     const answer = structured as unknown as OfferEventAnswer;
     const notices = answer.notices ?? [];
-    if (notices.length > 0) this.deliverContractNotices(TASKS_CONTRACT, req.wsId, notices);
+    if (notices.length > 0) await this.deliverContractNotices(TASKS_CONTRACT, req.wsId, notices);
     if (answer.accepted) return { accepted: true };
     const { outcome, classification, reason } = answer;
     return { accepted: false, outcome, classification, reason };

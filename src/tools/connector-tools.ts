@@ -66,11 +66,7 @@ import type { RequirementCases } from "../permissions/kernel-requirement.ts";
 import type { PermissionOwner, ToolPolicy } from "../permissions/permission-store.ts";
 import type { PluginAccount, PluginsListOutput } from "../platform/schemas/plugins.ts";
 import { ArtifactError, obtainArtifact, readArtifact } from "../plugins/installed/artifact.ts";
-import {
-  boundConnectorOf,
-  type InstalledPluginRecord,
-  type PluginOwner,
-} from "../plugins/installed/record.ts";
+import type { InstalledPluginRecord, PluginOwner } from "../plugins/installed/record.ts";
 import { textContent } from "../run/content-helpers.ts";
 import type { ToolResult } from "../run/types.ts";
 import type { Runtime } from "../runtime/runtime.ts";
@@ -865,7 +861,7 @@ async function handleListPlugins(
     workspace: workspace.map((c) => ({ ...c, description: c.catalog?.description })),
     personal: personal.map((c) => ({ ...c, ...deriveConnectorStatus({ state: c.state }) })),
     overlays: ctx.runtime.listConnectorOverlays(wsId),
-    personalOverlays: personalOverlayFacts(ctx, callerId, personalRecords),
+    personalOverlays: personalOverlayFacts(ctx, callerId, wsId, personal),
     published,
     workspacePool: poolSkillFacts(ctx, { kind: "workspace", wsId }, workspaceRecords),
     personalPool: poolSkillFacts(ctx, { kind: "person", userId: callerId }, personalRecords),
@@ -884,16 +880,17 @@ async function handleListPlugins(
 }
 
 /**
- * A person's own plugins' bound skills as their store holds them, for the
- * descriptions of the bound skills `records` name. Not read when no record
- * names one.
+ * A person's own connections' bound skills as their store holds them. Not read
+ * unless one of their connections is granted to `wsId`: a bound skill is
+ * listed only for a connection granted here.
  */
 function personalOverlayFacts(
   ctx: ManageConnectorsContext,
   userId: string,
-  records: readonly InstalledPluginRecord[],
+  wsId: string,
+  personal: ReadonlyArray<{ grantedWorkspaces: readonly string[] }>,
 ): ConnectorOverlayInfo[] {
-  if (!records.some((r) => r.skills.some((skill) => boundConnectorOf(r, skill)))) return [];
+  if (!personal.some((c) => c.grantedWorkspaces.includes(wsId))) return [];
   const { connectorSkills } = managedSkillRoots(ctx.runtime.getWorkDir(), {
     kind: "person",
     userId,

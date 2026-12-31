@@ -2,8 +2,17 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- The tasks contract is `ai.nimblebrain.tasks` 1.2: a notice may say what it is about (`resource`) and whose it is (`ownerId`). A tasks plugin other than the built-in one must implement 1.2 to bind ([contract](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/tasks/CONTRACT.md)).
+
+### Changed
+
+- Scheduled task notices in the inbox say in plain words what happened and whose task it is, and link to the run, task or batch ([docs](https://docs.nimblebrain.ai/using/tasks/#notices)).
+
 ### Fixed
 
+- An inbox item whose link names a record an installed app serves opens that record in the app.
 - The inbox's **Mark all** clears every unread item the filters match, not just the rows loaded, and asks first when that includes items not on screen ([docs](https://docs.nimblebrain.ai/using/notifications/#the-inbox)).
 - A skill installed from a catalog on its own is listed with the other plugins, with a page that shows its skills and removes it, and **From your plugins** on the Skills page names every skill a plugin brings, the ones bound to no server included. `list_plugins` reports those as `kind: "unbound"` with no `serverName` ([docs](https://docs.nimblebrain.ai/using/skills/#auditing-what-connectors-contribute)).
 - A skill bound to a server of one of your own plugins reaches your chats and task runs in a workspace where that plugin is on, before your connector's tool first runs; it was installed and never delivered ([docs](https://docs.nimblebrain.ai/using/skills/#connector-skill-overlays)).

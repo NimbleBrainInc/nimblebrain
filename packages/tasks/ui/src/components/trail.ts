@@ -37,11 +37,18 @@ function runLabel(s: Extract<Screen, { kind: "result" }>): string {
   return runName(s.run?.startedAt);
 }
 
-/** The crumb one page adds. */
-function stepFor(screen: Screen, stack: Screen[]): TrailStep {
+/** A loaded task's name; undefined for one not loaded. */
+type NameOf = (taskId: string) => string | undefined;
+
+/** The crumb one page adds. A task opened by its address may load after its page does. */
+function stepFor(screen: Screen, stack: Screen[], nameOf: NameOf): TrailStep {
   switch (screen.kind) {
     case "task":
-      return { id: `task/${screen.taskId}`, label: screen.taskName, stack };
+      return {
+        id: `task/${screen.taskId}`,
+        label: nameOf(screen.taskId) ?? screen.taskName,
+        stack,
+      };
     case "activity":
       return screen.taskId
         ? { id: `runs/${screen.taskId}`, label: "All runs", stack }
@@ -59,6 +66,19 @@ function stepFor(screen: Screen, stack: Screen[]): TrailStep {
         ? { id: `edit/${screen.taskId}`, label: "Edit", stack }
         : { id: "new", label: "New", stack };
   }
+}
+
+/**
+ * The stack a record's address opens on, or null when it is no address of ours. The host hands
+ * one over to open a record named elsewhere (a notice in the inbox); the server writes them
+ * (`packages/tasks/src/uris.ts`).
+ */
+export function stackAt(uri: string, nameOf: NameOf): Screen[] | null {
+  const [, kind, id] = /^tasks:\/\/(runs|tasks|batches)\/([^/]+)$/.exec(uri) ?? [];
+  if (!kind || !id) return null;
+  if (kind === "runs") return [{ kind: "result", runId: id }];
+  if (kind === "batches") return [{ kind: "batch", batchId: id }];
+  return [{ kind: "task", taskId: id, taskName: nameOf(id) ?? "Scheduled task" }];
 }
 
 /**
@@ -80,13 +100,13 @@ export function withRun(
 }
 
 /** The whole trail for the screens open over the home list. */
-export function trailFor(stack: Screen[]): TrailStep[] {
+export function trailFor(stack: Screen[], nameOf: NameOf = () => undefined): TrailStep[] {
   const root: TrailStep = { id: TRAIL_ROOT_ID, label: "Scheduled", stack: [] };
   // Ids are made unique by position, so the same page twice is two crumbs.
   return [
     root,
     ...stack.map((screen, i) => {
-      const step = stepFor(screen, stack.slice(0, i + 1));
+      const step = stepFor(screen, stack.slice(0, i + 1), nameOf);
       return { ...step, id: `${i}:${step.id}` };
     }),
   ];

@@ -170,6 +170,10 @@ export interface Notice {
   title: string;
   body: string;
   level: NoticeLevel;
+  /** What it is about, as one of this server's own addresses (`uris.ts`). */
+  resource?: string;
+  /** Whose task it is about. */
+  ownerId?: string;
 }
 
 /** An event the host offered, as the run carries it: its presentation only. */

@@ -3,12 +3,7 @@ import { Tabs } from "@base-ui/react/tabs";
 import { MoreVertical } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
-import type {
-  Plugin,
-  PluginApp,
-  PluginServer,
-  PluginSkill,
-} from "../_generated/platform-schemas/plugins";
+import type { Plugin, PluginApp, PluginServer } from "../_generated/platform-schemas/plugins";
 import {
   getInstalledConnector,
   grantConnector,
@@ -619,7 +614,6 @@ function WorkspaceTabPanels({
   wsId,
   slug,
   hasSkills,
-  skills,
   keepPermissionsMounted,
 }: {
   hasSettingsTab: boolean;
@@ -632,8 +626,6 @@ function WorkspaceTabPanels({
   wsId: string;
   slug: string;
   hasSkills: boolean;
-  /** The plugin's skills; the Skills tab reads this server's. */
-  skills: readonly PluginSkill[];
   keepPermissionsMounted: boolean;
 }) {
   return (
@@ -666,12 +658,7 @@ function WorkspaceTabPanels({
       )}
       {hasSkills && (
         <Tabs.Panel value="skills" className="focus-visible:outline-none">
-          <ConnectorSkillsSection
-            workspaceId={wsId}
-            servers={[installed.serverName]}
-            skills={skills}
-            hideHeading
-          />
+          <ConnectorSkillsSection workspaceId={wsId} servers={[installed.serverName]} hideHeading />
         </Tabs.Panel>
       )}
       {/* Keep mounted once activated so an in-flight permission write or error
@@ -812,7 +799,6 @@ function WorkspaceConnectorView({
           wsId={wsId}
           slug={slug}
           hasSkills={hasSkills}
-          skills={plugin.skills}
           keepPermissionsMounted={keepPermissionsMounted}
         />
       </Tabs.Root>

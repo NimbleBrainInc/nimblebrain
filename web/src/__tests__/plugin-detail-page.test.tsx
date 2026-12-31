@@ -394,42 +394,6 @@ describe("PluginDetailPage — a workspace plugin", () => {
     expect(mounted.container.textContent).toContain("Tool permissions");
   });
 
-  test("on a connection two plugins share, the Skills tab counts and reads this plugin's alone", async () => {
-    const writing: Plugin = {
-      ...GITHUB,
-      id: "workspace:plugin:writing@acme",
-      address: "writing@acme",
-      skills: [{ name: "writing", kind: "overlay", serverName: "github" }],
-      apps: [],
-    };
-    plugins = [{ ...GITHUB, apps: [] }, writing];
-    // The connection's store holds both plugins' skills.
-    const shared: Awaited<ReturnType<typeof ApiClient.listConnectorSkills>> = {
-      overlays: [
-        { server: "github", name: "usage", toolAffinity: ["github__search"] },
-        { server: "github", name: "writing", toolAffinity: ["github__search"] },
-      ],
-      published: [],
-    };
-    const skillRows = (scope: ParentNode) =>
-      [...scope.querySelectorAll('section[aria-label="Skills"] li')].map(
-        (li) => li.querySelector("button span span")?.textContent,
-      );
-    for (const [id, own] of [
-      [GITHUB.id, "usage"],
-      [writing.id, "writing"],
-    ] as const) {
-      listConnectorSkills.mockImplementationOnce(async () => shared);
-      mounted = await mount(pagePath(id));
-      const tab = mounted.container.querySelector('[data-tab="skills"]');
-      expect(tab?.textContent).toBe("Skills1");
-      await click(tab);
-      expect(skillRows(mounted.container)).toEqual([own]);
-      mounted.unmount();
-      mounted = null;
-    }
-  });
-
   test("tabs wire tabpanel, aria-controls, aria-labelledby, and arrow-key focus movement", async () => {
     plugins = [GITHUB];
     mounted = await mount(pagePath(GITHUB.id));

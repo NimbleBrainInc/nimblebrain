@@ -71,6 +71,7 @@
     "check:rest-responses": "bun run scripts/check-rest-responses.ts",
     "check:internal-hosts": "bun run scripts/check-internal-hosts.ts",
     "check:web-index-hosts": "bun run scripts/check-web-index-hosts.ts",
+    "check:agents-budget": "bun run scripts/check-agents-budget.ts",
     "catalog:convert": "bun --no-env-file scripts/connector-list-to-ai-catalog.ts",
     "check:catalog-schema": "bun run scripts/check-catalog-schema.ts .environments/plugins-demo/catalog",
     "check:usage-record": "bun run scripts/check-usage-record.ts",
@@ -104,7 +105,7 @@
   "devDependencies": {
     "@ai-sdk/provider": "^4.0.17",
     "@biomejs/biome": "^2.5.14",
-    "@nimblebrain/synapse": "0.40.0",
+    "@nimblebrain/synapse": "0.43.0",
     "@types/bun": "latest",
     "happy-dom": "^20.0.0",
     "mcp-sdk-v1": "npm:@modelcontextprotocol/sdk@1.32.2",

@@ -500,6 +500,18 @@ export const Notice = Type.Object(
     title: Type.String({ minLength: 1, maxLength: 200 }),
     body: Type.String({ maxLength: 2000 }),
     level: StringEnum(NOTIFICATION_LEVELS),
+    resource: Type.Optional(
+      Type.String({
+        minLength: 1,
+        maxLength: 512,
+        description:
+          "What the notice is about (a run, a task, a batch), as a URI matching a resource " +
+          "template the implementation advertises, so the host can open it on its screen.",
+      }),
+    ),
+    ownerId: Type.Optional(
+      Opaque("Whose task the notice is about. The host shows the person's name for it.", 256),
+    ),
   },
   CLOSED,
 );

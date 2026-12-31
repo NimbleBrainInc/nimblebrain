@@ -183,6 +183,8 @@ function harness(
     queue?: WorkQueue;
     dispatch?: (opts: UnattendedDispatchOptions) => Promise<UnattendedDispatchResult>;
     metered?: () => MeteredRun | undefined;
+    /** Waited for before a notice is written, as the kernel's read of its owner is. */
+    beforeDeliver?: () => Promise<void>;
   } = {},
 ) {
   const spend = createSpendBalances();
@@ -266,7 +268,10 @@ function harness(
     isMember: opts.isMember ?? (async () => true),
     workspaceIds: opts.workspaceIds ?? (async () => [WS]),
     onWorkspaceCreated: opts.onWorkspaceCreated ?? (() => () => {}),
-    deliver: (workspaceId, notices) => delivered.push({ workspaceId, notices: [...notices] }),
+    deliver: async (workspaceId, notices) => {
+      await opts.beforeDeliver?.();
+      delivered.push({ workspaceId, notices: [...notices] });
+    },
     ended: () => {},
     deliveryRecorded: (workspaceId, ownerId) => recorded.push({ workspaceId, ownerId }),
     metered: opts.metered ?? (() => undefined),
@@ -1261,6 +1266,68 @@ describe("run worker — each call's deadline and signal", () => {
     expect(end?.deadlineMs).toBeGreaterThan(0);
     expect(end?.signal).toBeUndefined();
   });
+
+  const NOTICE = { id: "n-1", title: "t", body: "b", level: "attention" };
+  const runAnswer = {
+    decision: "run",
+    runId: "run-1",
+    taskId: TASK,
+    ownerId: OWNER,
+    work: { kind: "agent", prompt: "go", allowedTools: ["*"] },
+  };
+  const deliveringAnswer = {
+    ...runAnswer,
+    work: { ...runAnswer.work, deliver: [{ tool: "mail__send", input: {} }] },
+  };
+  const answersNotice: Handler = async () => ({ notices: [NOTICE] });
+  for (const [from, handlers] of [
+    ["a run's end", { begin_run: async () => runAnswer, end_run: answersNotice }],
+    ["a skip", { begin_run: async () => ({ decision: "skip", reason: "r", notices: [NOTICE] }) }],
+    [
+      "an interrupted run's close",
+      {
+        begin_run: async () => ({
+          decision: "skip",
+          reason: "r",
+          interrupted: { runId: "run-1", token: 1 },
+        }),
+        end_run: answersNotice,
+      },
+    ],
+    [
+      "a delivery's record",
+      { begin_run: async () => deliveringAnswer, record_delivery: answersNotice },
+    ],
+  ] as Array<[string, Parameters<typeof harness>[0]]>) {
+    it(`stopping waits for the notice of ${from} to be written`, async () => {
+      let write = () => {};
+      let asked = () => {};
+      const reached = new Promise<void>((resolve) => {
+        asked = resolve;
+      });
+      const h = harness(handlers, {
+        beforeDeliver: () => {
+          asked();
+          return new Promise<void>((resolve) => {
+            write = resolve;
+          });
+        },
+      });
+      current = h.worker;
+      await h.add("ref-1");
+      await h.worker.start();
+      await reached;
+      let stopped = false;
+      const stopping = h.worker.stop().then(() => {
+        stopped = true;
+      });
+      await Bun.sleep(20);
+      expect([stopped, h.delivered.length]).toEqual([false, 0]);
+      write();
+      await stopping;
+      expect(h.delivered).toEqual([{ workspaceId: WS, notices: [NOTICE] }]);
+    });
+  }
 });
 
 describe("run worker — work.claim on the scheduler", () => {

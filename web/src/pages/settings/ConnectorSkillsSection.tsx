@@ -1,6 +1,5 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { Streamdown } from "streamdown";
-import type { PluginSkill } from "../../_generated/platform-schemas/plugins";
 import { approxTokens } from "../../_generated/skill-tokens";
 import {
   type ConnectorOverlaySkill,
@@ -99,24 +98,17 @@ type BodyState =
 const rowKey = (row: { server: string; name: string }) => `${row.server}\u0000${row.name}`;
 
 /**
- * A plugin's skills, on its page: the skills the plugin's `servers` put into
+ * A plugin's skills, on its page: every skill the plugin's `servers` put into
  * the agent's context, read-only. They ship with the server, so the only thing
  * to do here is read them. Every read names the workspace it was opened on.
  */
 export function ConnectorSkillsSection({
   workspaceId,
   servers,
-  skills,
   hideHeading = false,
 }: {
   workspaceId: string;
   servers: readonly string[];
-  /**
-   * The plugin's skills as its listing names them. Given, only these are
-   * shown: a connection two plugins share holds each one's skills, and a
-   * plugin's page reads its own.
-   */
-  skills?: readonly Pick<PluginSkill, "name" | "kind" | "serverName">[];
   /** Omit the redundant "Skills" heading when rendered inside a tab already titled Skills. */
   hideHeading?: boolean;
 }) {
@@ -143,15 +135,6 @@ export function ConnectorSkillsSection({
       cancelled = true;
     };
   }, [workspaceId, serverKey]);
-
-  const shown = useMemo(() => {
-    if (!groups || !skills) return groups;
-    const listed = (row: ConnectorSkillRowData) =>
-      skills.some((s) => s.serverName === row.server && s.name === row.name && s.kind === row.kind);
-    return groups
-      .map((g) => ({ ...g, skills: g.skills.filter(listed) }))
-      .filter((g) => g.skills.length > 0);
-  }, [groups, skills]);
 
   const openRow = useMemo(
     () => groups?.flatMap((g) => g.skills).find((s) => rowKey(s) === openKey) ?? null,
@@ -181,7 +164,7 @@ export function ConnectorSkillsSection({
     };
   }, [openKey, openRow, workspaceId, needsBody]);
 
-  const multiServer = (shown?.length ?? 0) > 1;
+  const multiServer = (groups?.length ?? 0) > 1;
   const content = (
     <div className="space-y-4">
       {hideHeading && (
@@ -189,14 +172,14 @@ export function ConnectorSkillsSection({
           Read-only guidance this plugin puts into the agent&apos;s context when its tools run.
         </p>
       )}
-      {shown === null && <p className="py-2 text-sm text-muted-foreground">Loading…</p>}
+      {groups === null && <p className="py-2 text-sm text-muted-foreground">Loading…</p>}
       {error && <InlineError message={error} />}
-      {shown !== null && !error && shown.length === 0 && (
+      {groups !== null && !error && groups.length === 0 && (
         <EmptyState message="This plugin brings no skills." />
       )}
-      {shown !== null && shown.length > 0 && (
+      {groups !== null && groups.length > 0 && (
         <div className="space-y-5">
-          {shown.map((group) => (
+          {groups.map((group) => (
             <div key={group.server}>
               {multiServer && (
                 <h4 className="pb-2 font-mono text-2xs font-medium text-muted-foreground">
