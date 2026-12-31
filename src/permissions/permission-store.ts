@@ -71,6 +71,13 @@ export interface PermissionsRecord {
 
 type GrantKind = "grants" | "pluginGrants";
 
+/**
+ * Whether a grant may still be stored, asked as it is written and with no other
+ * write of the record running: what its caller checked earlier may have ended.
+ * It must not write the record itself, which would wait on this write.
+ */
+export type GrantCheck = () => Promise<boolean>;
+
 const ID_RE = /^[a-z0-9_-]{1,128}$/i;
 /** A plugin's address, `name@catalog`. */
 const ADDRESS_RE = /^[^\s@][^\s]{0,254}@[^\s@]{1,128}$/;
@@ -233,9 +240,14 @@ export class PermissionStore {
    * Throws on a malformed serverName or target wsId (strict write).
    * Returns whether the stored grants changed.
    */
-  async grantConnector(userId: string, serverName: string, wsId: string): Promise<boolean> {
+  async grantConnector(
+    userId: string,
+    serverName: string,
+    wsId: string,
+    admits?: GrantCheck,
+  ): Promise<boolean> {
     if (!ID_RE.test(serverName)) throw new Error(`Invalid connector name: ${serverName}`);
-    return this.addGrant(userId, "grants", serverName, wsId);
+    return this.addGrant(userId, "grants", serverName, wsId, admits);
   }
 
   /**
@@ -265,9 +277,14 @@ export class PermissionStore {
   }
 
   /** Turn a plugin that has no connection on in a workspace. As `grantConnector`. */
-  async grantPlugin(userId: string, address: string, wsId: string): Promise<boolean> {
+  async grantPlugin(
+    userId: string,
+    address: string,
+    wsId: string,
+    admits?: GrantCheck,
+  ): Promise<boolean> {
     if (!ADDRESS_RE.test(address)) throw new Error(`Invalid plugin address: ${address}`);
-    return this.addGrant(userId, "pluginGrants", address, wsId);
+    return this.addGrant(userId, "pluginGrants", address, wsId, admits);
   }
 
   /** Turn it off again. As `revokeConnector`. */
@@ -278,20 +295,24 @@ export class PermissionStore {
   /**
    * End every grant a user made to `wsId`, of connectors and plugins: a grant
    * ends when its owner leaves the workspace (ADR-0069), so coming back turns
-   * nothing on.
+   * nothing on. `leave` removes the seat before another write of the record
+   * runs, so a grant in flight either lands first and ends here, or finds the
+   * seat gone ({@link GrantCheck}).
    */
-  async revokeWorkspace(userId: string, wsId: string): Promise<void> {
+  async revokeWorkspace<T>(userId: string, wsId: string, leave: () => Promise<T>): Promise<T> {
     const owner: PermissionOwner = { scope: "user", userId };
-    await this.exclusive(owner, async () => {
+    return this.exclusive(owner, async () => {
       const record = await this.load(owner);
-      if (!record) return;
-      let changed = false;
-      for (const kind of ["grants", "pluginGrants"] as const) {
-        for (const name of Object.keys(record[kind] ?? {})) {
-          changed = dropGrant(record, kind, name, wsId) || changed;
+      if (record) {
+        let changed = false;
+        for (const kind of ["grants", "pluginGrants"] as const) {
+          for (const name of Object.keys(record[kind] ?? {})) {
+            changed = dropGrant(record, kind, name, wsId) || changed;
+          }
         }
+        if (changed) await this.save(owner, record);
       }
-      if (changed) await this.save(owner, record);
+      return leave();
     });
   }
 
@@ -312,10 +333,17 @@ export class PermissionStore {
 
   // ── internals ─────────────────────────────────────────────────
 
-  private addGrant(userId: string, kind: GrantKind, name: string, wsId: string): Promise<boolean> {
+  private addGrant(
+    userId: string,
+    kind: GrantKind,
+    name: string,
+    wsId: string,
+    admits?: GrantCheck,
+  ): Promise<boolean> {
     if (!WORKSPACE_ID_RE.test(wsId)) throw new Error(`Invalid workspace id: ${wsId}`);
     const owner: PermissionOwner = { scope: "user", userId };
     return this.exclusive(owner, async () => {
+      if (admits && !(await admits())) return false;
       const record = (await this.load(owner)) ?? { connectors: {} };
       const grants = record[kind] ?? {};
       const existing = grants[name] ?? [];

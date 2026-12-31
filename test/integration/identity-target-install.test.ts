@@ -170,6 +170,7 @@ async function buildHarness(hostLoopback: string | null = null): Promise<Harness
         },
         listConnectorGrants: async (_userId: string) => grants,
         getPluginGrants: async () => [],
+        revokePlugin: async () => false,
         getConnectorGrants: async (_userId: string, serverName: string) => grants[serverName] ?? [],
         // Idempotent, as the real store is.
         grantConnector: async (_userId: string, serverName: string, wsId: string) => {

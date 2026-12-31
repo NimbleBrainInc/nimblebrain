@@ -1018,6 +1018,24 @@ describe("PluginDetailPage — a person's plugin", () => {
     ).not.toBeNull();
   });
 
+  test("a workspace where only some of its connections are granted reads Off", async () => {
+    const both = granola(true);
+    plugins = [
+      { ...both, servers: [...both.servers, { ...both.servers[0]!, serverName: "calendar" }] },
+    ];
+    personal = [
+      granolaConnector([WS_ID, OTHER_WS_ID, THIRD_WS_ID]),
+      { ...granolaConnector([WS_ID, THIRD_WS_ID]), serverName: "calendar" },
+    ];
+    mounted = await mount(pagePath("person:granola"));
+    expect(workspaceRows(mounted.container)).toEqual([
+      { name: "Helix", current: true, state: "On" },
+      { name: "Orbit", current: false, state: "Off" },
+      { name: "Quarry", current: false, state: "On" },
+    ]);
+    expect(button(row(mounted.container, "Orbit"), "Use in Orbit")).toBeDefined();
+  });
+
   test("the workspace the page is in comes first", async () => {
     plugins = [granola(false)];
     personal = [granolaConnector([])];

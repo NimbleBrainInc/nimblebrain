@@ -420,7 +420,7 @@ export function createManageConnectorsTool(ctx: ManageConnectorsContext): Kernel
         wsId: {
           type: "string",
           description:
-            "Target workspace. For `install`: defaults to the workspace this call is made in (the one its URL names), so omit it to install there; supply it only to install elsewhere. With `scope: \"identity\"`, an explicit `wsId` also grants the new personal connector into that workspace (one where the caller's role holds `workspace:own-connectors`); omitted, nothing is granted. For `grant_connector`: the workspace to grant the caller's personal connector into (one where the caller's role holds `workspace:own-connectors`). For `revoke_connector`: the workspace to revoke the caller's own grant from (any workspace). REQUIRED and explicit for both (never defaulted).",
+            "Target workspace. For `install`: defaults to the workspace this call is made in (the one its URL names), so omit it to install there; supply it only to install elsewhere. With `scope: \"identity\"`, an explicit `wsId` also grants the new personal connector into that workspace (one where the caller's role holds `workspace:own-connectors`); omitted, nothing is granted. For `grant_connector`: the workspace to turn the caller's personal connector, or their own plugin that brings only skills, on in (one where the caller's role holds `workspace:own-connectors`). For `revoke_connector`: the workspace to turn it off in (any workspace). REQUIRED and explicit for both (never defaulted).",
         },
         clientId: {
           type: "string",
@@ -433,7 +433,7 @@ export function createManageConnectorsTool(ctx: ManageConnectorsContext): Kernel
         serverName: {
           type: "string",
           description:
-            "Connector server name (required for disconnect, uninstall, list_tools, get_permissions, set_permissions, set_record_sources, grant_connector, revoke_connector, read_bound_skill).",
+            "Connector server name (required for disconnect, uninstall, list_tools, get_permissions, set_permissions, set_record_sources, read_bound_skill). `grant_connector` and `revoke_connector` take either this, for one of the caller's personal connectors, or `address`, for a plugin of theirs that has no connection.",
         },
         skillName: {
           type: "string",
@@ -1938,11 +1938,12 @@ async function handleInstallPlugin(
   const result = await installPlugin(pluginInstallContext(ctx, identity), owner, address);
   if (result.isError || !target) return result;
   const serverNames = (result.structuredContent?.serverNames as string[] | undefined) ?? [];
-  for (const serverName of serverNames) {
-    await setPersonalGrant(ctx.runtime, identity.id, { serverName }, target.id, true);
-  }
-  if (serverNames.length === 0) {
-    await setPersonalGrant(ctx.runtime, identity.id, { address }, target.id, true);
+  const subjects =
+    serverNames.length > 0 ? serverNames.map((serverName) => ({ serverName })) : [{ address }];
+  for (const subject of subjects) {
+    const outcome = await setPersonalGrant(ctx.runtime, identity.id, subject, target.id, true);
+    // They left the workspace while it installed: it is theirs, and off there.
+    if (outcome === "refused") return result;
   }
   return {
     ...result,
@@ -4826,7 +4827,8 @@ async function handleGrantConnector(
   const target = await personalGrantTarget(ctx, callerId, targetWsId, REQUIRES.grant_connector);
   if ("isError" in target) return target;
 
-  await setPersonalGrant(ctx.runtime, callerId, { serverName }, targetWsId, true);
+  const outcome = await setPersonalGrant(ctx.runtime, callerId, { serverName }, targetWsId, true);
+  if (outcome === "refused") return notMember(targetWsId);
   return {
     content: textContent(`Granted "${serverName}" to ${target.name}.`),
     structuredContent: { ok: true, serverName, wsId: targetWsId },
@@ -4858,7 +4860,8 @@ async function grantPluginByAddress(
   }
   const target = await personalGrantTarget(ctx, callerId, targetWsId, REQUIRES.grant_connector);
   if ("isError" in target) return target;
-  await setPersonalGrant(ctx.runtime, callerId, { address }, targetWsId, true);
+  const outcome = await setPersonalGrant(ctx.runtime, callerId, { address }, targetWsId, true);
+  if (outcome === "refused") return notMember(targetWsId);
   return {
     content: textContent(`Turned "${address}" on in ${target.name}.`),
     structuredContent: { ok: true, address, wsId: targetWsId },
@@ -4879,7 +4882,7 @@ async function personalGrantTarget(
 ): Promise<{ id: string; name: string } | ToolResult> {
   const memberships = await ctx.runtime.getWorkspaceStore().getWorkspacesForUser(callerId);
   const target = memberships.find((w) => w.id === wsId);
-  if (!target) return errResult(`You are not a member of workspace "${wsId}".`);
+  if (!target) return notMember(wsId);
   if (!can({ id: callerId }, target, permission).allowed) {
     return {
       content: textContent(
@@ -4892,10 +4895,18 @@ async function personalGrantTarget(
   return { id: target.id, name: target.name };
 }
 
+function notMember(wsId: string): ToolResult {
+  return errResult(`You are not a member of workspace "${wsId}".`);
+}
+
 /**
  * `revoke_connector` — revoke the caller's grant of `serverName`, or of the
  * plugin at `address`, to `targetWsId`.
  * Idempotent and lenient: revoking a grant that doesn't exist is a safe no-op.
+ *
+ * Revoking a connection also ends its plugins' grants by address. A plugin with
+ * a connection has one only while an update drops its last
+ * (`carryGrantsToAddress`), so turning it off meanwhile leaves it off after.
  */
 async function handleRevokeConnector(
   ctx: ManageConnectorsContext,
@@ -4910,8 +4921,15 @@ async function handleRevokeConnector(
 
   const subject = address ? { address } : { serverName };
   await setPersonalGrant(ctx.runtime, callerId, subject, targetWsId, false);
+  if (!address) {
+    const store = new IdentityConnectorStore({ workDir: ctx.runtime.getWorkDir() });
+    for (const plugin of store.readNow(callerId).plugins) {
+      if (!plugin.connectors.some((c) => connectionOf(c) === serverName)) continue;
+      await setPersonalGrant(ctx.runtime, callerId, { address: plugin.address }, targetWsId, false);
+    }
+  }
   return {
-    content: textContent(`Revoked "${address ?? serverName}" from workspace.`),
+    content: textContent(`Revoked "${address || serverName}" from workspace.`),
     structuredContent: { ok: true, ...subject, wsId: targetWsId },
     isError: false,
   };

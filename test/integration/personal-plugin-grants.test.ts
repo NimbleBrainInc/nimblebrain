@@ -9,9 +9,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { NoopEventSink } from "../../src/adapters/noop-events.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
 import type { Plugin, PluginsListOutput } from "../../src/platform/schemas/plugins.ts";
+import { createSkillsSource } from "../../src/platform/skills/source.ts";
 import type { ToolResult } from "../../src/run/types.ts";
+import { type RequestContext, runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { createManageConnectorsTool } from "../../src/tools/connector-tools.ts";
 import { createManageWorkspacesTool } from "../../src/tools/workspace-mgmt-tools.ts";
@@ -24,6 +27,7 @@ import {
   pluginZip,
   skillMd,
 } from "../helpers/plugin-artifacts.ts";
+import { resultText } from "../helpers/tool-result.ts";
 
 const person = (id: string): UserIdentity => ({
   id,
@@ -164,6 +168,33 @@ async function listed(address: string, wsId = here): Promise<Plugin | undefined>
   return plugins.find((p) => p.address === address);
 }
 
+/** Another admin removes the owner from `wsId`, as the members page does. */
+async function removeOwner(wsId: string): Promise<void> {
+  const members = createManageWorkspacesTool({
+    workspaceStore: rt.getWorkspaceStore(),
+    userStore: rt.getUserStore(),
+    runtime: rt,
+    getIdentity: () => OTHER,
+  });
+  const removed = await members.handler({
+    action: "remove_member",
+    workspaceId: wsId,
+    userId: OWNER.id,
+  });
+  expect(removed.isError).toBe(false);
+}
+
+/** Run `then` once, as soon as the next plugin record is written. */
+function afterRecordWrite(then: () => Promise<unknown>): void {
+  const records = rt.getPluginRecords();
+  const put = records.put.bind(records);
+  records.put = async (owner, record) => {
+    records.put = put;
+    await put(owner, record);
+    await then();
+  };
+}
+
 describe("a personal plugin's unbound skills", () => {
   test("load only where the plugin is on, for one that brings only skills and one with connections", async () => {
     await install(NOTES);
@@ -221,18 +252,7 @@ describe("a personal plugin's unbound skills", () => {
     await install(NOTES, here);
     await install(SUITE, here);
     await turnOn({ address: NOTES }, elsewhere);
-    const members = createManageWorkspacesTool({
-      workspaceStore: rt.getWorkspaceStore(),
-      userStore: rt.getUserStore(),
-      runtime: rt,
-      getIdentity: () => OTHER,
-    });
-    const removed = await members.handler({
-      action: "remove_member",
-      workspaceId: here,
-      userId: OWNER.id,
-    });
-    expect(removed.isError).toBe(false);
+    await removeOwner(here);
     await rt.getWorkspaceStore().addMember(here, OWNER.id, "member");
     expect(await reaching(here)).toEqual([]);
     expect(await rt.getPermissionStore().connectorsGrantedTo(OWNER.id, here)).toEqual([]);
@@ -250,6 +270,99 @@ describe("a personal plugin's unbound skills", () => {
     await update(SUITE);
     expect(await rt.getPermissionStore().connectorsGrantedTo(OWNER.id, here)).toEqual([]);
     expect(await reaching(here)).toEqual([]);
+  }, 30_000);
+
+  test("turned off while an update runs, it stays off", async () => {
+    await install(NOTES, here);
+    list({ notes: skillsOnly("Take better notes."), suite: suite() });
+    afterRecordWrite(() => turnOff({ address: NOTES }, here));
+    await update(NOTES);
+    expect(await reaching(here)).toEqual([]);
+  }, 30_000);
+
+  test("a connection turned off while an update drops it leaves the plugin off", async () => {
+    await install(SUITE, here);
+    await turnOn({ serverName: NOTION_SERVER }, elsewhere);
+    await turnOn({ serverName: LINEAR_SERVER }, elsewhere);
+    list({ suite: suite({}) });
+    // Once the update has granted the plugin by its address here, its owner
+    // turns one of its connections off, before the update removes them.
+    const store = rt.getPermissionStore();
+    const grantPlugin = store.grantPlugin.bind(store);
+    store.grantPlugin = async (...args) => {
+      store.grantPlugin = grantPlugin;
+      const granted = await grantPlugin(...args);
+      await turnOff({ serverName: NOTION_SERVER }, here);
+      return granted;
+    };
+    await update(SUITE);
+    expect(await reaching(here)).toEqual([]);
+    expect(await reaching(elsewhere)).toEqual([SUITE_SKILL]);
+  }, 30_000);
+
+  test("installed into a workspace its owner leaves meanwhile, it is on nowhere when they return", async () => {
+    for (const address of [NOTES, SUITE]) {
+      afterRecordWrite(() => removeOwner(here));
+      const installed = await install(address, here);
+      expect(installed.structuredContent?.grantedWsId).toBeUndefined();
+      await rt.getWorkspaceStore().addMember(here, OWNER.id, "member");
+    }
+    expect(await reaching(here)).toEqual([]);
+    expect(await rt.getPermissionStore().connectorsGrantedTo(OWNER.id, here)).toEqual([]);
+  }, 30_000);
+
+  test("an agent that kept a skill's id reads it only where the plugin is on; the shell reads it anywhere", async () => {
+    await install(NOTES, here);
+    const id = (await listed(NOTES))?.skills[0]?.id;
+    if (!id) throw new Error("the listing gave no id");
+    const source = createSkillsSource(rt, new NoopEventSink());
+    await source.start();
+    try {
+      await source.tools();
+      const client = source.getClient()!;
+      const call = (name: "read" | "copy", as: Partial<RequestContext>) =>
+        runWithRequestContext({ identity: OWNER, workspaceId: here, ...as }, () =>
+          client.callTool({ name, arguments: { id } }),
+        );
+      const chat: Partial<RequestContext> = { conversationId: "conv_0123456789abcdef" };
+      const task: Partial<RequestContext> = { runId: "run_test", unattended: true };
+      for (const run of [chat, task]) {
+        expect(JSON.stringify(await call("read", run))).toContain("Take notes.");
+        const other = await call("read", { ...run, workspaceId: elsewhere });
+        expect(other.isError).toBe(true);
+      }
+
+      await turnOff({ address: NOTES }, here);
+      for (const run of [chat, task]) {
+        const refused = await call("read", run);
+        expect(refused.isError).toBe(true);
+        expect(JSON.stringify(refused)).toContain("is off in this workspace");
+        expect(JSON.stringify(refused)).not.toContain("Take notes.");
+      }
+      expect((await call("copy", chat)).isError).toBe(true);
+      expect(JSON.stringify(await call("read", { shellCall: true }))).toContain("Take notes.");
+    } finally {
+      await source.stop();
+    }
+  }, 30_000);
+
+  test("grants that cannot be read give no plugin skills, and the run goes on", async () => {
+    await install(NOTES, here);
+    expect(await reaching(here)).toEqual([NOTES_SKILL]);
+    writeFileSync(join(workDir, "users", OWNER.id, "permissions.json"), "{ not json");
+    const names = rt.loadConversationSkills(here, OWNER.id).map((s) => s.manifest.name);
+    expect(names.filter((n) => n.startsWith("plugin:"))).toEqual([]);
+  }, 30_000);
+
+  test("turning one off names what was turned off", async () => {
+    await install(NOTES, here);
+    await install(SUITE, here);
+    expect(resultText(await turnOff({ address: NOTES }, here))).toBe(
+      `Revoked "${NOTES}" from workspace.`,
+    );
+    expect(resultText(await turnOff({ serverName: NOTION_SERVER }, here))).toBe(
+      `Revoked "${NOTION_SERVER}" from workspace.`,
+    );
   }, 30_000);
 
   test("only the owner turns it on, by address only when it has no connection, and only where they are a member", async () => {

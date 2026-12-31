@@ -1103,8 +1103,12 @@ function PersonalPlugin({
       .filter((id) => id !== wsId && !workspaces.some((w) => w.id === id))
       .map((id) => ({ id, name: id })),
   ];
+  // On where every connection is granted, as the listing decides it for this one.
   const isOn = (id: string) =>
-    pending[id] ?? (id === wsId ? plugin.granted : grantedIds.includes(id));
+    pending[id] ??
+    (id === wsId
+      ? plugin.granted
+      : mine.length > 0 && mine.every((c) => c.grantedWorkspaces.includes(id)));
   const name = plugin.displayName;
   const connected = pluginConnected(plugin);
   // Sign out has something to end while any of its servers holds an account.

@@ -64,6 +64,7 @@ import type { ListedEntry } from "../catalogs/listing.ts";
 import type { CatalogPolicy } from "../config/catalogs.ts";
 import { projectServerDetailToCatalogListing } from "../connectors/catalog/projection.ts";
 import type { CatalogListing } from "../connectors/catalog/types.ts";
+import { serverNameFromRef } from "../connectors/runtime/paths.ts";
 import type { ConnectorRef } from "../connectors/runtime/types.ts";
 import { IdentityConnectorStore } from "../identity/connector-store.ts";
 import { log } from "../observability/log.ts";
@@ -322,34 +323,49 @@ export function materializeSkills(
   return out;
 }
 
-/** The workspaces a person's plugin is on in. None for a workspace's plugin. */
-async function workspacesOn(
-  runtime: Runtime,
-  owner: PluginOwner,
-  record: InstalledPluginRecord,
-): Promise<string[]> {
-  if (owner.kind !== "person") return [];
-  const { connectors } = new IdentityConnectorStore({ workDir: runtime.getWorkDir() }).readNow(
-    owner.userId,
-  );
-  const grants = runtime.getPermissionStore().grantsNow(owner.userId);
-  const named = [...Object.values(grants.connectors), ...Object.values(grants.plugins)].flat();
-  return [...new Set(named)].filter((wsId) =>
-    recordGrantedIn(record, { connectors, grants }, wsId),
-  );
-}
-
-/** Make `wsIds` the workspaces a person's plugin is granted to by its address. */
-async function setPluginGrants(
+/** End every grant a person's plugin has by its address. */
+async function endPluginGrants(
   runtime: Runtime,
   owner: PluginOwner,
   address: string,
-  wsIds: readonly string[],
 ): Promise<void> {
   if (owner.kind !== "person") return;
-  const current = await runtime.getPermissionStore().getPluginGrants(owner.userId, address);
-  for (const wsId of new Set([...current, ...wsIds])) {
-    await setPersonalGrant(runtime, owner.userId, { address }, wsId, wsIds.includes(wsId));
+  for (const wsId of await runtime.getPermissionStore().getPluginGrants(owner.userId, address)) {
+    await setPersonalGrant(runtime, owner.userId, { address }, wsId, false);
+  }
+}
+
+/**
+ * Before an update releases the last connections of a person's plugin, grant it
+ * by its address where they have it on, since the address alone says so once
+ * they are gone. While they are installed the address decides nothing, so this
+ * turns nothing on. A plugin that has no connection already is left as it is.
+ *
+ * Its owner may turn it off at any point: a connection revoked before a grant is
+ * written fails `stillOn`, and one revoked after takes the grant with it
+ * (`handleRevokeConnector`).
+ */
+async function carryGrantsToAddress(
+  runtime: Runtime,
+  owner: PluginOwner,
+  record: InstalledPluginRecord,
+): Promise<void> {
+  if (owner.kind !== "person") return;
+  const { userId } = owner;
+  const { address } = record;
+  const { connectors } = new IdentityConnectorStore({ workDir: runtime.getWorkDir() }).readNow(
+    userId,
+  );
+  const installed = new Set(connectors.map(serverNameFromRef));
+  if (!record.connectors.some((c) => installed.has(connectionOf(c)))) return;
+  const grantsNow = () => runtime.getPermissionStore().grantsNow(userId);
+  const stillOn = (wsId: string) =>
+    recordGrantedIn(record, { connectors, grants: grantsNow() }, wsId);
+
+  await endPluginGrants(runtime, owner, address);
+  for (const wsId of new Set(Object.values(grantsNow().connectors).flat())) {
+    if (!stillOn(wsId)) continue;
+    await setPersonalGrant(runtime, userId, { address }, wsId, true, () => stillOn(wsId));
   }
 }
 
@@ -579,7 +595,7 @@ async function uninstallPluginNow(
   const others = records.filter((r) => r !== record);
 
   // Before anything is removed, so no grant outlives its plugin.
-  await setPluginGrants(ctx.runtime, owner, address, []);
+  await endPluginGrants(ctx.runtime, owner, address);
   removeSkills(ctx.runtime, owner, record);
   const released = await releaseConnections(
     ctx,
@@ -671,8 +687,8 @@ async function updatePluginNow(
   const dropped = record.connectors
     .map((c) => c.name)
     .filter((name) => !contents.servers.some((s) => s.name === name));
-  // Read before the release, which ends a dropped connection's grants.
-  const on = await workspacesOn(ctx.runtime, owner, record);
+  // An update ends no grant (ADR-0069), and the release ends a dropped connection's.
+  if (contents.servers.length === 0) await carryGrantsToAddress(ctx.runtime, owner, record);
   removeSkills(ctx.runtime, owner, record);
   const released = await releaseConnections(ctx, owner, dropped, others);
   if ("isError" in released) return released;
@@ -685,9 +701,8 @@ async function updatePluginNow(
       required: requiredFor(ctx.runtime, owner, entry),
     }),
   );
-  // An update ends no grant (ADR-0069). With no connection left to carry it,
-  // the plugin's own does; with one, only its owner's grant of that turns it on.
-  await setPluginGrants(ctx.runtime, owner, address, contents.servers.length === 0 ? on : []);
+  // With a connection, only its owner's grant of that turns the plugin on.
+  if (contents.servers.length > 0) await endPluginGrants(ctx.runtime, owner, address);
   await reconcileWorkspaceUi(ctx.runtime, owner);
   return {
     content: textContent(`Updated ${address} to ${digest}.${reconnectedNote(connected.connected)}`),
