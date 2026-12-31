@@ -49,7 +49,7 @@ export const GRANDFATHERED_FILE_BYTES: Readonly<Record<string, number>> = {
   "src/plugins/AGENTS.md": 29899,
   "src/runtime/AGENTS.md": 26825,
   "src/platform/AGENTS.md": 23937,
-  "packages/tasks/AGENTS.md": 22010,
+  "packages/tasks/AGENTS.md": 21995,
   "src/tools/AGENTS.md": 19205,
   "web/src/bridge/AGENTS.md": 17387,
   "packages/files/AGENTS.md": 14986,

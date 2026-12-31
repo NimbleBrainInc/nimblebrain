@@ -774,7 +774,7 @@ function applyToTask(task: TaskDef, run: RunRecord, outcome: Outcome): Notice[] 
   const notices = run.batchId === undefined ? applyToSchedule(task, run, outcome, ended) : [];
   const spent = budgetSpent(task, ended) ?? budgetStop(task, run);
   if (spent && disable(task, spent, outcome.endedAt))
-    notices.push(disabledNotice(run.id, task.ownerId, "budget", run.id));
+    notices.push(disabledNotice(run.id, task, "budget"));
   return notices;
 }
 
@@ -803,7 +803,7 @@ function applyToSchedule(task: TaskDef, run: RunRecord, outcome: Outcome, ended:
         outcome.endedAt,
       )
     ) {
-      notices.push(disabledNotice(run.id, task.ownerId, "consent", run.id));
+      notices.push(disabledNotice(run.id, task, "consent"));
     }
   } else {
     notices.push(...applyStreak(task, run, outcome.endedAt));
@@ -850,7 +850,7 @@ function applyStreak(task: TaskDef, run: RunRecord, at: string): Notice[] {
     cause &&
     disable(task, `Auto-disabled after ${task.consecutiveErrors} consecutive failures.`, at)
   ) {
-    return [disabledNotice(run.id, task.ownerId, cause, run.id)];
+    return [disabledNotice(run.id, task, cause)];
   }
   if (executionOf(run) === "failed" && !task.failureNoticeRunId) {
     task.failureNoticeRunId = run.id;
@@ -966,7 +966,7 @@ function fireCeiling(tx: Tx, task: TaskDef, now: number): EventAnswer | null {
     `Auto-disabled after firing ${max} times from events within an hour, its ceiling. ` +
     "Re-enable it once the loop is broken.";
   const notices = disable(task, reason, iso(now))
-    ? [disabledNotice(`${task.uid}:${now}`, task.ownerId, "fire_ceiling")]
+    ? [disabledNotice(`${task.uid}:${now}`, task, "fire_ceiling")]
     : [];
   tx.changed();
   return {

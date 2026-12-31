@@ -2,7 +2,7 @@
  * The tasks plugin (`packages/tasks/`) on what the black-box runner cannot drive: the
  * store's commit point and crash recovery, the failure policy (streak, backoff, the
  * host's consent and membership refusals), once schedules, budget windows, a batch's budget stops, `delete_runs`' guards,
- * and internal failures carrying no detail of the medium. Calls go through the server's
+ * internal failures carrying no detail of the medium, and reads of a record's address. Calls go through the server's
  * own dispatch (`callTool`), in process, with a host clock the test sets.
  */
 
@@ -22,7 +22,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ProtocolError } from "@modelcontextprotocol/server";
+import { InMemoryTransport, ProtocolError } from "@modelcontextprotocol/server";
 import type { RunRecord } from "../../../packages/tasks/src/model.ts";
 import {
   matchesNameGlob,
@@ -30,7 +30,7 @@ import {
   windowEnd,
   windowOf,
 } from "../../../packages/tasks/src/schedule.ts";
-import { callTool } from "../../../packages/tasks/src/server.ts";
+import { buildServer, callTool } from "../../../packages/tasks/src/server.ts";
 import { LOG_FILE_RUNS, Store } from "../../../packages/tasks/src/store.ts";
 import { consentRecord } from "../../../src/plugins/bound-servers.ts";
 import { createFilesystemRunConsents } from "../../../src/providers/consent/filesystem.ts";
@@ -81,7 +81,7 @@ const aliasOf = (name: string) =>
 const idOf = (name: string) => ids.get(aliasOf(name)) ?? name;
 
 /** The contract version the host binds the server under, stamped on every call; none when undefined. */
-let boundAt: string | undefined = "1.1";
+let boundAt: string | undefined = "1.2";
 
 /**
  * A call as the host makes it: a person's names a saved task by the name this test gave it,
@@ -550,8 +550,14 @@ describe("the failure policy", () => {
     for (let i = 0; i < 10; i++)
       last = await runOnce("broken", T0 + i * HOUR, failed(T0 + i * HOUR));
     expect(last.notices.map((n: { id: string }) => n.id)[0]).toMatch(/^task-disabled:/);
+    // True of this task too, which has no trigger to turn on: it still runs when asked.
+    expect(last.notices[0].body).toBe(
+      "It failed too many times in a row. The person who set it up can open it to see what went wrong and start it again.",
+    );
     const { task } = await ok("status", { taskId: "broken" });
     expect(task.enabled).toBe(false);
+    const { runId } = await ok("run", { taskId: "broken" });
+    expect((await begin(`r:${runId}`, T0 + 11 * HOUR)).decision).toBe("run");
   });
 
   test("transient failures back off but do not disable at ten", async () => {
@@ -576,6 +582,10 @@ describe("the failure policy", () => {
         }),
       );
       expect(answer.notices[0].id).toMatch(/^task-disabled:/);
+      // An owner who left cannot open the task until they are a member again.
+      expect(answer.notices[0].body).toContain(
+        "If they have left, they must be added back to the workspace first.",
+      );
       expect(JSON.stringify(answer.notices)).not.toContain("Signed");
       const disabled = (await ok("status", { taskId: "signed" })).task;
       expect(disabled.enabled).toBe(false);
@@ -699,7 +709,7 @@ describe("an interrupted run", () => {
 
 describe("what end_run recorded (CONTRACT.md §5.4)", () => {
   afterEach(() => {
-    boundAt = "1.1";
+    boundAt = "1.2";
   });
 
   const interrupted = (at: number) =>
@@ -957,6 +967,25 @@ describe("a batch's budget stops", () => {
       "budget",
       3,
     ]);
+  });
+
+  test("a skip's notices keep their subjects for a later answer when a host below 1.2 asks first", async () => {
+    await ok("create", {
+      manifest: { name: "Bulk", tokenBudget: { maxOutputTokens: 5, period: "daily" } },
+      body: "p",
+    });
+    await ok("run_batch", { taskId: "bulk", items: [{ i: 1 }, { i: 2 }], concurrency: 2 });
+    const [a, b] = (await due(T0)).occurrences;
+    // The first item spends the task's budget, so the second's begin pauses the batch.
+    await end(await begin(a.ref, T0), outcome(T0));
+    boundAt = "1.1";
+    const older = await begin(b.ref, T0);
+    boundAt = "1.2";
+    expect(older.decision).toBe("skip");
+    expect(Object.keys(older.notices[0]).sort()).toEqual(["body", "id", "level", "title"]);
+    const again = await ok("begin_run", { ref: b.ref, token: token - 1 }, "host");
+    expect(again.notices[0].resource).toMatch(/^tasks:\/\/batches\//);
+    expect(again.notices[0].ownerId).toBe(OWNER);
   });
 
   test("a budget too small for one call pauses the batch once, asking for no run again", async () => {
@@ -1406,8 +1435,19 @@ describe("delivery (CONTRACT.md §5.9)", () => {
     expect(first.notices).toHaveLength(1);
     expect(JSON.stringify(first.notices)).not.toContain("Brief");
     expect(JSON.stringify(first.notices)).not.toContain(send.tool);
+    // What it is about and whose are fields; the words carry no id.
+    expect(first.notices[0].resource).toBe(`tasks://runs/${runId}`);
+    expect(first.notices[0].ownerId).toBeTruthy();
+    const words = first.notices[0].title + first.notices[0].body;
+    expect(words).not.toContain(runId);
+    expect(words).not.toContain(first.notices[0].ownerId);
     const repeat = await ok("record_delivery", { ...failedOnce, status: "delivered" }, "host");
     expect(repeat.notices).toEqual(first.notices);
+    // A host bound before 1.2 would refuse a field it does not know.
+    boundAt = "1.1";
+    const older = await ok("record_delivery", failedOnce, "host");
+    boundAt = "1.2";
+    expect(Object.keys(older.notices[0]).sort()).toEqual(["body", "id", "level", "title"]);
     const beyond = await call("record_delivery", { ...failedOnce, index: 1 }, "host");
     expect(errorOf(beyond).code).toBe("invalid_input");
     const read = await ok("run_result", { runId });
@@ -1455,6 +1495,84 @@ describe("delivery (CONTRACT.md §5.9)", () => {
     const later = await begin(`r:${runId}`, T0);
     expect(later.decision).toBe("skip");
     expect(later.completed).toBeUndefined();
+  });
+});
+
+describe("a read of a record's address", () => {
+  /** One request over the wire, under `context`, as the host sends it. */
+  async function request(method: string, params: Answer, context: Answer): Promise<Answer> {
+    const [client, serverSide] = InMemoryTransport.createLinkedPair();
+    const server = buildServer({ store });
+    await server.connect(serverSide);
+    const answered = new Promise<Answer>((resolve) => {
+      client.onmessage = (message) => resolve(message as Answer);
+    });
+    await client.start();
+    const _meta = { "ai.nimblebrain/context": context };
+    await client.send({ jsonrpc: "2.0", id: 1, method, params: { ...params, _meta } });
+    const answer = await answered;
+    await server.close();
+    return answer;
+  }
+
+  const owner = () => ({
+    principal: "person",
+    workspaceId: WS,
+    ownerId: OWNER,
+    now: iso(clock),
+    contractVersion: "1.2",
+  });
+
+  /** A task, a run of it and a batch of it: each address with the public read it stands for. */
+  async function records() {
+    await ok("create", { manifest: { name: "Brief" }, body: "p" });
+    const { batch } = await ok("run_batch", { taskId: "brief", items: [{ i: 1 }] });
+    const { runId } = await ok("run", { taskId: "brief" });
+    const taskId = idOf("brief");
+    return [
+      { uri: `tasks://runs/${runId}`, tool: "run_result", args: { runId } },
+      { uri: `tasks://tasks/${taskId}`, tool: "status", args: { taskId } },
+      { uri: `tasks://batches/${batch.id}`, tool: "batch", args: { batchId: batch.id } },
+    ];
+  }
+
+  test("answers its owner what the public read answers, for every advertised shape", async () => {
+    const all = await records();
+    const { result } = await request("resources/templates/list", {}, owner());
+    expect(
+      result.resourceTemplates.map((t: Answer) => t.uriTemplate.replace(/\{.*\}$/, "")),
+    ).toEqual(all.map(({ uri }) => uri.slice(0, uri.lastIndexOf("/") + 1)));
+    for (const { uri, tool, args } of all) {
+      const read = await request("resources/read", { uri }, owner());
+      expect(read.result.contents).toHaveLength(1);
+      expect(read.result.contents[0]).toMatchObject({ uri, mimeType: "application/json" });
+      expect(JSON.parse(read.result.contents[0].text)).toEqual(await ok(tool, args));
+    }
+  });
+
+  test("is the same not-found error for an absent record and for anyone but its owner", async () => {
+    const { ownerId: _, ...unowned } = owner();
+    const refused: Array<[string, Answer]> = [
+      ["another owner", { ...owner(), ownerId: "usr_other" }],
+      ["another workspace", { ...owner(), workspaceId: "ws_t2t2t2t2t2t2t2t2" }],
+      ["the host", { ...unowned, principal: "host" }],
+      ["no owner", unowned],
+    ];
+    for (const { uri } of await records()) {
+      const notFound = (at: string) => ({
+        code: -32602,
+        message: `Resource not found: ${at}`,
+        data: { uri: at },
+      });
+      const absent = `${uri}0`;
+      expect((await request("resources/read", { uri: absent }, owner())).error).toEqual(
+        notFound(absent),
+      );
+      for (const [who, context] of refused) {
+        const { error } = await request("resources/read", { uri }, context);
+        expect({ who, error }).toEqual({ who, error: notFound(uri) });
+      }
+    }
   });
 });
 

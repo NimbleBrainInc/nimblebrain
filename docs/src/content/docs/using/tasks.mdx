@@ -378,7 +378,7 @@ A task tells its workspace that something needs attention with a notice in the w
 - **A batch pauses on its own**, on its budget or its stop rule.
 - **A delivery does not go through**: it failed every attempt, or a gate refused it.
 
-Every member of the workspace can read the inbox and a task is private to its owner, so a notice names only the run and the owner by id, never the task, its prompt, input, output, or error. Open the run on the Scheduled page (or `tasks__run_result`) for the detail. Route these notices to hear about a broken job the day it breaks.
+Every member of the workspace can read the inbox and a task is private to its owner, so a notice says what happened and whose task it is, never the task's name, prompt, input, output, or error. Its **Open in Scheduled** link goes to the run, the task or the batch it is about, which only the owner can open. Route these notices to hear about a broken job the day it breaks.
 
 ## When failures turn a task off
 
@@ -414,7 +414,7 @@ A batch runs one task over many inputs: one run per item, under one concurrency 
 
 </Steps>
 
-A batch that pauses on its own (budget or stop rule) raises a [notice](#notices). Like every notice, it names no task, rule, input, or deliverable: only the batch's id, why it paused, and its counts. A batch item's deliverable that fails its schema raises no notice of its own; the stop rule and **Re-run failed** take its place.
+A batch that pauses on its own (budget or stop rule) raises a [notice](#notices). Like every notice, it names no task, rule, input, or deliverable: only why it paused and its counts. A batch item's deliverable that fails its schema raises no notice of its own; the stop rule and **Re-run failed** take its place.
 
 ### Following and controlling a batch
 

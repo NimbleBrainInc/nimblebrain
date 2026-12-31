@@ -169,6 +169,10 @@ export interface RunNotice {
   title: string;
   body: string;
   level: "info" | "attention" | "urgent";
+  /** What it is about, as a URI the implementation's screen opens. */
+  resource?: string;
+  /** Whose task it is about. */
+  ownerId?: string;
 }
 
 /** The outcome `end_run` carries (`run_outcome`). */
@@ -324,8 +328,11 @@ export interface RunWorkerDeps {
   workspaceIds(): Promise<string[]>;
   /** Listen for each workspace created from now on; returns an unsubscribe. */
   onWorkspaceCreated(listener: (workspaceId: string) => void): () => void;
-  /** Put notices in the workspace's inbox, once each. */
-  deliver(workspaceId: string, notices: readonly RunNotice[]): void;
+  /**
+   * Put notices in the workspace's inbox, once each; never rejects. Awaited, so a claim stays
+   * in flight, and shutdown waits for it, until its notices are written.
+   */
+  deliver(workspaceId: string, notices: readonly RunNotice[]): Promise<void>;
   /** A run's end was recorded: refresh its owner's views, report it. */
   ended(
     workspaceId: string,
@@ -1100,7 +1107,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     workspaceId: string,
     answer: Extract<BeginAnswer, { decision: "skip" }>,
   ): Promise<boolean> {
-    if (answer.notices?.length) deps.deliver(workspaceId, answer.notices);
+    if (answer.notices?.length) await deps.deliver(workspaceId, answer.notices);
     if (answer.completed) {
       const { output, ...run } = answer.completed;
       // Its end is recorded: what it held is free.
@@ -1127,7 +1134,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
       return;
     }
     releaseHold(answer.runId);
-    if (notices.length > 0) deps.deliver(workspaceId, notices);
+    if (notices.length > 0) await deps.deliver(workspaceId, notices);
     if (run.ownerId) {
       deps.ended(workspaceId, run.ownerId, {
         runId: answer.runId,
@@ -1320,7 +1327,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
         deadlineMs: CLAIM_DEADLINE_MS,
       });
       const { notices } = answerAs<{ notices: RunNotice[] }>(answer);
-      if (notices.length > 0) deps.deliver(item.workspaceId, notices);
+      if (notices.length > 0) await deps.deliver(item.workspaceId, notices);
       deps.deliveryRecorded(item.workspaceId, item.ownerId);
       return "done";
     } catch (err) {
@@ -1618,7 +1625,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     const notices = await endRun(workspaceId, interrupted.runId, interrupted.token, outcome);
     if (notices === null) return false;
     releaseHold(interrupted.runId);
-    if (notices.length > 0) deps.deliver(workspaceId, notices);
+    if (notices.length > 0) await deps.deliver(workspaceId, notices);
     return true;
   }
 

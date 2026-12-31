@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { runName } from "../lib/plain.ts";
 import type { TaskRun } from "../types.ts";
-import { type Screen, TRAIL_ROOT_ID, trailFor, withRun } from "./trail.ts";
+import { type Screen, stackAt, TRAIL_ROOT_ID, trailFor, withRun } from "./trail.ts";
 
 const labels = (stack: Screen[]) => trailFor(stack).map((s) => s.label);
 const TASK: Screen = { kind: "task", taskId: "digest", taskName: "Digest" };
@@ -44,9 +44,31 @@ describe("trailFor", () => {
     expect(trail[2]?.stack).toEqual(stack);
   });
 
+  test("a task's crumb takes its name once the task has loaded", () => {
+    const opened = stackAt("tasks://tasks/digest", () => undefined) ?? [];
+    expect(trailFor(opened).map((s) => s.label)).toEqual(["Scheduled", "Scheduled task"]);
+    expect(trailFor(opened, () => "Digest").map((s) => s.label)).toEqual(["Scheduled", "Digest"]);
+  });
+
   test("the same page twice is two crumbs with their own ids", () => {
     const ids = trailFor([TASK, { kind: "activity" }, TASK]).map((s) => s.id);
     expect(new Set(ids).size).toBe(ids.length);
+  });
+});
+
+describe("stackAt", () => {
+  const nameOf = (id: string) => (id === "digest" ? "Digest" : undefined);
+
+  test("a run, a task and a batch each open on their own page", () => {
+    expect(stackAt("tasks://runs/run_1", nameOf)).toEqual([{ kind: "result", runId: "run_1" }]);
+    expect(stackAt("tasks://batches/b1", nameOf)).toEqual([{ kind: "batch", batchId: "b1" }]);
+    expect(stackAt("tasks://tasks/digest", nameOf)).toEqual([TASK]);
+  });
+
+  test("a crumb's id and an address of nothing here are not one", () => {
+    for (const id of ["0:task/digest", "tasks://due/ws_1", "tasks://runs/", "tasks://runs/a/b"]) {
+      expect(stackAt(id, nameOf)).toBeNull();
+    }
   });
 });
 

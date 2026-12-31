@@ -1,4 +1,4 @@
-import { Bell, ChevronRight, Search, Zap } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Search, Zap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
@@ -19,6 +19,7 @@ import { useNotifications } from "../context/NotificationsContext";
 import { useShellContext } from "../context/ShellContext";
 import { useWorkspaceAppIcons } from "../context/WorkspaceAppIconsContext";
 import { useWorkspaceContext } from "../context/WorkspaceContext";
+import { useNotificationSource } from "../hooks/useNotificationSource";
 import { formatInstant, formatInstantFull } from "../lib/format";
 import {
   appendOlderPage,
@@ -28,8 +29,9 @@ import {
   oldestSeq,
 } from "../lib/inbox-pages";
 import { INBOX_PAGE_SIZE, INBOX_READ_MAX } from "../lib/notification-levels";
-import { resolveNotificationLink } from "../lib/notification-link";
+import { type NotificationTarget, resolveNotificationLink } from "../lib/notification-link";
 import { cn } from "../lib/utils";
+import type { PlacementEntry } from "../types";
 import { EmptyState, InlineError } from "./settings/components";
 
 /**
@@ -508,9 +510,12 @@ export function NotificationsPage() {
   } = useInboxList(activeWorkspace?.id, filters, revision);
   const attention = useNeedsAttention(activeWorkspace?.id, revision);
 
+  // Keyed on `forSlot`, which is stable: the context value is new on every shell render, and
+  // each open row's link is resolved again when these change.
+  const forSlot = shell?.forSlot;
   const placements = useMemo(
-    () => (shell ? [...shell.forSlot("sidebar"), ...shell.forSlot("main")] : []),
-    [shell],
+    () => (forSlot ? [...forSlot("sidebar"), ...forSlot("main")] : []),
+    [forSlot],
   );
 
   const setFilter = useCallback(
@@ -640,9 +645,9 @@ export function NotificationsPage() {
               expanded={open.has(item.id)}
               focused={item.id === focusId}
               onToggle={() => toggle(item)}
-              href={
-                item.link ? resolveNotificationLink(item.link.resource, placements, slug) : null
-              }
+              placements={placements}
+              slug={slug}
+              workspaceId={activeWorkspace?.id}
             />
           ))}
         </ul>
@@ -793,10 +798,9 @@ function InboxFilterBar({
   sources: string[];
 }) {
   const { connectors } = useWorkspaceAppIcons();
+  const sourceOf = useNotificationSource();
   const apps = useMemo(() => {
     const installed = connectors?.installed ?? [];
-    const label = (source: string) =>
-      installed.find((c) => c.serverName === source)?.displayName ?? source;
     // Installed apps, plus any source already in the inbox: an item can outlive
     // its connector's install, and a link naming that source still selects it.
     const values = new Set([
@@ -805,9 +809,9 @@ function InboxFilterBar({
       ...(filters.app ? [filters.app] : []),
     ]);
     return [...values]
-      .map((value) => ({ value, label: label(value) }))
+      .map((value) => ({ value, label: sourceOf(value).name }))
       .sort((a, b) => a.label.localeCompare(b.label));
-  }, [connectors, sources, filters.app]);
+  }, [connectors, sourceOf, sources, filters.app]);
 
   const [text, setText] = useState(filters.q ?? "");
   useEffect(() => setText(filters.q ?? ""), [filters.q]);
@@ -930,19 +934,21 @@ function NotificationRow({
   expanded,
   focused,
   onToggle,
-  href,
+  placements,
+  slug,
+  workspaceId,
 }: {
   item: NotificationView;
   expanded: boolean;
   /** Named by `?item=` — the row a link from outside the shell points at. */
   focused: boolean;
   onToggle: () => void;
-  href: string | null;
+  placements: PlacementEntry[];
+  slug: string | undefined;
+  workspaceId: string | undefined;
 }) {
   const ref = useScrollIntoViewWhen<HTMLLIElement>(focused);
-  const { connectors } = useWorkspaceAppIcons();
-  const app = connectors?.installed.find((c) => c.serverName === item.source);
-  const appName = app?.displayName ?? item.source;
+  const app = useNotificationSource()(item.source);
 
   return (
     <li ref={ref} className={cn(rowChrome(focused), levelEdge(item.level))}>
@@ -950,8 +956,8 @@ function NotificationRow({
         item={item}
         expanded={expanded}
         onToggle={onToggle}
-        appName={appName}
-        appIconUrl={app?.iconUrl}
+        appName={app.name}
+        appIconUrl={app.iconUrl}
       />
 
       {expanded ? (
@@ -965,7 +971,14 @@ function NotificationRow({
             <p className="text-sm whitespace-pre-wrap break-words">{item.body}</p>
           ) : null}
 
-          {item.link ? <NotificationLink uri={item.link.resource} href={href} /> : null}
+          {item.link && workspaceId ? (
+            <NotificationLink
+              uri={item.link.resource}
+              placements={placements}
+              slug={slug}
+              workspaceId={workspaceId}
+            />
+          ) : null}
 
           <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1 text-xs text-muted-foreground">
             <dt>Event</dt>
@@ -1096,13 +1109,42 @@ function NotificationRowHead({
  * still shown — an operator can read it, and it is often the only way to tell
  * which record upstream the item is about — but it is text, and a URI that
  * looks like a link and does nothing is worse than one that never claimed to be.
+ * Resolved when the row is opened, and drawn as neither until the answer is in.
  */
-function NotificationLink({ uri, href }: { uri: string; href: string | null }) {
-  if (href) {
+function NotificationLink({
+  uri,
+  placements,
+  slug,
+  workspaceId,
+}: {
+  uri: string;
+  placements: PlacementEntry[];
+  slug: string | undefined;
+  workspaceId: string;
+}) {
+  const [target, setTarget] = useState<NotificationTarget | null | undefined>(undefined);
+  useEffect(() => {
+    let stale = false;
+    resolveNotificationLink(uri, placements, slug, workspaceId)
+      .catch(() => null)
+      .then((found) => {
+        if (!stale) setTarget(found);
+      });
+    return () => {
+      stale = true;
+    };
+  }, [uri, placements, slug, workspaceId]);
+
+  if (target === undefined) return null;
+  if (target) {
     return (
-      <Link to={href} className="inline-flex items-center gap-1.5 text-sm text-primary underline">
-        <Bell aria-hidden="true" className="size-3.5" />
-        Open
+      <Link
+        to={target.to}
+        state={target.state}
+        className="inline-flex items-center gap-1.5 text-sm text-primary underline"
+      >
+        <ArrowUpRight aria-hidden="true" className="size-3.5" />
+        Open in {target.name}
       </Link>
     );
   }

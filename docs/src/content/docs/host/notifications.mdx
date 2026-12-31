@@ -178,7 +178,7 @@ an optional `_meta`.
 | `level` | `"info" \| "attention" \| "urgent"` | No | Advisory urgency. Default `info`. The inbox sorts by it and a route may match on it as a **minimum**; nothing treats it as authority. |
 | `title` | `string` | No | One line of **plain text**. Defaults to `name`. |
 | `body` | `string` | No | Short **plain text**. Never rendered as markdown. |
-| `link.resource` | `string` | No | Where to go. A URI with a scheme; the host resolves nothing from it. |
+| `link.resource` | `string` | No | Where to go. A URI with a scheme. The inbox links it when an app in the workspace serves records of that shape as a resource template, and shows it as text otherwise. |
 
 An event with **no `_meta` block at all is still a notification** — `title`
 falls back to `name` and `level` to `info`. The four standard fields are your

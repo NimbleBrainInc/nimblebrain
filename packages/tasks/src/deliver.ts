@@ -21,6 +21,7 @@ import {
 } from "./model.ts";
 import { blobNames } from "./records.ts";
 import type { Tx } from "./store.ts";
+import { runUri } from "./uris.ts";
 
 /** The largest serialized `input` of one target (the contract's bound). */
 export const MAX_DELIVER_INPUT_BYTES = 16 * 1024;
@@ -119,13 +120,15 @@ export function workDeliver(
   }));
 }
 
-/** The notice a target that did not deliver raises. It names the run and its owner, nothing of the task. */
+/** The notice a target that did not deliver raises: about the run, naming nothing of the task. */
 function deliveryNotice(run: Pick<RunRecord, "id" | "ownerId">, index: number): Notice {
   return {
     id: `delivery-failed:${run.id}:${index}`,
     title: "A scheduled task's result was not delivered",
-    body: `The run finished, but one of its deliveries did not go through. Its owner (${run.ownerId}) can read run ${run.id} in Scheduled.`,
+    body: "The run finished and its result is saved, but sending it did not work. The person who set it up can open the run to read the result and see what went wrong.",
     level: "attention",
+    resource: runUri(run.id),
+    ownerId: run.ownerId,
   };
 }
 

@@ -13,9 +13,11 @@ import type {
   Notice,
   RunRecord,
   RunStatus,
+  TaskDef,
   ToolFailure,
 } from "./model.ts";
 import { sumToolUsage, type ToolUsageRow } from "./tool-usage.ts";
+import { runUri, taskUri } from "./uris.ts";
 
 /** How much of the deliverable a run list carries. */
 export const RESULT_PREVIEW_CHARS = 500;
@@ -476,16 +478,19 @@ export function endedUnstarted(
 
 // ── Notices ──────────────────────────────────────────────────────────────
 //
-// The inbox is the workspace's and a task is its owner's, so a notice names the run (or
-// batch) and the owner by id and says what happened, never the task's name, prompt,
-// input, output or error text (CONTRACT.md §11).
+// The inbox is the workspace's and a task is its owner's, so a notice says what happened,
+// never the task's name, prompt, input, output or error text. Its words are for a person and
+// carry no id: `resource` is what it is about and `ownerId` whose, which the host shows as a
+// link and a name (CONTRACT.md §11).
 
 export function runFailedNotice(run: RunRecord): Notice {
   return {
     id: `run-failed:${run.id}`,
     title: "A scheduled task didn't work",
-    body: `It ended without a result. Its owner (${run.ownerId}) can read run ${run.id} in Scheduled.`,
+    body: "The run stopped before it had a result. The person who set it up can open the run to see why.",
     level: "attention",
+    resource: runUri(run.id),
+    ownerId: run.ownerId,
   };
 }
 
@@ -493,36 +498,43 @@ export function poorResultNotice(run: RunRecord): Notice {
   return {
     id: `poor-result:${run.id}`,
     title: "A scheduled task's result needs a look",
-    body: `Its deliverable did not match its output schema. Its owner (${run.ownerId}) can read run ${run.id} in Scheduled.`,
+    body: "The run finished, but its result is not in the format the task asks for. The person who set it up can open the run to check it.",
     level: "attention",
+    resource: runUri(run.id),
+    ownerId: run.ownerId,
   };
 }
 
-/** Why a task was turned off, in words that name nothing of the task. */
+/** Why a task was turned off. */
 export type DisableCause = "failures" | "budget" | "consent" | "fire_ceiling";
 
+/**
+ * Each names nothing of the task, and is true of one that runs only when asked, which has no
+ * switch and can still be started: "start it again" covers both.
+ */
 const DISABLE_BODIES: Record<DisableCause, string> = {
-  failures: "It failed repeatedly, so its schedule is off until its owner turns it back on.",
-  budget: "Its token budget is spent, so its schedule is off until its owner turns it back on.",
+  failures:
+    "It failed too many times in a row. The person who set it up can open it to see what went wrong and start it again.",
+  budget:
+    "It used up its token budget. The person who set it up can open it to raise the budget and start it again.",
   consent:
-    "Nothing admits its runs (its owner's consent to its tools is not on record, or its owner left the workspace). Its owner turns it back on by saving it with its tools (update with allowedTools and enabled: true).",
+    "It no longer has permission to run: its tools need approving again, or the person who set it up has left the workspace. The person who set it up can open it to approve its tools and start it again. If they have left, they must be added back to the workspace first.",
   fire_ceiling:
-    "It fired from events more often in an hour than its ceiling allows, so it is off until its owner breaks the loop and turns it back on.",
+    "Notifications started it more often than its hourly limit allows, which usually means it is setting itself off. The person who set it up can fix that and turn it back on.",
 };
 
+/** A task turned itself off. It opens the task, which is where it is turned back on. */
 export function disabledNotice(
   id: string,
-  ownerId: string,
+  task: Pick<TaskDef, "id" | "ownerId">,
   cause: DisableCause,
-  runId?: string,
 ): Notice {
-  const where = runId
-    ? ` Its owner (${ownerId}) can read run ${runId} in Scheduled.`
-    : ` Its owner is ${ownerId}.`;
   return {
     id: `task-disabled:${id}`,
     title: "A scheduled task was turned off",
-    body: `${DISABLE_BODIES[cause]}${where}`,
+    body: DISABLE_BODIES[cause],
     level: "attention",
+    resource: taskUri(task.id),
+    ownerId: task.ownerId,
   };
 }

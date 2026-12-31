@@ -16,7 +16,7 @@ import { ResultScreen } from "./ResultView.tsx";
 import { RunDialog, type RunStarted, runStartedOf } from "./RunDialog.tsx";
 import { TaskEditor } from "./TaskEditor.tsx";
 import { TaskPage, type TaskPageActions } from "./TaskPage.tsx";
-import { type Screen, trailFor, withRun } from "./trail.ts";
+import { type Screen, stackAt, trailFor, withRun } from "./trail.ts";
 
 /**
  * Read every task by following `nextCursor` to the end.
@@ -109,12 +109,14 @@ export function TasksUI() {
   useDataSync(() => refresh());
 
   const nameOf = useCallback((taskId: string) => tasks.find((t) => t.id === taskId)?.name, [tasks]);
-  const trail = useMemo(() => trailFor(stack), [stack]);
+  const trail = useMemo(() => trailFor(stack, nameOf), [stack, nameOf]);
   const hostShowsTrail = useTrail(
     trail.map(({ id, label }) => ({ id, label })),
     (id) => {
-      const step = trail.find((s) => s.id === id);
-      if (step) setStack(step.stack);
+      const stack = stackAt(id, nameOf) ?? trail.find((s) => s.id === id)?.stack;
+      if (!stack) return;
+      setNotice(null);
+      setStack(stack);
     },
   );
 

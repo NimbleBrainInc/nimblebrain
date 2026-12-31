@@ -1,7 +1,7 @@
 # Tasks plugin
 
 Scope: `packages/tasks/`. An implementation of the tasks contract
-(`contracts/tasks/CONTRACT.md`, `ai.nimblebrain.tasks` 1.1): an Agent Plugin with one MCP
+(`contracts/tasks/CONTRACT.md`, `ai.nimblebrain.tasks` 1.2): an Agent Plugin with one MCP
 server, on the local filesystem, its screen and its skill. The runtime binds it by default as
 a system plugin (`src/config/plugins.ts`), starts its server over stdio, and runs its due work
 through its run worker (`src/runtime/AGENTS.md`, "The run worker"). How to run it standalone is
@@ -237,6 +237,8 @@ the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
   `enabled: true` turns it back on. The screen's switch states the task's tools when it turns one on, and its editor
   always saves them, with "All tools" an explicit choice (`["*"]`), never an empty field.
 - **Every auto-disable raises a notice** (failure streak, budget, consent, fire ceiling).
+- **A notice's words carry no id** (CONTRACT.md §11): `resource` names its record
+  (`src/uris.ts`), which needs a template, a read and a screen (`stackAt`).
 - **The fire ceiling is judged when an event arrives**, on the offer's context `now`, and refuses that event
   (`denied`, `event_fire_ceiling`).
 - **Event runs carry their events as `notes`** (data); the host frames them.
@@ -272,9 +274,7 @@ the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
   case passes) and public-only mode (only `no private tool is listed` fails, which holds a
   host's door, not an implementation), and checks the credential, the address, stdio and the
   handshake placement.
-- `test/unit/plugins/tasks-plugin.test.ts`: the store's commit point and recovery, the
-  failure policy, once schedules, budget windows, a batch's budget stops, `delete_runs`' guards
-  and crash recovery, internal failures, and that nothing waits on the host's consent.
+- `test/unit/plugins/tasks-plugin.test.ts`: what the runner cannot drive, listed in its header.
 - `test/unit/plugins/tasks-plugin-labels.test.ts`: each refusal of a label mapping, update
   checking the patched definition, and the labels each run's work spec carries.
 - `test/unit/plugins/server-sdk-handshake.test.ts` guards `declareHostMeta` against an MCP SDK

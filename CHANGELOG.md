@@ -2,8 +2,17 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- The tasks contract is `ai.nimblebrain.tasks` 1.2: a notice may say what it is about (`resource`) and whose it is (`ownerId`). A tasks plugin other than the built-in one must implement 1.2 to bind ([contract](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/tasks/CONTRACT.md)).
+
+### Changed
+
+- Scheduled task notices in the inbox say in plain words what happened and whose task it is, and link to the run, task or batch ([docs](https://docs.nimblebrain.ai/using/tasks/#notices)).
+
 ### Fixed
 
+- An inbox item whose link names a record an installed app serves opens that record in the app.
 - The inbox's **Mark all** clears every unread item the filters match, not just the rows loaded, and asks first when that includes items not on screen ([docs](https://docs.nimblebrain.ai/using/notifications/#the-inbox)).
 
 ## [0.105.1] - 2026-12-30

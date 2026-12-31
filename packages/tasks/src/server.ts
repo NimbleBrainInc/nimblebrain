@@ -49,9 +49,11 @@ import {
 } from "./contract.ts";
 import { recordDelivery } from "./deliver.ts";
 import { beginRun, deleteRuns, due, endRun, offerEvent, workspaceCounts } from "./flow.ts";
+import type { Notice } from "./model.ts";
 import * as pub from "./public.ts";
 import { stats, upcoming } from "./reads.ts";
 import { isPathSegment, type Store, type Tx } from "./store.ts";
+import { RESOURCE_TEMPLATES, readOf } from "./uris.ts";
 
 export const SERVER_NAME = "tasks";
 export const PANEL_URI = "ui://tasks/panel";
@@ -133,6 +135,21 @@ const PRIVATE: Handlers = {
  */
 function definedAt(caller: pub.Caller, minor: number): boolean {
   return Number(caller.contractVersion?.split(".")[1] ?? 0) >= minor;
+}
+
+/**
+ * The answer without what 1.2 added to a notice, for a host bound below it, which would refuse
+ * it whole. A copy: a skip's answer is the object its fence keeps, repeated to a later claim.
+ */
+function withoutNoticeSubjects(answer: Args): Args {
+  if (!Array.isArray(answer.notices)) return answer;
+  const notices = (answer.notices as Notice[]).map(({ id, title, body, level }) => ({
+    id,
+    title,
+    body,
+    level,
+  }));
+  return { ...answer, notices };
 }
 
 /** What a caller is told about a failure the contract has no code for; the detail goes to stderr. */
@@ -258,7 +275,8 @@ function runPrivate<T extends Tool>(
   }
   const handler = PRIVATE[tool];
   if (!handler) throw new Error(`no handler for "${tool}"`);
-  const result = opts.store.mutate(caller.workspaceId, (tx) => handler(tx, caller, input)) as Args;
+  const answer = opts.store.mutate(caller.workspaceId, (tx) => handler(tx, caller, input)) as Args;
+  const result = definedAt(caller, 2) ? answer : withoutNoticeSubjects(answer);
   const problem = sharedSchemaError(`${tool}_output`, result);
   if (problem) throw new Error(`${tool} answer fails its schema: ${problem}`);
   return result;
@@ -340,7 +358,11 @@ function resourceContents(uri: string, screenPath: string | undefined) {
   if (uri.startsWith(HINT_PREFIX)) {
     return { contents: [{ uri, mimeType: "application/json", text: "{}" }] };
   }
-  throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Resource not found: ${uri}`, { uri });
+  throw resourceNotFound(uri);
+}
+
+function resourceNotFound(uri: string): ProtocolError {
+  return new ProtocolError(ProtocolErrorCode.InvalidParams, `Resource not found: ${uri}`, { uri });
 }
 
 /** A tasks server over `store`. `subscribed` collects the hint URIs a 2025-era client subscribed to. */
@@ -385,10 +407,22 @@ export function buildServer(opts: ServerOptions, subscribed: Set<string> = new S
     ],
   }));
 
+  server.setRequestHandler("resources/templates/list", async () => ({
+    resourceTemplates: RESOURCE_TEMPLATES,
+  }));
+
   server.setRequestHandler("resources/read", async (request) => {
     const refused = hintRefusal(request.params.uri, request.params._meta);
     if (refused) throw refused;
-    return resourceContents(request.params.uri, opts.screenPath);
+    const { uri } = request.params;
+    const read = readOf(uri);
+    if (!read) return resourceContents(uri, opts.screenPath);
+    // The public tool's own answer, under the read's own context: its walls are these.
+    const context = readHostContext(request.params._meta) ?? {};
+    const answer = await callTool(opts, read.tool, read.args, context);
+    if ("isError" in answer && answer.isError) throw resourceNotFound(uri);
+    const text = answer.content.map((block) => block.text).join("");
+    return { contents: [{ uri, mimeType: "application/json", text }] };
   });
 
   server.setRequestHandler("resources/subscribe", async (request) => {
