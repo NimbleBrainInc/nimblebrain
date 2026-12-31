@@ -25,6 +25,9 @@ describe("skillDisplayName", () => {
   test("leaves a name in any other form as it is", () => {
     expect(skillDisplayName("Release Notes")).toBe("Release Notes");
     expect(skillDisplayName("SKILL_v2")).toBe("SKILL_v2");
+    // A colon in a name of a server's own is part of it, prefixed or not.
+    expect(skillDisplayName("release:notes")).toBe("release:notes");
+    expect(skillDisplayName("connector:acme:release:notes")).toBe("connector:acme:release:notes");
     expect(skillDisplayName("")).toBe("");
   });
 });

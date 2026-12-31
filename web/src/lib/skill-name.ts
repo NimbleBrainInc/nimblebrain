@@ -41,7 +41,7 @@ const INITIALISMS = new Set([
  * "Billing / Usage". A name in any other form is shown as it is.
  */
 export function skillDisplayName(name: string): string {
-  const own = name.slice(name.lastIndexOf(":") + 1);
+  const own = name.replace(/^(?:(?:plugin|connector):|my_)[^:]+:/, "");
   const parts = own.split("/");
   if (!parts.every((p) => /^[a-z0-9]+(-[a-z0-9]+)*$/.test(p))) return name;
   return parts.map(asWords).join(" / ");
