@@ -7188,16 +7188,30 @@ export class Runtime {
    * owner granted it to, and under the `my_` marker
    * ({@link listToolsForWorkspace}). So this reads the owner's store alone,
    * keeps the skills of the connections granted to `wsId` (the grant read
-   * `_listGrantedPersonalConnectorTools` makes), and binds each to the marked
-   * tool names, which a workspace connection of the same server name never
-   * carries. No other member's store is read, and an ungranted workspace gets
+   * `_listGrantedPersonalConnectorTools` makes), and names and binds each
+   * under the marked source, which a workspace connection of the same server
+   * name never carries. No other member's store is read, and an ungranted workspace gets
    * none, so the workspace wall holds for the skill as it does for the tools.
    */
   private async personalConnectorSkillCandidates(
     userId: string,
     wsId: string,
   ): Promise<ConnectorSkillCandidate[]> {
-    const granted = await this.getPermissionStore().connectorsGrantedTo(userId, wsId);
+    // Contained like the tool listing's grant read: a person whose grants
+    // cannot be read gets no personal tools, so no guidance for them, and the
+    // run goes on.
+    let granted: string[];
+    try {
+      granted = await this.getPermissionStore().connectorsGrantedTo(userId, wsId);
+    } catch (err) {
+      log.debug(
+        "mcp",
+        `[runtime] personal-connector skills: skipping for "${userId}" in "${wsId}" — ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return [];
+    }
     if (granted.length === 0) return [];
     const { connectorSkills } = managedSkillRoots(this.getWorkDir(), { kind: "person", userId });
     return readPersonalConnectorSkillCandidates(

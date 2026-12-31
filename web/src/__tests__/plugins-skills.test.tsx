@@ -462,10 +462,12 @@ describe("Skills page", () => {
         id: "person:granola",
         displayName: "Granola",
         owner: { kind: "person" },
+        // Not every connection of it is on here. The listing sends only what
+        // reaches this workspace: the bound skill of a connection that is on,
+        // and the one bound to no server, which goes where its owner does.
         granted: false,
         skills: [
           { name: "granola-notes", kind: "overlay", serverName: "granola" },
-          // Bound to no server: it goes where its owner does, on here or not.
           { name: "meeting-recaps", kind: "unbound" },
         ],
       }),
@@ -532,8 +534,11 @@ describe("Skills page", () => {
     }
 
     await click(segment(mounted.container, "personal"));
-    // A plugin not on here brings only what is bound to none of its servers.
-    expect(names()).toEqual(["meeting-recaps", "slack-threads"]);
+    // Every skill the listing sends is shown, whatever the plugin's own grant says.
+    expect(names()).toEqual(["granola-notes", "meeting-recaps", "slack-threads"]);
+    expect(line(group()!.querySelector('[data-skill-name="granola-notes"]')!)).toBe(
+      "When Granola is used",
+    );
     expect(line(group()!.querySelector('[data-skill-name="meeting-recaps"]')!)).toBe("Granola");
     expect(line(group()!.querySelector('[data-skill-name="slack-threads"]')!)).toBe(
       "When Slack is used",

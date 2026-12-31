@@ -168,10 +168,14 @@ export function readConnectorSkillCandidates(
  * under a marker that sets its tools apart from a workspace connection of the
  * same server name; `wire` puts a bare name in that form. It is applied to
  * each pattern of the skill's tool-affinity, so only the person's own
- * connection's tools deliver the skill, and to the skill's name, so it shares
- * none with the workspace's overlay of the same skill: one name is one
- * delivery, and each of the two governs different tools. A pattern outside its
- * server's namespace binds nothing here.
+ * connection's tools deliver the skill. A pattern outside its server's
+ * namespace binds nothing here.
+ *
+ * The candidate's name is {@link personalConnectorSkillName}: the store's own
+ * key for the file, a connection and a skill name. One name is one delivery,
+ * one catalog line and one mute, so two of a person's connections whose skills
+ * share a name stay two skills, and neither is the workspace's overlay of the
+ * same skill.
  */
 export function readPersonalConnectorSkillCandidates(
   connectorSkillsDir: string,
@@ -186,9 +190,22 @@ export function readPersonalConnectorSkillCandidates(
     const affinity = boundAffinity(serverName, skill.manifest.toolAffinity)
       .filter((pattern) => pattern.startsWith(`${serverName}__`))
       .map(wire);
-    out.push({ ...candidateOf(skill, affinity), name: wire(skill.manifest.name) });
+    out.push({
+      ...candidateOf(skill, affinity),
+      name: personalConnectorSkillName(wire(serverName), skill.manifest.name),
+    });
   }
   return out;
+}
+
+/**
+ * The name a run gives a personal connection's bound skill:
+ * `<wire source>:<skill>`, as in `my_gmail:drafting`. The wire source is the
+ * connection's own name under the personal marker, which no on-disk skill name
+ * and no workspace source can carry, and neither half holds a `:`.
+ */
+export function personalConnectorSkillName(wireSource: string, skillName: string): string {
+  return `${wireSource}:${skillName}`;
 }
 
 /** One materialized overlay as a candidate bound to `toolAffinity`. */

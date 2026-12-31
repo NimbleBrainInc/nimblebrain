@@ -215,11 +215,17 @@ describe("plugin labels on tool calls", () => {
     ).toEqual([{ name: "Team Gmail", owner: "workspace", yoursTitle: null }]);
   });
 
-  test("a bound skill is the workspace plugin's by its plain name and the caller's own under my_", async () => {
+  test("a bound skill is the workspace plugin's by its plain name and the caller's own by its my_ source", async () => {
     const [shared] = await labelsIn(timeline([call("t1", "nb__use_skill", { name: "gmail" })]));
     expect(shared).toMatchObject({ name: "Team Gmail", owner: "workspace" });
-    const [own] = await labelsIn(timeline([call("t1", "nb__use_skill", { name: "my_gmail" })]));
+    const [own] = await labelsIn(
+      timeline([call("t1", "nb__use_skill", { name: "my_gmail:gmail" })]),
+    );
     expect(own).toMatchObject({ name: "My Gmail", owner: "person" });
+    // A name that names no connection of the caller's is no plugin's.
+    expect(
+      await labelsIn(timeline([call("t1", "nb__use_skill", { name: "my_notes:gmail" })])),
+    ).toEqual([]);
   });
 });
 

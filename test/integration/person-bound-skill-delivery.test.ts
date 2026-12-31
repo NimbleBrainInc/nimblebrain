@@ -55,8 +55,8 @@ const OTHER: UserIdentity = {
 const SERVER = "com-example-notes";
 const PERSONAL_TOOL = `my_${SERVER}__search`;
 const WORKSPACE_TOOL = `${SERVER}__search`;
-/** The skill as a run names it: its own name, under the personal marker. */
-const SKILL = "my_notes";
+/** The skill as a run names it: its connection's marked source, then its own name. */
+const SKILL = `my_${SERVER}:notes`;
 const MARKER = "PERSON-BOUND-SKILL-MARKER";
 
 let workDir: string;
@@ -172,6 +172,11 @@ async function candidateNames(wsId: string, identity: UserIdentity): Promise<str
   return (await runtime.loadConnectorSkillCandidates(wsId, identity.id)).map((c) => c.name);
 }
 
+/** The skills `identity` can load by name (`nb__use_skill`) in `wsId`. */
+async function activatableNames(wsId: string, identity: UserIdentity): Promise<string[]> {
+  return (await runtime.listActivatableSkills(wsId, identity.id)).map((s) => s.name);
+}
+
 /** The skills `list_plugins` gives the owner's plugin, called from `wsId`. */
 async function listedSkills(wsId: string): Promise<unknown> {
   const tool = createManageConnectorsTool({
@@ -275,6 +280,11 @@ describe("a person's plugin's bound skill", () => {
     expect(promptText(prompts[1] ?? [])).toContain(MARKER);
     expect(deliveries()).toBe(1);
 
+    // The same skill is the one the owner can load by name and mute.
+    const activatable = await runtime.listActivatableSkills(granted, OWNER.id);
+    expect(activatable.find((s) => s.name === SKILL)?.body).toContain(MARKER);
+    expect(await runtime.suppressibleSkillNames(granted, OWNER.id)).toContain(SKILL);
+
     // The plugin listing says the same: the skill reaches this workspace.
     expect(await listedSkills(granted)).toEqual([
       { name: "notes", description: "How to use notes.", kind: "overlay", serverName: SERVER },
@@ -284,6 +294,8 @@ describe("a person's plugin's bound skill", () => {
   it("does not reach another member's run in the same workspace", async () => {
     expect(await toolNames(granted, OTHER)).not.toContain(PERSONAL_TOOL);
     expect(await candidateNames(granted, OTHER)).toEqual([]);
+    expect(await activatableNames(granted, OTHER)).not.toContain(SKILL);
+    expect(await runtime.suppressibleSkillNames(granted, OTHER.id)).not.toContain(SKILL);
 
     const { calls, skills } = await turn(OTHER, granted, PERSONAL_TOOL);
 
@@ -296,6 +308,8 @@ describe("a person's plugin's bound skill", () => {
   it("does not reach its owner's run in a workspace the connection is not granted to", async () => {
     expect(await toolNames(ungranted, OWNER)).not.toContain(PERSONAL_TOOL);
     expect(await candidateNames(ungranted, OWNER)).toEqual([]);
+    expect(await activatableNames(ungranted, OWNER)).not.toContain(SKILL);
+    expect(await runtime.suppressibleSkillNames(ungranted, OWNER.id)).not.toContain(SKILL);
 
     const { calls, skills } = await turn(OWNER, ungranted, PERSONAL_TOOL);
 
