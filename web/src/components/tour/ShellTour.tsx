@@ -5,7 +5,7 @@
 // whether they want a quick look around; "Skip" ends it there. The tour then
 // walks the real screens rather than describing them: the sidebar, the
 // Overview's Apps section, the plugin catalog on Browse plugins, New skill on
-// Skills, and back to the Ask box, where it leaves the cursor so it ends on something to do.
+// the Skills tab of Plugins, and back to the Ask box, where it leaves the cursor so it ends on something to do.
 // Help → "Take the tour" replays it from any workspace page.
 //
 // It lives in the shell (`TourProvider` wraps `ShellLayout`) so it survives the
@@ -91,7 +91,7 @@ export type TourPage = "overview" | "browse" | "skills";
 const PAGE_PATH: Record<TourPage, string> = {
   overview: "",
   browse: "plugins/browse",
-  skills: "skills",
+  skills: "plugins/skills",
 };
 
 const anchor = (name: TourAnchor) => `[data-tour="${name}"]`;
@@ -117,7 +117,7 @@ const STEPS: TourStep[] = [
     anchor: "nav",
     page: "overview",
     title: "Your workspace",
-    body: "Overview, Conversations, Files and Scheduled live here. Plugins and Skills hold what your agent can do, and the apps you can open are listed below them.",
+    body: "Overview, Conversations, Files and Scheduled live here. Plugins holds what your agent can do, its connectors and its skills, and the apps you can open are listed below it.",
     next: "Browse plugins",
   },
   {

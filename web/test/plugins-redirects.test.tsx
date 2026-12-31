@@ -131,8 +131,8 @@ describe("old workspace addresses", () => {
     expect(await visit(`/w/${slug}/settings/connectors/browse`)).toBe(`/w/${slug}/plugins/browse`);
   });
 
-  test("settings/skills opens Skills", async () => {
-    expect(await visit(`/w/${slug}/settings/skills`)).toBe(`/w/${slug}/skills`);
+  test("settings/skills opens the Skills tab of Plugins", async () => {
+    expect(await visit(`/w/${slug}/settings/skills`)).toBe(`/w/${slug}/plugins/skills`);
   });
 });
 
@@ -147,7 +147,7 @@ describe("old profile addresses", () => {
       await visit("/profile/connectors?connected=granola&owner=person", [ALPHA, BETA], BETA.id),
     ).toBe("/w/0076759dbbe19fcc/plugins?connected=granola&owner=person");
     expect(await visit("/profile/skills", [ALPHA, BETA], BETA.id)).toBe(
-      "/w/0076759dbbe19fcc/skills",
+      "/w/0076759dbbe19fcc/plugins/skills",
     );
   });
 
@@ -174,6 +174,6 @@ describe("pluginsTarget", () => {
       "/w/abc/plugins/browse?connected=x",
     );
     expect(pluginsTarget("abc", "?tab=installed", "browse")).toBe("/w/abc/plugins/browse");
-    expect(pluginsTarget("abc", "", "skills")).toBe("/w/abc/skills");
+    expect(pluginsTarget("abc", "", "skills")).toBe("/w/abc/plugins/skills");
   });
 });

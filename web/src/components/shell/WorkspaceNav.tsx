@@ -6,7 +6,8 @@
 // another workspace's is to switch to it (WorkspaceSwitcher, above this).
 //
 // Order: Overview, the identity views (Conversations / Scheduled / Files),
-// Plugins (what the agent can do here), Skills (what it is taught), then APPS (People, Tasks, … — the viewer's pinned apps first, then the
+// Plugins (what the agent can do here and what it is taught: its connectors
+// and skills), then APPS (People, Tasks, … — the viewer's pinned apps first, then the
 // rest; every app, since the sidebar is the only place that lists them). Each
 // routes into `/w/<slug>/…`. An app that places several views is one entry; while it
 // is open its views list beneath it. The inbox is not here: it is the top
@@ -26,7 +27,7 @@
 // ---------------------------------------------------------------------------
 
 import { Menu } from "@base-ui/react/menu";
-import { Check, GraduationCap, LayoutGrid, Pin, Puzzle } from "lucide-react";
+import { Check, LayoutGrid, Pin, Puzzle } from "lucide-react";
 import { useMemo } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { usePluginUpdates } from "../../context/PluginUpdatesContext";
@@ -127,12 +128,6 @@ function WorkspaceViews({
         collapsed={collapsed}
         updateCount={pluginUpdates.length}
         updateNames={pluginUpdates.map((p) => p.displayName)}
-      />
-      <ViewLink
-        to={`/w/${slug}/skills`}
-        icon={GraduationCap}
-        label="Skills"
-        collapsed={collapsed}
       />
 
       {apps.length > 0 &&

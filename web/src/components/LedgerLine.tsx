@@ -4,6 +4,7 @@ import { useChatPlugins } from "../context/ChatPluginsContext";
 import { useWorkspaceContext } from "../context/WorkspaceContext";
 import type { SkillsLoadedContext } from "../hooks/chat-store";
 import { pluginForSkill } from "../lib/plugin-attribution";
+import { skillsPath } from "../lib/plugins";
 import {
   conciseReason,
   formatTokenCount,
@@ -36,8 +37,8 @@ export function LedgerLine({ skills }: { skills: SkillsLoadedContext | undefined
 
   const entries = skills.skills;
   const count = entries.length;
-  // Skills are managed on the focused workspace's Plugins page.
-  const skillsPath = activeWorkspace ? `/w/${toSlug(activeWorkspace.id)}/plugins` : "/";
+  // Skills are managed on the Skills tab of the focused workspace's Plugins page.
+  const manageSkillsPath = activeWorkspace ? skillsPath(toSlug(activeWorkspace.id)) : "/";
 
   const verb = count === 1 ? `Using ${entries[0]!.name}` : `Using ${count} skills`;
   // Only a row that names its publishing server is matched: a row without one
@@ -83,7 +84,7 @@ export function LedgerLine({ skills }: { skills: SkillsLoadedContext | undefined
             );
           })}
           <div className="ledger-line__foot">
-            <Link to={skillsPath}>Manage skills ↗</Link>
+            <Link to={manageSkillsPath}>Manage skills ↗</Link>
           </div>
         </>
       }

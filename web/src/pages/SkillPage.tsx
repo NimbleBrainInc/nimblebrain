@@ -42,8 +42,8 @@ import {
 import type { SkillUpdateArgs } from "./settings/skill-edit-patch";
 
 /**
- * One skill someone wrote, at `/w/:slug/skills/:scope/:name`, opened from
- * Skills. Who may change it follows the server's
+ * One skill someone wrote, at `/w/:slug/plugins/skills/:scope/:name`, opened
+ * from the Skills tab of Plugins. Who may change it follows the server's
  * write rules: a workspace skill needs workspace write, the viewer's own skill
  * is theirs, and an org skill is read here and changed in org settings.
  *
@@ -347,11 +347,11 @@ function ReadOnlySkill({ detail, scope }: { detail: SkillDetail; scope: Authored
 }
 
 /**
- * A new skill, at `/w/:slug/skills/new`, opened from Skills' New skill. It asks
- * whom the skill is for in the install dialog's words: "Just me" writes it to
- * the viewer's own skills, which follow them into every workspace; "Everyone in
- * <workspace>" writes it to the workspace, offered only to a member who may
- * write the workspace.
+ * A new skill, at `/w/:slug/plugins/skills/new`, opened from the Skills tab's
+ * New skill. It asks whom the skill is for in the install dialog's words: "Just
+ * me" writes it to the viewer's own skills, which follow them into every
+ * workspace; "Everyone in <workspace>" writes it to the workspace, offered only
+ * to a member who may write the workspace.
  */
 export function NewSkillPage() {
   const { slug = "" } = useParams<{ slug: string }>();
