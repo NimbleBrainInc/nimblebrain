@@ -27,6 +27,14 @@ export interface ConnectorSkillRowData {
   loads: string;
   /** Facts shown under the body: priority, triggers, URI, provenance. */
   details: string[];
+  /** An overlay's provenance: `plugin:<address>:<skill>` for one a plugin installed. */
+  source?: string;
+  /**
+   * Set on a skill its plugin lists that the connection holds no copy of. A
+   * connection holds one overlay per name, so another plugin's skill of the
+   * same name stands in its place. It shows by name, with nothing to read.
+   */
+  absent?: true;
 }
 
 /**
@@ -52,6 +60,7 @@ export function connectorSkillGroups(
         kind: "overlay",
         loads: pluginSkillLoadsText({ overlay: true, toolAffinity: o.toolAffinity }, servers) ?? "",
         details: ["curated overlay", ...(o.source ? [o.source] : [])],
+        ...(o.source ? { source: o.source } : {}),
       }),
     ),
     ...data.published.map(
@@ -107,6 +116,7 @@ export function ConnectorSkillsSection({
   workspaceId,
   servers,
   skills,
+  address,
   hideHeading = false,
 }: {
   workspaceId: string;
@@ -117,6 +127,11 @@ export function ConnectorSkillsSection({
    * plugin's page reads its own.
    */
   skills?: readonly Pick<PluginSkill, "name" | "kind" | "serverName">[];
+  /**
+   * The plugin's address, when a record names it. Given, a listed overlay is
+   * read only from the copy whose provenance names this plugin.
+   */
+  address?: string | undefined;
   /** Omit the redundant "Skills" heading when rendered inside a tab already titled Skills. */
   hideHeading?: boolean;
 }) {
@@ -145,13 +160,34 @@ export function ConnectorSkillsSection({
   }, [workspaceId, serverKey]);
 
   const shown = useMemo(() => {
-    if (!groups || !skills) return groups;
-    const listed = (row: ConnectorSkillRowData) =>
-      skills.some((s) => s.serverName === row.server && s.name === row.name && s.kind === row.kind);
-    return groups
-      .map((g) => ({ ...g, skills: g.skills.filter(listed) }))
+    if (!groups || !skills || error) return groups;
+    const stored = groups.flatMap((g) => g.skills);
+    // The store keys an overlay by server and name, so the copy under a listed
+    // name is this plugin's only when its provenance names the plugin: the
+    // address is what stands between `plugin:` and the last colon.
+    const own = (row: ConnectorSkillRowData) => {
+      if (row.kind === "published" || !address) return true;
+      const skill = row.source?.slice(row.source.lastIndexOf(":") + 1);
+      return row.source === `plugin:${address}:${skill}`;
+    };
+    return serverKey
+      .split("\u0000")
+      .sort((a, b) => a.localeCompare(b))
+      .map((server) => ({
+        server,
+        skills: skills
+          .filter((s) => s.serverName === server && s.kind !== "unbound")
+          .map((s): ConnectorSkillRowData => {
+            const kind = s.kind === "published" ? "published" : "overlay";
+            const copy = stored.find(
+              (r) => r.server === server && r.name === s.name && r.kind === kind && own(r),
+            );
+            return copy ?? { server, name: s.name, kind, loads: "", details: [], absent: true };
+          })
+          .sort((a, b) => a.name.localeCompare(b.name)),
+      }))
       .filter((g) => g.skills.length > 0);
-  }, [groups, skills]);
+  }, [groups, skills, address, serverKey, error]);
 
   const openRow = useMemo(
     () => groups?.flatMap((g) => g.skills).find((s) => rowKey(s) === openKey) ?? null,
@@ -249,6 +285,9 @@ function ConnectorSkillRow({
   onToggle: () => void;
 }) {
   const bodyId = useId();
+  if (row.absent) {
+    return <li className="py-3 text-sm font-medium leading-snug text-foreground">{row.name}</li>;
+  }
   return (
     <li>
       <button

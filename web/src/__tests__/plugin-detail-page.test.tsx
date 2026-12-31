@@ -402,12 +402,28 @@ describe("PluginDetailPage — a workspace plugin", () => {
       skills: [{ name: "writing", kind: "overlay", serverName: "github" }],
       apps: [],
     };
-    plugins = [{ ...GITHUB, apps: [] }, writing];
-    // The connection's store holds both plugins' skills.
+    const github: Plugin = {
+      ...GITHUB,
+      id: "workspace:plugin:github@acme",
+      address: "github@acme",
+      apps: [],
+    };
+    plugins = [github, writing];
+    // The connection's store holds both plugins' skills, each marked with its plugin.
     const shared: Awaited<ReturnType<typeof ApiClient.listConnectorSkills>> = {
       overlays: [
-        { server: "github", name: "usage", toolAffinity: ["github__search"] },
-        { server: "github", name: "writing", toolAffinity: ["github__search"] },
+        {
+          server: "github",
+          name: "usage",
+          source: "plugin:github@acme:usage",
+          toolAffinity: ["github__search"],
+        },
+        {
+          server: "github",
+          name: "writing",
+          source: "plugin:writing@acme:writing",
+          toolAffinity: ["github__search"],
+        },
       ],
       published: [],
     };
@@ -416,7 +432,7 @@ describe("PluginDetailPage — a workspace plugin", () => {
         (li) => li.querySelector("button span span")?.textContent,
       );
     for (const [id, own] of [
-      [GITHUB.id, "usage"],
+      [github.id, "usage"],
       [writing.id, "writing"],
     ] as const) {
       listConnectorSkills.mockImplementationOnce(async () => shared);
@@ -425,6 +441,47 @@ describe("PluginDetailPage — a workspace plugin", () => {
       expect(tab?.textContent).toBe("Skills1");
       await click(tab);
       expect(skillRows(mounted.container)).toEqual([own]);
+      mounted.unmount();
+      mounted = null;
+    }
+  });
+
+  test("two plugins' skills of one name: the Skills tab shows the copy to the plugin that wrote it", async () => {
+    const github: Plugin = {
+      ...GITHUB,
+      id: "workspace:plugin:github@acme",
+      address: "github@acme",
+      apps: [],
+    };
+    const notes: Plugin = { ...github, id: "workspace:plugin:notes@acme", address: "notes@acme" };
+    plugins = [github, notes];
+    // The connection holds one `usage`: the notes plugin's.
+    const held: Awaited<ReturnType<typeof ApiClient.listConnectorSkills>> = {
+      overlays: [
+        {
+          server: "github",
+          name: "usage",
+          description: "Guidance from notes.",
+          source: "plugin:notes@acme:usage",
+          toolAffinity: ["github__search"],
+        },
+      ],
+      published: [],
+    };
+    for (const [id, readable] of [
+      [github.id, false],
+      [notes.id, true],
+    ] as const) {
+      listConnectorSkills.mockImplementationOnce(async () => held);
+      mounted = await mount(pagePath(id));
+      const tab = mounted.container.querySelector('[data-tab="skills"]');
+      expect(tab?.textContent).toBe("Skills1");
+      await click(tab);
+      const rows = [...mounted.container.querySelectorAll('section[aria-label="Skills"] li')];
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.textContent).toContain("usage");
+      expect(rows[0]?.textContent?.includes("Guidance from notes.")).toBe(readable);
+      expect(rows[0]?.querySelector("button") !== null).toBe(readable);
       mounted.unmount();
       mounted = null;
     }

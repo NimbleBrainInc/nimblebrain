@@ -69,7 +69,11 @@ const OVERLAY: ConnectorOverlaySkill = {
 
 let unmount: (() => void) | null = null;
 
-async function mount(): Promise<HTMLDivElement> {
+type SectionProps = Parameters<typeof ConnectorSkillsSection>[0];
+
+async function mount(
+  plugin: Pick<SectionProps, "skills" | "address"> = {},
+): Promise<HTMLDivElement> {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = ReactDOMClient.createRoot(container);
@@ -78,6 +82,7 @@ async function mount(): Promise<HTMLDivElement> {
       React.createElement(ConnectorSkillsSection, {
         workspaceId: "ws_a",
         servers: ["acme-docs", "acme-mail"],
+        ...plugin,
       }),
     );
   });
@@ -182,6 +187,50 @@ describe("ConnectorSkillsSection", () => {
     expect(row?.getAttribute("aria-expanded")).toBe("true");
     expect(container.textContent).toContain("Body of acme-docs/publishing.");
     expect(container.textContent).toContain("skill://publishing/SKILL.md");
+  });
+
+  test("two plugins' skills of one name on a shared connection: each page reads its own copy only", async () => {
+    // The connection holds one overlay per name: the last one installed.
+    nextOverlays = [
+      {
+        server: "acme-mail",
+        name: "usage",
+        description: "Guidance from wiki.",
+        source: "plugin:wiki@acme-eu:usage",
+        toolAffinity: ["acme-mail__*"],
+      },
+    ];
+    const skills = [{ name: "usage", kind: "overlay", serverName: "acme-mail" }] as const;
+    const rows = (scope: ParentNode) => [...scope.querySelectorAll("li")];
+
+    // Another plugin lists the name and none of that copy, and so does one
+    // whose address the owner's only starts with.
+    for (const address of ["notes@acme", "wiki@acme"]) {
+      const other = await mount({ skills, address });
+      expect(rows(other).map((li) => li.textContent)).toEqual(["usage"]);
+      expect(other.querySelector("li button")).toBeNull();
+      await act(async () => unmount?.());
+    }
+    expect(readConnectorSkill).not.toHaveBeenCalled();
+
+    const wiki = await mount({ skills, address: "wiki@acme-eu" });
+    expect(rows(wiki)).toHaveLength(1);
+    expect(wiki.textContent).toContain("Guidance from wiki.");
+    await click(wiki.querySelector("li button"));
+    await settle();
+    expect(readConnectorSkill).toHaveBeenCalledWith("ws_a", "acme-mail", "usage");
+    expect(wiki.textContent).toContain("plugin:wiki@acme-eu:usage");
+    await act(async () => unmount?.());
+    unmount = null;
+  });
+
+  test("a connector no record names shows the overlays its listing names, whatever their provenance", async () => {
+    nextOverlays = [OVERLAY];
+    const container = await mount({
+      skills: [{ name: "mail-usage", kind: "overlay", serverName: "acme-mail" }],
+    });
+    expect(container.textContent).toContain("Mail guidance");
+    expect(container.querySelector("li button")).not.toBeNull();
   });
 
   test("shows a read failure on the row", async () => {

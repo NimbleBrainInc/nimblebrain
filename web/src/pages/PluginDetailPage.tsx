@@ -620,6 +620,7 @@ function WorkspaceTabPanels({
   slug,
   hasSkills,
   skills,
+  address,
   keepPermissionsMounted,
 }: {
   hasSettingsTab: boolean;
@@ -634,6 +635,8 @@ function WorkspaceTabPanels({
   hasSkills: boolean;
   /** The plugin's skills; the Skills tab reads this server's. */
   skills: readonly PluginSkill[];
+  /** The plugin's address, when a record names it. */
+  address: string | undefined;
   keepPermissionsMounted: boolean;
 }) {
   return (
@@ -670,6 +673,7 @@ function WorkspaceTabPanels({
             workspaceId={wsId}
             servers={[installed.serverName]}
             skills={skills}
+            address={address}
             hideHeading
           />
         </Tabs.Panel>
@@ -813,6 +817,7 @@ function WorkspaceConnectorView({
           slug={slug}
           hasSkills={hasSkills}
           skills={plugin.skills}
+          address={plugin.address}
           keepPermissionsMounted={keepPermissionsMounted}
         />
       </Tabs.Root>
