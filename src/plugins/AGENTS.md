@@ -121,8 +121,11 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   record as one plugin over its connections, and a connector no record names as a plugin of its own.
   A record with no connection (a skill installed on its own) is a plugin with no server, and a
   plugin's managed skills are the ones its record names: bound to a connection by its key
-  (`boundConnectorOf`), else unbound. A person's plugin lists its unbound skills only, since a run
-  reads bound skills from the workspace's store alone.
+  (`boundConnectorOf`), else unbound. A bound skill is listed only while its connection is
+  installed, since nothing delivers it otherwise, and described only from the overlay its own
+  plugin wrote (provenance `plugin:<address>:<skill>`): a connection holds one file per skill
+  name. A person's plugin lists its unbound skills only, since a run reads bound skills from the
+  workspace's store alone.
   Neither opens an archive. A connection's overlay (the published `skill://` guidance it supersedes)
   is read from the record's bound skills too.
 - **Every install from a catalog is a plugin install.** `install` takes an `address`; an entry

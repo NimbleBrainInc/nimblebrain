@@ -542,6 +542,40 @@ describe("Skills page", () => {
     expect(group()!.querySelector('[data-testid="skill-on-here"]')).toBeNull();
   });
 
+  test("a segment whose only skills came with plugins says nothing is missing, in a search too", async () => {
+    skills = [];
+    plugins = [
+      plugin({
+        id: "workspace:plugin:notes@acme",
+        displayName: "Notes",
+        owner: { kind: "workspace" },
+        address: "notes@acme",
+        servers: [],
+        skills: [{ name: "notes", kind: "unbound" }],
+      }),
+    ];
+    mounted = await mount(`/w/${SLUG}/skills`);
+    const empty = () => mounted!.container.querySelector('[data-testid="list-empty"]');
+    const names = () =>
+      [...mounted!.container.querySelectorAll('[data-testid="plugin-skill-row"]')].map((r) =>
+        r.getAttribute("data-skill-name"),
+      );
+    expect(names()).toEqual(["notes"]);
+    expect(empty()).toBeNull();
+    expect(mounted.container.querySelector('[data-testid="skill-list"]')).toBeNull();
+
+    const input = mounted.container.querySelector<HTMLInputElement>('[data-testid="list-search"]')!;
+    await type(input, "notes");
+    await settle();
+    expect(names()).toEqual(["notes"]);
+    expect(empty()).toBeNull();
+    // Nothing of either kind matches: the page says so.
+    await type(input, "zzz");
+    await settle();
+    expect(names()).toEqual([]);
+    expect(empty()?.textContent).toBe('No skills match "zzz".');
+  });
+
   test("with no plugin skills, the group is absent", async () => {
     mounted = await mount(`/w/${SLUG}/skills`);
     expect(mounted.container.querySelector('[data-testid="skills-from-plugins"]')).toBeNull();

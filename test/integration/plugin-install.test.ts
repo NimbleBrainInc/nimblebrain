@@ -414,6 +414,34 @@ describe("plugin install", () => {
     expect(after.plugins.map((p) => p.id)).toEqual(["workspace:plugin:notion@test"]);
   }, 30_000);
 
+  test("the plugin list describes a person's unbound skills from their own pool", async () => {
+    const skill = new TextEncoder().encode(skillMd("notes", { body: "Keep notes short." }));
+    writeListing([
+      publish("notion", notionPlugin()),
+      publish("notes", skill, { type: "application/agent-skills+md" }),
+    ]);
+    const { call } = await boot();
+    for (const address of ["notion@test", "notes@test"]) {
+      const installed = await call({ action: "install", address, scope: "identity" });
+      expect(installed.isError).toBe(false);
+    }
+
+    const { plugins } = (await call({ action: "list_plugins" }))
+      .structuredContent as PluginsListOutput;
+    // The bound skill is not a person's to list; the unbound ones are read
+    // from the person's pool, which no workspace holds.
+    expect(plugins.map((p) => [p.id, p.skills])).toEqual([
+      [
+        "person:plugin:notion@test",
+        [{ name: "writing", description: "How to use writing.", kind: "unbound" }],
+      ],
+      [
+        "person:plugin:notes@test",
+        [{ name: "notes", description: "How to use notes.", kind: "unbound" }],
+      ],
+    ]);
+  }, 30_000);
+
   test("two plugins share one connection; uninstalling one keeps it and hands over its record", async () => {
     const first = pluginZip({ name: "notion", servers: { notion: NOTION } });
     const second = pluginZip({

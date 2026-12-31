@@ -159,7 +159,9 @@ function SkillsList({ wsId, slug }: { wsId: string; slug: string }) {
 
       {error && <InlineError message={`Unable to load skills: ${error}`} />}
 
-      {model.rows.length === 0 ? (
+      {/* Empty only when the segment's plugins bring nothing either: a line
+          saying there are no skills would sit above the ones listed below. */}
+      {model.rows.length === 0 && model.fromPlugins.length === 0 && (
         <ListEmpty>
           {searching
             ? `No skills match "${query.trim()}".`
@@ -167,7 +169,8 @@ function SkillsList({ wsId, slug }: { wsId: string; slug: string }) {
               ? `${workspaceName} has no skills for everyone yet.`
               : "You have no skills of your own yet. New skill writes one for just you."}
         </ListEmpty>
-      ) : (
+      )}
+      {model.rows.length > 0 && (
         <div data-testid="skill-list" data-segment={segment}>
           {model.rows.map((skill) => (
             <SkillRow
