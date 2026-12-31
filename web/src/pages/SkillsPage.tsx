@@ -159,7 +159,9 @@ function SkillsList({ wsId, slug }: { wsId: string; slug: string }) {
 
       {error && <InlineError message={`Unable to load skills: ${error}`} />}
 
-      {model.rows.length === 0 ? (
+      {/* Empty only when the segment's plugins bring nothing either: a line
+          saying there are no skills would sit above the ones listed below. */}
+      {model.rows.length === 0 && model.fromPlugins.length === 0 && (
         <ListEmpty>
           {searching
             ? `No skills match "${query.trim()}".`
@@ -167,7 +169,8 @@ function SkillsList({ wsId, slug }: { wsId: string; slug: string }) {
               ? `${workspaceName} has no skills for everyone yet.`
               : "You have no skills of your own yet. New skill writes one for just you."}
         </ListEmpty>
-      ) : (
+      )}
+      {model.rows.length > 0 && (
         <div data-testid="skill-list" data-segment={segment}>
           {model.rows.map((skill) => (
             <SkillRow
@@ -212,12 +215,14 @@ function SkillsList({ wsId, slug }: { wsId: string; slug: string }) {
           <div>
             {model.fromPlugins.map((row) => (
               <PluginSkillRowView
-                key={`${row.plugin.id}:${row.skill.serverName}:${row.skill.name}`}
+                key={`${row.plugin.id}:${row.skill.serverName ?? ""}:${row.skill.name}`}
                 row={row}
                 to={pluginPath(slug, row.plugin)}
                 line={pluginSkillLine(
                   row,
-                  loads.get(loadsKey(row.skill.serverName, row.skill.name)),
+                  row.skill.serverName
+                    ? loads.get(loadsKey(row.skill.serverName, row.skill.name))
+                    : undefined,
                 )}
               />
             ))}
@@ -236,7 +241,8 @@ const ROW =
  * patterns can reach only its own server's tools (the runtime prefixes them
  * with the server's name, whatever the plugin's owner), so a tool-bound one
  * loads when its plugin is used, which names the plugin already. An overlay is
- * always tool-bound, listed or not.
+ * always tool-bound, listed or not. A skill bound to no server has no entry
+ * among the servers' skills, so its line names its plugin alone.
  */
 function pluginSkillLine(row: PluginSkillRow, input: SkillMechanismInput | undefined): string {
   const name = row.plugin.displayName;

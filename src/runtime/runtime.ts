@@ -226,6 +226,7 @@ import { isTaskForbiddenSkillTool } from "../platform/skills/source.ts";
 import { type BoundServer, startBoundServers, stopBoundServers } from "../plugins/bound-servers.ts";
 import { checkConfiguredPlugins, type ResolvedPlugins } from "../plugins/index.ts";
 import {
+  boundConnectorOf,
   connectionOf,
   createPluginRecordStore,
   type InstalledPluginRecord,
@@ -4538,9 +4539,7 @@ export class Runtime {
     }
     for (const record of records) {
       for (const skill of record.skills) {
-        const connector = skill.server
-          ? record.connectors.find((c) => c.key === skill.server)
-          : undefined;
+        const connector = boundConnectorOf(record, skill);
         if (!connector) continue;
         const serverName = connectionOf(connector);
         out.set(serverName, [...(out.get(serverName) ?? []), skill.sha]);

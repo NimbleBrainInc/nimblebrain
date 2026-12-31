@@ -8,19 +8,31 @@ import type {
   PluginSkill,
   PluginsListOutput,
 } from "../platform/schemas/plugins.ts";
-import { connectionOf, type InstalledPluginRecord, isUpdate } from "../plugins/installed/record.ts";
+import {
+  boundConnectorOf,
+  connectionOf,
+  type InstalledPluginRecord,
+  type InstalledPluginSkill,
+  isUpdate,
+  pluginNameOf,
+} from "../plugins/installed/record.ts";
+import { managedPoolSkillName } from "../skills/managed-skills.ts";
 
 /**
  * The plugin listing (`manage_connectors` `list_plugins`), read from the
  * installed-plugin records (ADR-0077): each record of the workspace is a
- * workspace plugin with the connections it lists, and each record of the
- * caller's is a person's plugin, granted here or not (ADR-0069). A connector
- * no record names (one added by URL, or a catalog install adoption left plain)
- * is listed as a plugin of its own, with one server. Nothing opens an archive.
+ * workspace plugin and each record of the caller's is a person's plugin,
+ * granted here or not (ADR-0069), with the connections it lists that are
+ * installed, the skills bound to those connections, and the unbound skills it
+ * names. A record lists as a plugin whether or not it has a connection, since
+ * a catalog may list a skill on its own. A
+ * connector no record names (one added by URL, or a catalog install adoption
+ * left plain) is listed as a plugin of its own, with one server. Nothing opens
+ * an archive.
  *
  * Pure: the handler reads the facts through the code paths the other actions
  * use (`list_installed`, `list_personal_connectors`, `list_bound_skills`, the
- * placement registry) and this shapes them.
+ * owners' skill pools, the placement registry) and this shapes them.
  */
 
 /** What the listing needs of one connector, from `list_installed` or `list_personal_connectors`. */
@@ -54,6 +66,13 @@ export interface BoundSkillFacts {
   description?: string;
 }
 
+/** An unbound managed skill as its owner's skill pool holds it. */
+export interface PoolSkillFacts {
+  /** The name it loads under: `managedPoolSkillName(address, skill)`. */
+  name: string;
+  description?: string;
+}
+
 /** How a listing entry shows an installed plugin, by its address, when its catalog still lists it. */
 export interface PluginDisplay {
   displayName: string;
@@ -80,6 +99,10 @@ export interface PluginListingFacts {
   listedDigests?: ReadonlyMap<string, string>;
   overlays: readonly BoundSkillFacts[];
   published: readonly BoundSkillFacts[];
+  /** The workspace's unbound managed skills, from its pool. */
+  workspacePool?: readonly PoolSkillFacts[];
+  /** The caller's unbound managed skills, from their pool. */
+  personalPool?: readonly PoolSkillFacts[];
   /** The workspace's placements (`PlacementRegistry.forWorkspace`). */
   placements: readonly PlacementEntry[];
 }
@@ -88,33 +111,46 @@ export function projectPlugins(facts: PluginListingFacts): PluginsListOutput {
   const workspace = grouped(facts.workspace, facts.workspaceRecords ?? [], facts.displays);
   const workspacePlugins = workspace.map(
     (g): Plugin => ({
-      id: g.address ? `workspace:plugin:${g.address}` : `workspace:${g.connectors[0]?.serverName}`,
+      id: g.record
+        ? `workspace:plugin:${g.record.address}`
+        : `workspace:${g.connectors[0]?.serverName}`,
       ...g.display,
       ...recordFlags(g, facts),
       owner: { kind: "workspace" },
       granted: true,
       servers: g.connectors.map(serverOf),
-      skills: g.connectors.flatMap((c) => skillsOf(c.serverName, facts)),
+      skills: [
+        // A bound skill is its connection's: the store holds one file per
+        // connection and skill name, delivered when that connection's tools
+        // are used, whichever plugin wrote it. So it is listed by connection,
+        // with every plugin that has the connection, as a published one is.
+        // An unbound skill is in no connection's store: the record names it.
+        ...g.connectors.flatMap((c) => skillsOf(c.serverName, facts)),
+        ...(g.record ? unboundSkills(g.record, facts.workspacePool) : []),
+      ],
       apps: g.connectors.flatMap((c) => appsOf(c, facts)),
     }),
   );
-  // A personal connector's skills and views are not composed into the
+  // A personal connector's bound skills and views are not composed into the
   // workspace: overlays, published skills and placements are keyed by the
-  // workspace's own connectors, whose server name a personal one may share. Its
-  // apps come from its own placements, and only where it is granted, since a
-  // view of a plugin that does not act here cannot render here. A person's
-  // plugin acts here when every connection it has here is granted.
+  // workspace's own connectors, whose server name a personal one may share,
+  // and a run reads bound skills from the workspace's store only. So a
+  // person's plugin lists its unbound skills, which load from its owner's pool
+  // in every workspace they are in, granted here or not. Its apps come from
+  // its own placements, and only where it is granted, since a view of a plugin
+  // that does not act here cannot render here. A person's plugin acts here
+  // when every connection it has here is granted.
   const personal = grouped(facts.personal, facts.personalRecords ?? [], facts.displays);
   const personalPlugins = personal.map((g): Plugin => {
     const granted = g.connectors.every((c) => c.grantedWorkspaces.includes(facts.wsId));
     return {
-      id: g.address ? `person:plugin:${g.address}` : `person:${g.connectors[0]?.serverName}`,
+      id: g.record ? `person:plugin:${g.record.address}` : `person:${g.connectors[0]?.serverName}`,
       ...g.display,
       ...recordFlags(g, facts),
       owner: { kind: "person" },
       granted,
       servers: g.connectors.map(serverOf),
-      skills: [],
+      skills: g.record ? unboundSkills(g.record, facts.personalPool) : [],
       apps: granted ? g.connectors.flatMap(personalAppsOf) : [],
     };
   });
@@ -129,39 +165,29 @@ function recordFlags(
   g: Group<ConnectorFacts>,
   facts: Pick<PluginListingFacts, "notOffered" | "listedDigests">,
 ): Pick<Plugin, "address" | "required" | "noLongerOffered" | "updateAvailable"> {
-  if (!g.address) return {};
+  const record = g.record;
+  if (!record) return {};
+  const listed = { digest: facts.listedDigests?.get(record.address) };
   return {
-    address: g.address,
-    ...(g.required ? { required: true } : {}),
-    ...(facts.notOffered?.has(g.address) ? { noLongerOffered: true } : {}),
-    ...(updateAvailable(g, facts.listedDigests) ? { updateAvailable: true } : {}),
+    address: record.address,
+    ...(record.required ? { required: true } : {}),
+    ...(facts.notOffered?.has(record.address) ? { noLongerOffered: true } : {}),
+    ...(isUpdate(record, listed) ? { updateAvailable: true } : {}),
   };
 }
 
-/** Whether the catalog lists the plugin at a digest other than its record's. */
-function updateAvailable(
-  g: Group<ConnectorFacts>,
-  listed: ReadonlyMap<string, string> | undefined,
-): boolean {
-  if (!g.address || g.digest === undefined) return false;
-  return isUpdate({ digest: g.digest }, { digest: listed?.get(g.address) });
-}
-
-/** One listed plugin: a record's connections, or one connector no record names. */
+/** One listed plugin: a record and its connections here, or one connector no record names. */
 interface Group<C extends ConnectorFacts> {
-  address?: string;
-  /** The installed artifact's digest, from the record. */
-  digest?: string;
-  required?: boolean;
+  record?: InstalledPluginRecord;
   connectors: C[];
   display: Pick<Plugin, "displayName" | "description" | "iconUrl">;
 }
 
 /**
- * The connectors grouped by the record that names them, in install order,
- * then each connector no record names on its own. Each record lists every
- * installed connection it names, so a connection two plugins share is listed
- * under both. A record none of whose connections is installed here is left out.
+ * Each record in install order, with the installed connections it names, then
+ * each connector no record names on its own. A connection two plugins share is
+ * listed under both. A record lists whatever it names: one with no connection
+ * here (a skill on its own) is a plugin with no server.
  */
 function grouped<C extends ConnectorFacts>(
   connectors: readonly C[],
@@ -173,24 +199,33 @@ function grouped<C extends ConnectorFacts>(
   for (const record of records) {
     const names = record.connectors.map(connectionOf);
     const mine = connectors.filter((c) => names.includes(c.serverName));
-    if (mine.length === 0) continue;
     for (const c of mine) claimed.add(c.serverName);
-    const first = mine[0] as C;
-    const listed = displays?.get(record.address);
-    // One connection: it is the plugin to the person, so it shows as itself.
-    const source = mine.length === 1 || !listed ? displayOf(first) : listed;
     groups.push({
-      address: record.address,
-      digest: record.digest,
-      ...(record.required ? { required: true } : {}),
+      record,
       connectors: mine,
-      display: source,
+      display: recordDisplay(record, mine, displays?.get(record.address)),
     });
   }
   for (const c of connectors) {
     if (!claimed.has(c.serverName)) groups.push({ connectors: [c], display: displayOf(c) });
   }
   return groups;
+}
+
+/**
+ * How a record's plugin shows. One connection is the plugin to the person, so
+ * it shows as itself; several show as the catalog's entry, else as the first.
+ * With no connection the entry is all there is, and a plugin no catalog lists
+ * now is named by its address.
+ */
+function recordDisplay(
+  record: InstalledPluginRecord,
+  mine: readonly ConnectorFacts[],
+  listed: PluginDisplay | undefined,
+): Group<ConnectorFacts>["display"] {
+  const first = mine[0];
+  if (!first) return displayOf(listed ?? { displayName: pluginNameOf(record.address) });
+  return displayOf(mine.length === 1 || !listed ? first : listed);
 }
 
 function displayOf(c: ConnectorFacts | PluginDisplay): Group<ConnectorFacts>["display"] {
@@ -219,6 +254,7 @@ export function accountOf(identity: ConnectedAccountIdentity | undefined): Plugi
   return account.email || account.name ? account : null;
 }
 
+/** The skills bound to a workspace connection: its overlays, then what its server publishes. */
 function skillsOf(serverName: string, facts: PluginListingFacts): PluginSkill[] {
   const kinds = [
     ["overlay", facts.overlays],
@@ -236,6 +272,26 @@ function skillsOf(serverName: string, facts: PluginListingFacts): PluginSkill[] 
         }),
       ),
   );
+}
+
+/** The skills a record names that are bound to none of its connections. */
+function unboundSkills(
+  record: InstalledPluginRecord,
+  pool: readonly PoolSkillFacts[] | undefined,
+): PluginSkill[] {
+  return record.skills
+    .filter((skill) => !boundConnectorOf(record, skill))
+    .map((skill) => unboundSkill(record, skill, pool));
+}
+
+function unboundSkill(
+  record: InstalledPluginRecord,
+  skill: InstalledPluginSkill,
+  pool: readonly PoolSkillFacts[] | undefined,
+): PluginSkill {
+  const name = managedPoolSkillName(record.address, skill.name);
+  const description = pool?.find((s) => s.name === name)?.description;
+  return { name: skill.name, ...(description ? { description } : {}), kind: "unbound" };
 }
 
 /**

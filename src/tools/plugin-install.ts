@@ -73,6 +73,7 @@ import {
   readArtifact,
 } from "../plugins/installed/artifact.ts";
 import {
+  boundConnectorOf,
   connectionOf,
   type InstalledPluginRecord,
   type InstalledPluginSkill,
@@ -322,9 +323,7 @@ export function materializeSkills(
 function removeSkills(runtime: Runtime, owner: PluginOwner, record: InstalledPluginRecord): void {
   const roots = managedSkillRoots(runtime.getWorkDir(), owner);
   for (const skill of record.skills) {
-    const connector = skill.server
-      ? record.connectors.find((c) => c.key === skill.server)
-      : undefined;
+    const connector = boundConnectorOf(record, skill);
     try {
       removeManagedSkill({
         roots,

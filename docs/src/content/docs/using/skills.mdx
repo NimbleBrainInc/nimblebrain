@@ -172,6 +172,8 @@ What a connector's author wants every workspace to know is the server's own guid
 
 A skill a plugin brought with it is **managed**: installing the plugin from a catalog wrote it, and the plugin owns it. Updating the plugin replaces it, and uninstalling the plugin removes it. A skill bound to one of the plugin's servers (it names the server under `metadata.nimblebrain.server`) is that connector's overlay, below. Any other loads like an authored skill, listed under the name `plugin:<plugin>@<catalog>:<skill>` so two plugins never shadow each other.
 
+A catalog may also list a skill on its own. Installing it makes a plugin with that one skill and no connector: it is listed with the other plugins, its page shows its skills, and **Remove** there takes it away again.
+
 A managed skill is read-only. `skills__update`, `skills__delete`, `skills__restore` and `skills__set_status` refuse it and say so. To change one, make your own copy with `skills__copy` (`id`, and an optional `name`): the copy is a personal skill you can edit, and no plugin update or uninstall touches it.
 
 ## Connector skill overlays
@@ -258,6 +260,10 @@ If a connector has a curated overlay, the platform skips synthesizing its publis
 
 A workspace plugin's page has a read-only **Skills** section listing, per server, every skill the runtime loads from it: its published skills and any curated overlay. Each row states how the skill loads (always on, on a tool match, on a trigger, or on the first tool call for an overlay). Opening a row shows the body as the model receives it, with its estimated token cost, priority, triggers, and `skill://` URI. The same data comes from the connector tool's `list_bound_skills` action, and one body from `read_bound_skill` (`serverName` + `skillName`).
 
+A plugin's [managed skills](#managed-skills) that are bound to none of its servers are listed beneath its connections, under **Skills**, by name and description. They are not a connector's, so `list_bound_skills` leaves them out; `skills__list` reports each under its `plugin:<plugin>@<catalog>:<skill>` name, and `skills__read` returns its body.
+
+The connector tool's `list_plugins` action names every skill a plugin brings in one place (`skills`). Each says its `kind`: `overlay` (bound to one of the plugin's servers, named in `serverName`), `published` (one a server publishes, with its `serverName`), or `unbound` (bound to no server, so it has no `serverName`). A skill bound to a server belongs to that connection, so two plugins that share a connection both list it. One of your own plugins lists its `unbound` skills only, because a skill bound to a server is delivered only for a workspace's own connection.
+
 ## Listing skills
 
 Ask the agent which skills are loaded — it uses the built-in `skills__list` tool to report each skill's name, loading strategy, priority, and source file. To see one skill's full definition, ask the agent for its details.
@@ -269,7 +275,7 @@ Ask the agent which skills are loaded — it uses the built-in `skills__list` to
 - **Workspace** lists the skills written for this workspace and the organization's (tagged **Org**, read-only there). They apply to everyone here.
 - **Personal** lists your own skills, which follow you into every workspace. Each enabled one carries an **On here** switch: switch it off to stop that skill in this workspace only (see below), and the row reads **Off here**. A disabled skill reads **Disabled** and has no switch, since it applies nowhere until you turn it on. Workspace and org skills have no such switch.
 - A row says when the skill loads if that is more than the default (loading when the agent asks for it): **Always on**, **On trigger** with its phrases, or **When** a plugin **is used**, naming the plugin whose tools its tool patterns match. The patterns themselves are on the skill's page. **Opening a skill** shows its page. You can edit and delete a workspace skill if you can change the workspace, and your own skills always. An org skill is changed in the organization's settings.
-- **From your plugins**, a muted group beneath the list, names the skills that came with the selected list's plugins on here, with the plugin and when each loads. Each opens its plugin's page, where it is read.
+- **From your plugins**, a muted group beneath the list, names the skills that came with the selected list's plugins, with the plugin and, for a skill bound to one of the plugin's servers, when it loads. A skill bound to a server is listed only where its plugin is on here; one bound to no server, a skill installed on its own included, is listed wherever its owner is. Each opens its plugin's page.
 - **New skill** asks who it is for: **Just me** (one of your own skills) or **Everyone in** the workspace (a workspace skill, offered only to members who can change the workspace).
 
 An old link to a skill's page under Plugins opens the same page under Skills.

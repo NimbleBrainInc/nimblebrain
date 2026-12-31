@@ -20,19 +20,17 @@ import { isUsableConnectorRef, serverNameFromRef } from "../connectors/runtime/p
 import type { ConnectorRef } from "../connectors/runtime/types.ts";
 import { log } from "../observability/log.ts";
 import type { ConversationStarter } from "../platform/schemas/home.ts";
-import { connectionOf, type InstalledPluginRecord } from "../plugins/installed/record.ts";
+import {
+  connectionOf,
+  type InstalledPluginRecord,
+  pluginNameOf,
+} from "../plugins/installed/record.ts";
 
 export interface WorkspaceConversationStartersDeps {
   /** The workspace's installed connectors. */
   connectors: (wsId: string) => Promise<readonly ConnectorRef[]>;
   /** The workspace's installed-plugin records, in install order. */
   records: (wsId: string) => Promise<readonly InstalledPluginRecord[]>;
-}
-
-/** A plugin's name in its catalog: its address before `@`. */
-function pluginName(address: string): string {
-  const at = address.lastIndexOf("@");
-  return at > 0 ? address.slice(0, at) : address;
 }
 
 export async function workspaceConversationStarters(
@@ -51,7 +49,7 @@ export async function workspaceConversationStarters(
       if (!serverName) return [];
       return record.starters.map((s) => ({
         serverName,
-        plugin: pluginName(record.address),
+        plugin: pluginNameOf(record.address),
         title: s.title,
         text: s.text,
       }));

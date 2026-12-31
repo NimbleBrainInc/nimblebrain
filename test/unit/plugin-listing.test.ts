@@ -212,19 +212,186 @@ describe("projectPlugins", () => {
     ]);
   });
 
-  test("a one-connection record shows as its connection, and a record with none here is left out", () => {
+  test("a one-connection record shows as its connection; one with none here shows as its catalog entry", () => {
     const out = projectPlugins(
       facts({
         workspace: [ready("com-notion-mcp")],
         workspaceRecords: [
           record("notion@test", ["com.notion/mcp"]),
           record("gone@test", ["x.y/z"]),
+          record("unlisted@test", ["x.y/z"]),
         ],
-        displays: new Map([["notion@test", { displayName: "Notion plugin" }]]),
+        displays: new Map([
+          ["notion@test", { displayName: "Notion plugin" }],
+          ["gone@test", { displayName: "Gone", description: "Its connection is not here" }],
+        ]),
       }),
     );
-    expect(out.plugins.map((p) => [p.id, p.displayName])).toEqual([
-      ["workspace:plugin:notion@test", "com-notion-mcp"],
+    expectValid(out);
+    expect(out.plugins.map((p) => [p.id, p.displayName, p.description, p.servers])).toEqual([
+      [
+        "workspace:plugin:notion@test",
+        "com-notion-mcp",
+        undefined,
+        [ready("com-notion-mcp")].map((c) => ({
+          serverName: c.serverName,
+          status: c.status,
+          account: null,
+        })),
+      ],
+      ["workspace:plugin:gone@test", "Gone", "Its connection is not here", []],
+      // No catalog lists it now: it is named by its address.
+      ["workspace:plugin:unlisted@test", "unlisted", undefined, []],
+    ]);
+  });
+
+  test("a skill-only record is a plugin with no servers, and its skills are its record's", () => {
+    const notes: InstalledPluginRecord = {
+      ...record("notes@test", []),
+      type: "application/agent-skills+md",
+      skills: [{ name: "notes", sha: "0".repeat(64) }],
+    };
+    const out = projectPlugins(
+      facts({
+        workspace: [ready("hand-added")],
+        workspaceRecords: [notes],
+        displays: new Map([["notes@test", { displayName: "Notes", description: "Short notes" }]]),
+        workspacePool: [{ name: "plugin:notes@test:notes", description: "How to take notes" }],
+      }),
+    );
+    expectValid(out);
+    expect(out.plugins).toEqual([
+      {
+        id: "workspace:plugin:notes@test",
+        displayName: "Notes",
+        description: "Short notes",
+        address: "notes@test",
+        owner: { kind: "workspace" },
+        granted: true,
+        servers: [],
+        skills: [{ name: "notes", description: "How to take notes", kind: "unbound" }],
+        apps: [],
+      },
+      expect.objectContaining({ id: "workspace:hand-added" }),
+    ]);
+  });
+
+  test("a plugin lists the skills bound to its connections, then the unbound skills its record names", () => {
+    const suite: InstalledPluginRecord = {
+      ...record("suite@test", ["com.notion/mcp", "com.linear/mcp"]),
+      skills: [
+        { name: "notion", server: "com.notion/mcp", sha: "1".repeat(64) },
+        { name: "writing", sha: "2".repeat(64) },
+        // Names a key the plugin has no server for: it was materialized unbound.
+        { name: "stray", server: "no-such-key", sha: "3".repeat(64) },
+      ],
+    };
+    const out = projectPlugins(
+      facts({
+        workspace: [ready("com-notion-mcp"), ready("com-linear-mcp")],
+        // The same connection under a second plugin, whose record names no skill.
+        workspaceRecords: [suite, record("other@test", ["com.notion/mcp"])],
+        overlays: [{ server: "com-notion-mcp", name: "notion", description: "Notion guidance" }],
+        published: [{ server: "com-linear-mcp", name: "triage", description: "Triage issues" }],
+        workspacePool: [
+          { name: "plugin:suite@test:writing", description: "Write well" },
+          // Another plugin's skill of the same name is not this one's.
+          { name: "plugin:other@test:writing", description: "Not ours" },
+        ],
+      }),
+    );
+    expectValid(out);
+    const skillsOf = (id: string) => out.plugins.find((p) => p.id === id)?.skills;
+    const notion = {
+      name: "notion",
+      description: "Notion guidance",
+      kind: "overlay",
+      serverName: "com-notion-mcp",
+    } as const;
+    expect(skillsOf("workspace:plugin:suite@test")).toEqual([
+      notion,
+      {
+        name: "triage",
+        description: "Triage issues",
+        kind: "published",
+        serverName: "com-linear-mcp",
+      },
+      { name: "writing", description: "Write well", kind: "unbound" },
+      { name: "stray", kind: "unbound" },
+    ]);
+    // A bound skill is its connection's: it loads when the connection is used,
+    // so every plugin that has the connection lists it, as the store holds it.
+    expect(skillsOf("workspace:plugin:other@test")).toEqual([notion]);
+  });
+
+  test("a bound skill is listed only with a connection installed here", () => {
+    const suite: InstalledPluginRecord = {
+      ...record("suite@test", ["com.notion/mcp", "x.y/z"]),
+      skills: [
+        { name: "notion", server: "com.notion/mcp", sha: "1".repeat(64) },
+        { name: "guide", server: "x.y/z", sha: "2".repeat(64) },
+        { name: "writing", sha: "3".repeat(64) },
+      ],
+    };
+    const gone: InstalledPluginRecord = {
+      ...record("gone@test", ["x.y/z"]),
+      skills: [{ name: "guide", server: "x.y/z", sha: "2".repeat(64) }],
+    };
+    const out = projectPlugins(
+      facts({
+        workspace: [ready("com-notion-mcp")],
+        workspaceRecords: [suite, gone],
+        // The file of a connection that is gone is still in the store.
+        overlays: [
+          { server: "com-notion-mcp", name: "notion" },
+          { server: "x-y-z", name: "guide" },
+        ],
+      }),
+    );
+    expectValid(out);
+    expect(out.plugins.map((p) => [p.id, p.servers.map((s) => s.serverName), p.skills])).toEqual([
+      [
+        "workspace:plugin:suite@test",
+        ["com-notion-mcp"],
+        [
+          { name: "notion", kind: "overlay", serverName: "com-notion-mcp" },
+          { name: "writing", kind: "unbound" },
+        ],
+      ],
+      ["workspace:plugin:gone@test", [], []],
+    ]);
+  });
+
+  test("a person's plugin lists its unbound skills, granted here or not, and never a bound one", () => {
+    const mine: InstalledPluginRecord = {
+      ...record("suite@test", ["com.notion/mcp"]),
+      skills: [
+        { name: "notion", server: "com.notion/mcp", sha: "1".repeat(64) },
+        { name: "writing", sha: "2".repeat(64) },
+      ],
+    };
+    const notes: InstalledPluginRecord = {
+      ...record("notes@test", []),
+      skills: [{ name: "notes", sha: "0".repeat(64) }],
+    };
+    const out = projectPlugins(
+      facts({
+        personal: [{ ...ready("com-notion-mcp"), grantedWorkspaces: [OTHER_WS] }],
+        personalRecords: [mine, notes],
+        // The workspace's own bound skill for a connection of the same name.
+        overlays: [{ server: "com-notion-mcp", name: "notion" }],
+        personalPool: [{ name: "plugin:suite@test:writing", description: "Write well" }],
+      }),
+    );
+    expectValid(out);
+    expect(out.plugins.map((p) => [p.id, p.granted, p.skills])).toEqual([
+      [
+        "person:plugin:suite@test",
+        false,
+        [{ name: "writing", description: "Write well", kind: "unbound" }],
+      ],
+      // Nothing of it needs a grant, so it acts here.
+      ["person:plugin:notes@test", true, [{ name: "notes", kind: "unbound" }]],
     ]);
   });
 

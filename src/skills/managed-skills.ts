@@ -42,6 +42,15 @@ export function managedSkillSource(address: string, skill: string): string {
   return `${MANAGED_SKILL_SOURCE_PREFIX}${address}:${skill}`;
 }
 
+/**
+ * The name an unbound managed skill loads under in its owner's skill pool
+ * (ADR-0068): `plugin:<address>:<skill>`, so no two plugins' skills shadow
+ * each other or an authored skill.
+ */
+export function managedPoolSkillName(address: string, skill: string): string {
+  return `plugin:${address}:${skill}`;
+}
+
 /** The plugin address a provenance source names, when it is a managed skill's. */
 export function managedSkillPlugin(source: string | undefined): string | null {
   if (!source?.startsWith(MANAGED_SKILL_SOURCE_PREFIX)) return null;
@@ -177,7 +186,7 @@ export function removeManagedSkill(args: {
 
 /**
  * Every unbound managed skill in `pluginSkillsDir`, for the owner's skill pool:
- * read-only (`provided`), named `plugin:<address>:<skill>`.
+ * read-only (`provided`), named by `managedPoolSkillName`.
  */
 export function loadManagedPoolSkills(pluginSkillsDir: string): Skill[] {
   if (!existsSync(pluginSkillsDir)) return [];
@@ -206,7 +215,7 @@ function readPoolSkill(path: string): Skill | null {
   if (!skill || !address) return null;
   skill.manifest = {
     ...skill.manifest,
-    name: `plugin:${address}:${skill.manifest.name}`,
+    name: managedPoolSkillName(address, skill.manifest.name),
     scope: "provided",
   };
   return skill;

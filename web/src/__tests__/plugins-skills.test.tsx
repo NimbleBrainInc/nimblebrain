@@ -463,7 +463,27 @@ describe("Skills page", () => {
         displayName: "Granola",
         owner: { kind: "person" },
         granted: false,
-        skills: [{ name: "granola-notes", kind: "overlay", serverName: "granola" }],
+        skills: [
+          { name: "granola-notes", kind: "overlay", serverName: "granola" },
+          // Bound to no server: it goes where its owner does, on here or not.
+          { name: "meeting-recaps", kind: "unbound" },
+        ],
+      }),
+      // A skill installed on its own: a plugin with no server.
+      plugin({
+        id: "workspace:plugin:house-notes@acme",
+        displayName: "House notes",
+        owner: { kind: "workspace" },
+        address: "house-notes@acme",
+        servers: [],
+        skills: [{ name: "house-notes", kind: "unbound" }],
+      }),
+      plugin({
+        id: "workspace:plugin:suite@acme",
+        displayName: "Suite",
+        owner: { kind: "workspace" },
+        address: "suite@acme",
+        skills: [{ name: "writing", kind: "unbound" }],
       }),
     ];
     listConnectorSkills.mockImplementation(async () => ({
@@ -489,7 +509,7 @@ describe("Skills page", () => {
       [...(group()?.querySelectorAll('[data-testid="plugin-skill-row"]') ?? [])].map((r) =>
         r.getAttribute("data-skill-name"),
       );
-    expect(names()).toEqual(["notion-pages"]);
+    expect(names()).toEqual(["house-notes", "notion-pages", "writing"]);
     const notion = group()!.querySelector('[data-skill-name="notion-pages"]')!;
     const line = (row: Element) =>
       row.querySelector('[data-testid="plugin-skill-line"]')?.textContent;
@@ -499,14 +519,61 @@ describe("Skills page", () => {
       `/w/${SLUG}/plugins/workspace%3Anotion`,
     );
 
+    // A skill bound to no server names its plugin, and opens it.
+    for (const [skill, pluginName, id] of [
+      ["house-notes", "House notes", "workspace:plugin:house-notes@acme"],
+      ["writing", "Suite", "workspace:plugin:suite@acme"],
+    ] as const) {
+      const unbound = group()!.querySelector(`[data-skill-name="${skill}"]`)!;
+      expect(line(unbound)).toBe(pluginName);
+      expect(unbound.querySelector("a")?.getAttribute("href")).toBe(
+        `/w/${SLUG}/plugins/${encodeURIComponent(id)}`,
+      );
+    }
+
     await click(segment(mounted.container, "personal"));
-    // A plugin not on here brings nothing here.
-    expect(names()).toEqual(["slack-threads"]);
+    // A plugin not on here brings only what is bound to none of its servers.
+    expect(names()).toEqual(["meeting-recaps", "slack-threads"]);
+    expect(line(group()!.querySelector('[data-skill-name="meeting-recaps"]')!)).toBe("Granola");
     expect(line(group()!.querySelector('[data-skill-name="slack-threads"]')!)).toBe(
       "When Slack is used",
     );
     // The group is no skill people wrote, so it carries no On here.
     expect(group()!.querySelector('[data-testid="skill-on-here"]')).toBeNull();
+  });
+
+  test("a segment whose only skills came with plugins says nothing is missing, in a search too", async () => {
+    skills = [];
+    plugins = [
+      plugin({
+        id: "workspace:plugin:notes@acme",
+        displayName: "Notes",
+        owner: { kind: "workspace" },
+        address: "notes@acme",
+        servers: [],
+        skills: [{ name: "notes", kind: "unbound" }],
+      }),
+    ];
+    mounted = await mount(`/w/${SLUG}/skills`);
+    const empty = () => mounted!.container.querySelector('[data-testid="list-empty"]');
+    const names = () =>
+      [...mounted!.container.querySelectorAll('[data-testid="plugin-skill-row"]')].map((r) =>
+        r.getAttribute("data-skill-name"),
+      );
+    expect(names()).toEqual(["notes"]);
+    expect(empty()).toBeNull();
+    expect(mounted.container.querySelector('[data-testid="skill-list"]')).toBeNull();
+
+    const input = mounted.container.querySelector<HTMLInputElement>('[data-testid="list-search"]')!;
+    await type(input, "notes");
+    await settle();
+    expect(names()).toEqual(["notes"]);
+    expect(empty()).toBeNull();
+    // Nothing of either kind matches: the page says so.
+    await type(input, "zzz");
+    await settle();
+    expect(names()).toEqual([]);
+    expect(empty()?.textContent).toBe('No skills match "zzz".');
   });
 
   test("with no plugin skills, the group is absent", async () => {

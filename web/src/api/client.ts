@@ -1059,6 +1059,26 @@ export async function uninstallConnector(
 }
 
 /**
+ * Remove a catalog plugin by its address (`uninstall`): everything its record
+ * lists goes, its connections and its skills. For a plugin with no server,
+ * which no connector's uninstall reaches. A workspace plugin is removed in
+ * `workspaceId`; a person's own plugin from their identity.
+ */
+export async function uninstallPlugin(
+  address: string,
+  owner: "workspace" | "person",
+  workspaceId: string,
+): Promise<{ ok: boolean }> {
+  const result = await callTool(
+    "nb",
+    "manage_connectors",
+    { action: "uninstall", address, ...(owner === "person" ? { scope: "identity" } : {}) },
+    { workspaceId },
+  );
+  return unwrapStructured(result, "uninstall");
+}
+
+/**
  * Apply a catalog plugin's update (`update_plugin`): replace what it runs with
  * what its catalog lists now. A workspace plugin is updated in `workspaceId`;
  * a person's own plugin on their identity.
