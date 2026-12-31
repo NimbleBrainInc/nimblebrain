@@ -518,7 +518,7 @@ const DISABLE_BODIES: Record<DisableCause, string> = {
   budget:
     "It used up its token budget. The person who set it up can open it to raise the budget and start it again.",
   consent:
-    "It no longer has permission to run: its tools need approving again, or the person who set it up has left the workspace. The person who set it up can open it to approve its tools and start it again.",
+    "It no longer has permission to run: its tools need approving again, or the person who set it up has left the workspace. The person who set it up can open it to approve its tools and start it again. If they have left, they must be added back to the workspace first.",
   fire_ceiling:
     "Notifications started it more often than its hourly limit allows, which usually means it is setting itself off. The person who set it up can fix that and turn it back on.",
 };

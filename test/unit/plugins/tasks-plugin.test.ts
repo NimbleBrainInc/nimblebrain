@@ -582,6 +582,10 @@ describe("the failure policy", () => {
         }),
       );
       expect(answer.notices[0].id).toMatch(/^task-disabled:/);
+      // An owner who left cannot open the task until they are a member again.
+      expect(answer.notices[0].body).toContain(
+        "If they have left, they must be added back to the workspace first.",
+      );
       expect(JSON.stringify(answer.notices)).not.toContain("Signed");
       const disabled = (await ok("status", { taskId: "signed" })).task;
       expect(disabled.enabled).toBe(false);
