@@ -307,7 +307,7 @@ describe("projectPlugins", () => {
       description: "Notion guidance",
       kind: "overlay",
       serverName: "com-notion-mcp",
-    };
+    } as const;
     expect(skillsOf("workspace:plugin:suite@test")).toEqual([
       notion,
       {
