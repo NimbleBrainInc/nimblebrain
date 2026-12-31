@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.106.0] - 2026-12-31
+
 ### Breaking
 
 - The tasks contract is `ai.nimblebrain.tasks` 1.2: a notice may say what it is about (`resource`) and whose it is (`ownerId`). A tasks plugin other than the built-in one must implement 1.2 to bind ([contract](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/tasks/CONTRACT.md)).
