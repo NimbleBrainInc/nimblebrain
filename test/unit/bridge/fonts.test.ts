@@ -217,6 +217,7 @@ describe("CSP permits the origin the faces are served from", () => {
       "frame-src",
       "object-src",
       "base-uri",
+      "form-action",
     ]);
   });
 });

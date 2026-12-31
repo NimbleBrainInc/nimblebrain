@@ -140,6 +140,8 @@ export function buildCSP(options?: CreateIframeOptions): string {
     `frame-src ${frameSrc}`,
     "object-src 'none'",
     `base-uri ${baseUri}`,
+    // `default-src` does not cover form targets, and the frame grants `allow-forms`.
+    "form-action 'none'",
   ].join("; ");
 }
 
@@ -224,13 +226,6 @@ export function injectCSP(html: string, policy: string): string {
  */
 export const APP_FRAME_PATH = "/app-frame.html";
 
-/**
- * The policy the shell puts on the frame page before it builds the app's frame. The app's
- * `srcdoc` frame inherits it, so its forms can post nowhere whatever the app declares. It is
- * set here, beside the `allow-forms` grant it makes safe, so the two cannot ship apart.
- */
-const FRAME_PAGE_CSP = "form-action 'none'";
-
 /** The marker the frame page carries, so a missing page (a 404, a fallback) never hosts an app. */
 const APP_FRAME_MARKER = "data-app-frame";
 
@@ -307,9 +302,8 @@ export function onAppMessage(
  *   silently blocks the download.
  * - allow-forms: Lets a `<form>` work as it does on any page. Without it the browser
  *   drops a submit before validation and before the app's `submit` handler, so Save
- *   and Enter do nothing. It is safe only beside `FRAME_PAGE_CSP`, which refuses the
- *   submission the handler does not cancel: grant both or neither. The rule covers the
- *   app's document, not a page the app navigates its own frame to.
+ *   and Enter do nothing. It is safe only beside `form-action 'none'` in `buildCSP`,
+ *   which refuses the submission the handler does not cancel: grant both or neither.
  *
  * Deliberately NOT granted:
  * - allow-same-origin: App HTML is third-party (connector / remote-MCP-server
@@ -347,6 +341,8 @@ export function createAppIframe(
   // Inject CSP derived from server-declared `_meta.ui.csp` (or strict
   // defaults when the app doesn't opt in).
   const csp = buildCSP(options);
+  // The frame page carries the policy (below). It replaces an app's own here too, so the
+  // host's wrapper script and styles run in the app's document.
   const securedHtml = injectCSP(themedHtml, csp);
 
   const iframe = document.createElement("iframe");
@@ -387,9 +383,12 @@ export function createAppIframe(
       for (const handler of nested.handlers) handler(event);
     });
 
+    // The app's `srcdoc` frame inherits the policy of the page that builds it, and the page's
+    // `frame-src` governs where that frame can navigate. Set here, it applies however the
+    // app's markup is written.
     const policy = page.createElement("meta");
     policy.httpEquiv = "Content-Security-Policy";
-    policy.content = FRAME_PAGE_CSP;
+    policy.content = csp;
     page.head.append(policy);
 
     // Built from the frame page's own document, so the app's base URL is that page's.
