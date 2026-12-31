@@ -1,6 +1,5 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { Streamdown } from "streamdown";
-import type { PluginSkill } from "../../_generated/platform-schemas/plugins";
 import { approxTokens } from "../../_generated/skill-tokens";
 import {
   type ConnectorOverlaySkill,
@@ -27,14 +26,6 @@ export interface ConnectorSkillRowData {
   loads: string;
   /** Facts shown under the body: priority, triggers, URI, provenance. */
   details: string[];
-  /** An overlay's provenance: `plugin:<address>:<skill>` for one a plugin installed. */
-  source?: string;
-  /**
-   * Set on a skill its plugin lists that the connection holds no copy of. A
-   * connection holds one overlay per name, so another plugin's skill of the
-   * same name stands in its place. It shows by name, with nothing to read.
-   */
-  absent?: true;
 }
 
 /**
@@ -60,7 +51,6 @@ export function connectorSkillGroups(
         kind: "overlay",
         loads: pluginSkillLoadsText({ overlay: true, toolAffinity: o.toolAffinity }, servers) ?? "",
         details: ["curated overlay", ...(o.source ? [o.source] : [])],
-        ...(o.source ? { source: o.source } : {}),
       }),
     ),
     ...data.published.map(
@@ -108,30 +98,17 @@ type BodyState =
 const rowKey = (row: { server: string; name: string }) => `${row.server}\u0000${row.name}`;
 
 /**
- * A plugin's skills, on its page: the skills the plugin's `servers` put into
+ * A plugin's skills, on its page: every skill the plugin's `servers` put into
  * the agent's context, read-only. They ship with the server, so the only thing
  * to do here is read them. Every read names the workspace it was opened on.
  */
 export function ConnectorSkillsSection({
   workspaceId,
   servers,
-  skills,
-  address,
   hideHeading = false,
 }: {
   workspaceId: string;
   servers: readonly string[];
-  /**
-   * The plugin's skills as its listing names them. Given, only these are
-   * shown: a connection two plugins share holds each one's skills, and a
-   * plugin's page reads its own.
-   */
-  skills?: readonly Pick<PluginSkill, "name" | "kind" | "serverName">[];
-  /**
-   * The plugin's address, when a record names it. Given, a listed overlay is
-   * read only from the copy whose provenance names this plugin.
-   */
-  address?: string | undefined;
   /** Omit the redundant "Skills" heading when rendered inside a tab already titled Skills. */
   hideHeading?: boolean;
 }) {
@@ -158,36 +135,6 @@ export function ConnectorSkillsSection({
       cancelled = true;
     };
   }, [workspaceId, serverKey]);
-
-  const shown = useMemo(() => {
-    if (!groups || !skills || error) return groups;
-    const stored = groups.flatMap((g) => g.skills);
-    // The store keys an overlay by server and name, so the copy under a listed
-    // name is this plugin's only when its provenance names the plugin: the
-    // address is what stands between `plugin:` and the last colon.
-    const own = (row: ConnectorSkillRowData) => {
-      if (row.kind === "published" || !address) return true;
-      const skill = row.source?.slice(row.source.lastIndexOf(":") + 1);
-      return row.source === `plugin:${address}:${skill}`;
-    };
-    return serverKey
-      .split("\u0000")
-      .sort((a, b) => a.localeCompare(b))
-      .map((server) => ({
-        server,
-        skills: skills
-          .filter((s) => s.serverName === server && s.kind !== "unbound")
-          .map((s): ConnectorSkillRowData => {
-            const kind = s.kind === "published" ? "published" : "overlay";
-            const copy = stored.find(
-              (r) => r.server === server && r.name === s.name && r.kind === kind && own(r),
-            );
-            return copy ?? { server, name: s.name, kind, loads: "", details: [], absent: true };
-          })
-          .sort((a, b) => a.name.localeCompare(b.name)),
-      }))
-      .filter((g) => g.skills.length > 0);
-  }, [groups, skills, address, serverKey, error]);
 
   const openRow = useMemo(
     () => groups?.flatMap((g) => g.skills).find((s) => rowKey(s) === openKey) ?? null,
@@ -217,7 +164,7 @@ export function ConnectorSkillsSection({
     };
   }, [openKey, openRow, workspaceId, needsBody]);
 
-  const multiServer = (shown?.length ?? 0) > 1;
+  const multiServer = (groups?.length ?? 0) > 1;
   const content = (
     <div className="space-y-4">
       {hideHeading && (
@@ -225,14 +172,14 @@ export function ConnectorSkillsSection({
           Read-only guidance this plugin puts into the agent&apos;s context when its tools run.
         </p>
       )}
-      {shown === null && <p className="py-2 text-sm text-muted-foreground">Loading…</p>}
+      {groups === null && <p className="py-2 text-sm text-muted-foreground">Loading…</p>}
       {error && <InlineError message={error} />}
-      {shown !== null && !error && shown.length === 0 && (
+      {groups !== null && !error && groups.length === 0 && (
         <EmptyState message="This plugin brings no skills." />
       )}
-      {shown !== null && shown.length > 0 && (
+      {groups !== null && groups.length > 0 && (
         <div className="space-y-5">
-          {shown.map((group) => (
+          {groups.map((group) => (
             <div key={group.server}>
               {multiServer && (
                 <h4 className="pb-2 font-mono text-2xs font-medium text-muted-foreground">
@@ -285,9 +232,6 @@ function ConnectorSkillRow({
   onToggle: () => void;
 }) {
   const bodyId = useId();
-  if (row.absent) {
-    return <li className="py-3 text-sm font-medium leading-snug text-foreground">{row.name}</li>;
-  }
   return (
     <li>
       <button
