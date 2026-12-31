@@ -1,5 +1,6 @@
 import { type Static, Type } from "@sinclair/typebox";
 import { StringEnum } from "./_shared.ts";
+import { SkillLoading } from "./skills.ts";
 
 // The plugin listing: `nb__manage_connectors` `list_plugins` (ADR-0068,
 // ADR-0069 "Every listing says whose it is"). A client shows a plugin from these
@@ -61,11 +62,26 @@ export const PluginSkill = Type.Object({
    *   delivered on that server's first tool call.
    * - `published`: a skill one of its servers publishes.
    * - `unbound`: a managed skill bound to no server. It loads as its owner's
-   *   skills do, under the name `plugin:<address>:<name>`.
+   *   skills do, under the name in `loadsAs` (`plugin:<address>:<name>`).
    */
   kind: StringEnum(["overlay", "published", "unbound"] as const),
   /** The server the skill is bound to. Absent for an `unbound` skill. */
   serverName: Type.Optional(Type.String()),
+  // The fields below are an `unbound` skill's, read from its file in its
+  // owner's skill pool: what `skills__list` reports of it, so a client shows
+  // when it loads and reads it without a second listing or a rule of its own.
+  // All are absent for a bound skill (`list_bound_skills` and
+  // `read_bound_skill` have those) and for one whose file is not in the pool.
+  /** What `skills__read` takes to read it: the `id` `skills__list` gives it. */
+  id: Type.Optional(Type.String()),
+  /** The name it loads under, as the skill catalog and `nb__use_skill` name it. */
+  loadsAs: Type.Optional(Type.String()),
+  /** How it reaches the model, by the rule every skill listing uses. */
+  loading: Type.Optional(SkillLoading),
+  /** The tool patterns it is bound to, when `loading` is `tool_affinity`. */
+  toolAffinity: Type.Optional(Type.Array(Type.String())),
+  /** The phrases that load it, when it has any. */
+  triggers: Type.Optional(Type.Array(Type.String())),
 });
 export type PluginSkill = Static<typeof PluginSkill>;
 

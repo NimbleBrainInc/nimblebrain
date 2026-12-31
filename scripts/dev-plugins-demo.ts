@@ -28,6 +28,7 @@ import { loadConfig } from "../src/cli/config.ts";
 import { readCatalogEntries, validateCatalog } from "../src/connectors/catalog/read.ts";
 import { log } from "../src/observability/log.ts";
 import { aiCatalogFromServers, ConnectorListError } from "./lib/connector-list-to-ai-catalog.ts";
+import { catalogPluginEntries, DEMO_PUBLISHER } from "./lib/plugins-demo/catalog-plugins.ts";
 import { MOCK_SERVERS } from "./lib/plugins-demo/fixtures.ts";
 import {
   deliveryCatalogServers,
@@ -46,7 +47,8 @@ const LISTING_DIR = join(ENV_DIR, "listing");
 /**
  * Write the demo catalog's servers as the bare-connector listing at `dir`,
  * with an entry for each running mock that offers deliveries
- * (`deliveryCatalogServers`), at its URL in `fleet`.
+ * (`deliveryCatalogServers`), at its URL in `fleet`, and one for each plugin
+ * the seed records as installed from the catalog (`catalogPluginEntries`).
  */
 export function writeDemoListing(fleet: Pick<MockFleet, "urls">, dir: string = LISTING_DIR): void {
   mkdirSync(dir, { recursive: true });
@@ -55,8 +57,9 @@ export function writeDemoListing(fleet: Pick<MockFleet, "urls">, dir: string = L
   const listed = readCatalogEntries(CATALOG_DIR).entries.map((e) => e.detail);
   const doc = aiCatalogFromServers(
     [...listed, ...deliveryCatalogServers(MOCK_SERVERS, fleet.urls)],
-    { publisher: "plugins-demo.example" },
+    { publisher: DEMO_PUBLISHER },
   );
+  (doc.entries as unknown[]).push(...catalogPluginEntries(listed));
   writeFileSync(join(dir, "ai-catalog.json"), `${JSON.stringify(doc, null, 2)}\n`);
 }
 
@@ -95,7 +98,7 @@ async function main(): Promise<void> {
     log.info(`[plugins-demo]   ${ws.name} (${ws.id}): ${JSON.stringify(ws.plugins)}`);
   }
   log.info(
-    `[plugins-demo]   ${summary.personal} personal plugins; skills ${JSON.stringify(summary.skills)}`,
+    `[plugins-demo]   ${summary.personal} personal plugins; ${summary.catalogPlugins} installed from the catalog; skills ${JSON.stringify(summary.skills)}`,
   );
   log.info(
     `[plugins-demo]   ${summary.tasks} scheduled tasks; Scheduled page: http://localhost:${ports.web}/w/${(summary.workspaces[0]?.id ?? "").replace(/^ws_/, "")}/tasks`,

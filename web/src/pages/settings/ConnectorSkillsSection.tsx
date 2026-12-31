@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Streamdown } from "streamdown";
 import { approxTokens } from "../../_generated/skill-tokens";
 import {
@@ -98,6 +98,56 @@ type BodyState =
 const rowKey = (row: { server: string; name: string }) => `${row.server}\u0000${row.name}`;
 
 /**
+ * One open row among `rows` and its body, read when the row opens and none is
+ * loaded yet. A read cut short by closing the row, or one that failed, runs
+ * again on the next open; a read that lands after the row closed or the list
+ * unmounted is dropped.
+ */
+export function useSkillBodies<R>(
+  rows: readonly R[] | null,
+  keyOf: (row: R) => string,
+  read: (row: R) => Promise<string>,
+): { openKey: string | null; body: BodyState | undefined; toggle: (key: string) => void } {
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const [bodies, setBodies] = useState<Record<string, BodyState>>({});
+  // The caller's functions are new each render; the read uses the latest.
+  const fns = useRef({ keyOf, read });
+  fns.current = { keyOf, read };
+
+  const openRow = useMemo(
+    () => rows?.find((r) => fns.current.keyOf(r) === openKey) ?? null,
+    [rows, openKey],
+  );
+  const needsBody = openKey !== null && bodies[openKey]?.status !== "ok";
+
+  useEffect(() => {
+    if (!openRow || !openKey || !needsBody) return;
+    let cancelled = false;
+    const key = openKey;
+    setBodies((prev) => ({ ...prev, [key]: { status: "loading" } }));
+    fns.current
+      .read(openRow)
+      .then((body) => {
+        if (!cancelled) setBodies((prev) => ({ ...prev, [key]: { status: "ok", body } }));
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        const message = err instanceof Error ? err.message : "Failed to read the skill.";
+        setBodies((prev) => ({ ...prev, [key]: { status: "error", message } }));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [openKey, openRow, needsBody]);
+
+  return {
+    openKey,
+    body: openKey ? bodies[openKey] : undefined,
+    toggle: (key) => setOpenKey((prev) => (prev === key ? null : key)),
+  };
+}
+
+/**
  * A plugin's skills, on its page: every skill the plugin's `servers` put into
  * the agent's context, read-only. They ship with the server, so the only thing
  * to do here is read them. Every read names the workspace it was opened on.
@@ -115,8 +165,6 @@ export function ConnectorSkillsSection({
   const serverKey = servers.join("\u0000");
   const [groups, setGroups] = useState<ReturnType<typeof connectorSkillGroups> | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [openKey, setOpenKey] = useState<string | null>(null);
-  const [bodies, setBodies] = useState<Record<string, BodyState>>({});
 
   useEffect(() => {
     let cancelled = false;
@@ -136,33 +184,10 @@ export function ConnectorSkillsSection({
     };
   }, [workspaceId, serverKey]);
 
-  const openRow = useMemo(
-    () => groups?.flatMap((g) => g.skills).find((s) => rowKey(s) === openKey) ?? null,
-    [groups, openKey],
+  const rows = useMemo(() => groups?.flatMap((g) => g.skills) ?? null, [groups]);
+  const { openKey, body, toggle } = useSkillBodies(rows, rowKey, (row) =>
+    readConnectorSkill(workspaceId, row.server, row.name).then((read) => read.body),
   );
-  const needsBody = openKey !== null && bodies[openKey]?.status !== "ok";
-
-  // Fetch a body when its row opens and none is loaded yet. A read cut short
-  // by closing the row, or one that failed, runs again on the next open; a
-  // read that lands after the row closed or the section unmounted is dropped.
-  useEffect(() => {
-    if (!openRow || !openKey || !needsBody) return;
-    let cancelled = false;
-    const key = openKey;
-    setBodies((prev) => ({ ...prev, [key]: { status: "loading" } }));
-    readConnectorSkill(workspaceId, openRow.server, openRow.name)
-      .then(({ body }) => {
-        if (!cancelled) setBodies((prev) => ({ ...prev, [key]: { status: "ok", body } }));
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        const message = err instanceof Error ? err.message : "Failed to read the skill.";
-        setBodies((prev) => ({ ...prev, [key]: { status: "error", message } }));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [openKey, openRow, workspaceId, needsBody]);
 
   const multiServer = (groups?.length ?? 0) > 1;
   const content = (
@@ -190,12 +215,12 @@ export function ConnectorSkillsSection({
                 {group.skills.map((row) => {
                   const key = rowKey(row);
                   return (
-                    <ConnectorSkillRow
+                    <SkillReadRow
                       key={key}
                       row={row}
                       expanded={openKey === key}
-                      body={openKey === key ? bodies[key] : undefined}
-                      onToggle={() => setOpenKey((prev) => (prev === key ? null : key))}
+                      body={openKey === key ? body : undefined}
+                      onToggle={() => toggle(key)}
                     />
                   );
                 })}
@@ -220,20 +245,26 @@ export function ConnectorSkillsSection({
   );
 }
 
-function ConnectorSkillRow({
+/**
+ * One read-only skill: its name, description and when it loads, opening to its
+ * body as the model receives it, with its token cost and `details`.
+ */
+export function SkillReadRow({
   row,
   expanded,
   body,
   onToggle,
+  testId,
 }: {
-  row: ConnectorSkillRowData;
+  row: Pick<ConnectorSkillRowData, "name" | "description" | "loads" | "details">;
   expanded: boolean;
   body: BodyState | undefined;
   onToggle: () => void;
+  testId?: string;
 }) {
   const bodyId = useId();
   return (
-    <li>
+    <li data-testid={testId} data-skill-name={row.name}>
       <button
         type="button"
         onClick={onToggle}

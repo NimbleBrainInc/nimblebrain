@@ -1,14 +1,17 @@
 /**
  * The Plugins page demo's seed (`scripts/lib/plugins-demo/`): seeded twice into
  * one workdir, then booted, the runtime lists every plugin in the state the
- * fixtures name, with nothing duplicated, offers the mock's delivery, and
- * serves the scheduled tasks with their runs' delivery outcomes.
+ * fixtures name, with nothing duplicated, lists the plugins installed from its
+ * catalog with skills that say when they load and can be read, offers the
+ * mock's delivery, and serves the scheduled tasks with their runs' delivery
+ * outcomes.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { join } from "node:path";
 import { writeDemoListing } from "../../scripts/dev-plugins-demo.ts";
 import {
+  CATALOG_PLUGINS,
   DEMO_TASKS,
   DEMO_WORKSPACES,
   MOCK_SERVERS,
@@ -19,6 +22,7 @@ import { type SeedSummary, seedPluginsDemo } from "../../scripts/lib/plugins-dem
 import type { ToolCallResponse } from "../../src/api/schemas/responses.ts";
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
 import type { PluginsListOutput } from "../../src/platform/schemas/plugins.ts";
+import type { SkillDetail, SkillsListOutput } from "../../src/platform/schemas/skills.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
 import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
@@ -133,7 +137,8 @@ describe("the plugins demo seed", () => {
   it("lists the personal plugins, signed in and granted as the fixture names", async () => {
     const support = summary.workspaces.find((w) => w.name === "Acme Support");
     const { plugins } = await listPlugins(support?.id ?? "");
-    const personal = plugins.filter((p) => p.owner.kind === "person");
+    // A personal connector each; the skill installed on its own has no server.
+    const personal = plugins.filter((p) => p.owner.kind === "person" && p.servers.length > 0);
     expect(personal).toHaveLength(PERSONAL_PLUGINS.length);
     const signedIn = personal.filter((p) => p.servers[0]?.status === "ready").length;
     expect(signedIn).toBe(PERSONAL_PLUGINS.filter((p) => p.connected).length);
@@ -155,6 +160,91 @@ describe("the plugins demo seed", () => {
     expect(helpdesk?.servers[0]?.account).toEqual({ email: "support@acme.example" });
     const billing = plugins.find((p) => p.id === "workspace:billing-desk");
     expect(billing?.servers[0]?.account).toBeNull();
+  });
+});
+
+describe("the plugins installed from the catalog", () => {
+  const supportId = () => summary.workspaces.find((w) => w.name === "Acme Support")?.id ?? "";
+  const fixture = (name: string) => {
+    const found = CATALOG_PLUGINS.find((p) => p.name === name);
+    if (!found) throw new Error(`no catalog plugin fixture named ${name}`);
+    return found;
+  };
+
+  it("records each once, installed and current, however often the seed runs", async () => {
+    expect(summary.catalogPlugins).toBe(CATALOG_PLUGINS.length);
+    const { plugins } = await listPlugins(supportId());
+    const seeded = CATALOG_PLUGINS.map((p) => `${p.name}@plugins-demo`);
+    const recorded = plugins.filter((p) => p.address && seeded.includes(p.address));
+    expect(recorded.map((p) => p.id).sort()).toEqual([
+      "person:plugin:meeting-recaps@plugins-demo",
+      "workspace:plugin:asana-playbooks@plugins-demo",
+    ]);
+    // Its catalog lists each at the digest its record is pinned to.
+    for (const p of recorded) {
+      expect([p.id, p.noLongerOffered, p.updateAvailable]).toEqual([p.id, undefined, undefined]);
+    }
+  });
+
+  it("lists a skill installed on its own as a plugin with no server, saying when it loads", async () => {
+    const { plugins } = await listPlugins(supportId());
+    const recaps = plugins.find((p) => p.id === "person:plugin:meeting-recaps@plugins-demo");
+    const skill = fixture("meeting-recaps").skills[0];
+    expect(recaps).toMatchObject({
+      displayName: "Meeting recaps",
+      owner: { kind: "person" },
+      granted: true,
+      servers: [],
+    });
+    expect(recaps?.skills).toEqual([
+      {
+        name: "meeting-recaps",
+        description: skill?.description,
+        kind: "unbound",
+        id: join(
+          workDir,
+          "users",
+          "usr_default",
+          "plugin-skills",
+          "meeting-recaps@plugins-demo",
+          "meeting-recaps.md",
+        ),
+        loadsAs: "plugin:meeting-recaps@plugins-demo:meeting-recaps",
+        loading: { mechanism: "trigger" },
+        triggers: skill?.triggers,
+      },
+    ]);
+  });
+
+  it("lists a plugin with a server and its unbound skills beside its connection", async () => {
+    const { plugins } = await listPlugins(supportId());
+    const asana = plugins.find((p) => p.id === "workspace:plugin:asana-playbooks@plugins-demo");
+    // One connection is the plugin to the person, so it shows as itself.
+    expect(asana?.displayName).toBe("Asana");
+    expect(asana?.servers.map((s) => [s.serverName, s.status])).toEqual([
+      ["com-asana-mcp", "not_connected"],
+    ]);
+    expect(
+      asana?.skills.map((s) => [s.name, s.kind, s.loading?.mechanism, s.toolAffinity]),
+    ).toEqual([
+      ["ticket-to-task", "unbound", "tool_affinity", ["helpdesk__get_ticket"]],
+      ["handoff-notes", "unbound", "on_request", undefined],
+    ]);
+  });
+
+  it("reads each skill's body by the id its listing gives, which is the one skills__list reports", async () => {
+    const { plugins } = await listPlugins(supportId());
+    const listed = plugins.flatMap((p) => p.skills).filter((s) => s.kind === "unbound");
+    expect(listed).toHaveLength(CATALOG_PLUGINS.flatMap((p) => p.skills).length);
+    const all = await callAs<SkillsListOutput>(supportId(), "skills", "list", {});
+    for (const skill of listed) {
+      const body = CATALOG_PLUGINS.flatMap((p) => p.skills).find((s) => s.name === skill.name);
+      const read = await callAs<SkillDetail>(supportId(), "skills", "read", { id: skill.id });
+      expect(read.content).toContain(body?.body ?? "no such fixture");
+      // The listing repeats what the skill listing says of the same file.
+      const same = all.skills.find((s) => s.name === skill.loadsAs);
+      expect([same?.id, same?.loading]).toEqual([skill.id, skill.loading]);
+    }
   });
 });
 

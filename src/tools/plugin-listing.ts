@@ -16,6 +16,7 @@ import {
   isUpdate,
   pluginNameOf,
 } from "../plugins/installed/record.ts";
+import type { SkillLoadingMechanism } from "../skills/loading.ts";
 import { managedPoolSkillName } from "../skills/managed-skills.ts";
 
 /**
@@ -71,6 +72,12 @@ export interface PoolSkillFacts {
   /** The name it loads under: `managedPoolSkillName(address, skill)`. */
   name: string;
   description?: string;
+  /** Its file: the id `skills__list` gives it and `skills__read` takes. */
+  id?: string;
+  /** How it reaches the model (`resolveLoadingMechanism` of its manifest). */
+  mechanism: SkillLoadingMechanism;
+  toolAffinity?: readonly string[];
+  triggers?: readonly string[];
 }
 
 /** How a listing entry shows an installed plugin, by its address, when its catalog still lists it. */
@@ -289,9 +296,21 @@ function unboundSkill(
   skill: InstalledPluginSkill,
   pool: readonly PoolSkillFacts[] | undefined,
 ): PluginSkill {
-  const name = managedPoolSkillName(record.address, skill.name);
-  const description = pool?.find((s) => s.name === name)?.description;
-  return { name: skill.name, ...(description ? { description } : {}), kind: "unbound" };
+  const loadsAs = managedPoolSkillName(record.address, skill.name);
+  const held = pool?.find((s) => s.name === loadsAs);
+  // A record's skill with no file in the pool loads nowhere, so it is named
+  // and nothing says how it loads or where to read it.
+  if (!held) return { name: skill.name, kind: "unbound" };
+  return {
+    name: skill.name,
+    ...(held.description ? { description: held.description } : {}),
+    kind: "unbound",
+    ...(held.id ? { id: held.id } : {}),
+    loadsAs,
+    loading: { mechanism: held.mechanism },
+    ...(held.toolAffinity?.length ? { toolAffinity: [...held.toolAffinity] } : {}),
+    ...(held.triggers?.length ? { triggers: [...held.triggers] } : {}),
+  };
 }
 
 /**

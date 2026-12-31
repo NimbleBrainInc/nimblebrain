@@ -466,7 +466,8 @@ describe("Skills page", () => {
         skills: [
           { name: "granola-notes", kind: "overlay", serverName: "granola" },
           // Bound to no server: it goes where its owner does, on here or not.
-          { name: "meeting-recaps", kind: "unbound" },
+          // It loads when the agent asks, the default a list does not spell out.
+          { name: "meeting-recaps", kind: "unbound", loading: { mechanism: "on_request" } },
         ],
       }),
       // A skill installed on its own: a plugin with no server.
@@ -476,14 +477,32 @@ describe("Skills page", () => {
         owner: { kind: "workspace" },
         address: "house-notes@acme",
         servers: [],
-        skills: [{ name: "house-notes", kind: "unbound" }],
+        skills: [
+          {
+            name: "house-notes",
+            kind: "unbound",
+            loading: { mechanism: "trigger" },
+            triggers: ["take notes"],
+          },
+        ],
       }),
       plugin({
         id: "workspace:plugin:suite@acme",
         displayName: "Suite",
         owner: { kind: "workspace" },
         address: "suite@acme",
-        skills: [{ name: "writing", kind: "unbound" }],
+        skills: [
+          // Its tool patterns are its own, so they may reach another plugin's tools.
+          {
+            name: "writing",
+            kind: "unbound",
+            loading: { mechanism: "tool_affinity" },
+            toolAffinity: ["notion__*"],
+          },
+          { name: "tone", kind: "unbound", loading: { mechanism: "always" } },
+          // Its file is not in its owner's pool: the listing says nothing of how it loads.
+          { name: "stray", kind: "unbound" },
+        ],
       }),
     ];
     listConnectorSkills.mockImplementation(async () => ({
@@ -509,7 +528,7 @@ describe("Skills page", () => {
       [...(group()?.querySelectorAll('[data-testid="plugin-skill-row"]') ?? [])].map((r) =>
         r.getAttribute("data-skill-name"),
       );
-    expect(names()).toEqual(["house-notes", "notion-pages", "writing"]);
+    expect(names()).toEqual(["house-notes", "notion-pages", "stray", "tone", "writing"]);
     const notion = group()!.querySelector('[data-skill-name="notion-pages"]')!;
     const line = (row: Element) =>
       row.querySelector('[data-testid="plugin-skill-line"]')?.textContent;
@@ -519,13 +538,16 @@ describe("Skills page", () => {
       `/w/${SLUG}/plugins/workspace%3Anotion`,
     );
 
-    // A skill bound to no server names its plugin, and opens it.
-    for (const [skill, pluginName, id] of [
-      ["house-notes", "House notes", "workspace:plugin:house-notes@acme"],
-      ["writing", "Suite", "workspace:plugin:suite@acme"],
+    // A skill bound to no server names its plugin, says when it loads as an
+    // authored skill's row does, from what the listing reports, and opens it.
+    for (const [skill, said, id] of [
+      ["house-notes", 'House notes · On trigger "take notes"', "workspace:plugin:house-notes@acme"],
+      ["writing", "Suite · When Notion is used", "workspace:plugin:suite@acme"],
+      ["tone", "Suite · Always on", "workspace:plugin:suite@acme"],
+      ["stray", "Suite", "workspace:plugin:suite@acme"],
     ] as const) {
       const unbound = group()!.querySelector(`[data-skill-name="${skill}"]`)!;
-      expect(line(unbound)).toBe(pluginName);
+      expect(line(unbound)).toBe(said);
       expect(unbound.querySelector("a")?.getAttribute("href")).toBe(
         `/w/${SLUG}/plugins/${encodeURIComponent(id)}`,
       );
@@ -574,6 +596,38 @@ describe("Skills page", () => {
     await settle();
     expect(names()).toEqual([]);
     expect(empty()?.textContent).toBe('No skills match "zzz".');
+  });
+
+  test("a segment counts what its plugins bring, and the page opens on the one that has something", async () => {
+    skills = [];
+    plugins = [
+      plugin({
+        id: "person:plugin:notes@acme",
+        displayName: "Notes",
+        owner: { kind: "person" },
+        address: "notes@acme",
+        servers: [],
+        skills: [{ name: "notes", kind: "unbound", loading: { mechanism: "on_request" } }],
+      }),
+      // Not on here: its server's skill does not reach this workspace.
+      plugin({
+        id: "person:slack",
+        displayName: "Slack",
+        owner: { kind: "person" },
+        granted: false,
+        skills: [{ name: "slack-threads", kind: "published", serverName: "slack" }],
+      }),
+    ];
+    mounted = await mount(`/w/${SLUG}/skills`);
+    expect(segment(mounted.container, "workspace").textContent).toBe("Workspace0");
+    expect(segment(mounted.container, "personal").textContent).toBe("Personal1");
+    // Only Personal lists anything, so it is the segment shown.
+    expect(segment(mounted.container, "personal").getAttribute("aria-pressed")).toBe("true");
+    expect(
+      [...mounted.container.querySelectorAll('[data-testid="plugin-skill-row"]')].map((r) =>
+        r.getAttribute("data-skill-name"),
+      ),
+    ).toEqual(["notes"]);
   });
 
   test("with no plugin skills, the group is absent", async () => {

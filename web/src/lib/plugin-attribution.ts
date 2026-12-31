@@ -57,12 +57,14 @@ export interface SkillRef {
  *
  * A published skill is identified by its server and name together, because
  * connectors conventionally name guidance for its job (`usage`) and collide.
- * A bare name with no server can only be a curated overlay, which the catalog
- * names plainly.
+ * A skill bound to no server is identified by the name the listing says it
+ * loads under (`loadsAs`). Any other bare name with no server can only be a
+ * curated overlay, which the catalog names plainly.
  */
 export function pluginForSkill(ref: SkillRef, plugins: readonly Plugin[]): Plugin | undefined {
   return plugins.find((p) =>
     p.skills.some((s) => {
+      if (s.loadsAs !== undefined && s.loadsAs === ref.name) return true;
       if (ref.connector) return s.serverName === ref.connector && s.name === ref.name;
       if (ref.name.startsWith(CONNECTOR_SKILL_NAME_PREFIX)) {
         return (

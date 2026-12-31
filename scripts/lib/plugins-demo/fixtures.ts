@@ -1,7 +1,8 @@
 /**
  * What the Plugins page demo (`bun run dev:plugins-demo`) holds: two
  * workspaces, the plugins installed in each and the state each is in, the dev
- * user's personal plugins and where they are granted, the skills at every
+ * user's personal plugins and where they are granted, the plugins installed
+ * from the demo's catalog with the skills they bring, the skills at every
  * scope, one conversation whose tool calls carry plugin labels, and scheduled
  * tasks whose runs delivered, failed to deliver, and were refused, beside a
  * connector that offers a delivery.
@@ -546,6 +547,84 @@ export const PERSONAL_PLUGINS: readonly PersonalPlugin[] = [
   { catalogId: "com.xero/mcp", connected: true, grantedIn: [SALES] },
   { catalogId: "com.pagerduty/mcp", connected: true, grantedIn: [SALES] },
   { catalogId: "com.datadoghq/mcp", connected: false, grantedIn: [SALES] },
+];
+
+// ── Plugins installed from the catalog ─────────────────────────────────
+
+/** The demo catalog's name in its config: every address in it ends `@plugins-demo`. */
+export const DEMO_CATALOG = "plugins-demo";
+
+/** A skill a catalog plugin brings, bound to none of its servers. */
+export interface PluginSkillFixture {
+  name: string;
+  description: string;
+  body: string;
+  triggers?: string[];
+  /** Tool-name globs; they are the skill's own, so they may name any plugin's tools. */
+  toolAffinity?: string[];
+}
+
+/**
+ * A plugin an install from the demo's catalog recorded (ADR-0077): its
+ * installed-plugin record and the managed skills the record names. Its address
+ * is `<name>@plugins-demo`.
+ *
+ * `server` is the one server it brings, by its key in the plugin and its
+ * registry name: a catalog entry its workspace lists among `plugins` above,
+ * whose connection the record takes. With no `server` it is a skill installed
+ * on its own.
+ *
+ * No artifact is published for one. The listing names it at a fictional URL,
+ * so it shows as installed and current, and updating or reinstalling it fails
+ * at the fetch.
+ */
+export interface CatalogPlugin {
+  name: string;
+  title: string;
+  description: string;
+  /** The workspace (by name) it is installed for, or the dev user. */
+  owner: { workspace: string } | "person";
+  server?: { key: string; name: string };
+  skills: PluginSkillFixture[];
+}
+
+export const CATALOG_PLUGINS: readonly CatalogPlugin[] = [
+  // A skill installed on its own: a plugin with no server, the dev user's.
+  {
+    name: "meeting-recaps",
+    title: "Meeting recaps",
+    description: "How to recap a meeting: decisions, owners, and dates",
+    owner: "person",
+    skills: [
+      {
+        name: "meeting-recaps",
+        description: "How to recap a meeting: decisions, owners, and dates",
+        triggers: ["recap the meeting", "meeting recap"],
+        body: "# Meeting recaps\n\nLead with the decisions. Then list each action with its owner and its date. Leave out the discussion.",
+      },
+    ],
+  },
+  // A plugin with a server and skills bound to none of its servers.
+  {
+    name: "asana-playbooks",
+    title: "Asana playbooks",
+    description: "Asana, with the team's playbooks for tickets and handoffs",
+    owner: { workspace: SUPPORT },
+    server: { key: "asana", name: "com.asana/mcp" },
+    skills: [
+      {
+        name: "ticket-to-task",
+        description: "How to turn a support ticket into a task for another team",
+        toolAffinity: ["helpdesk__get_ticket"],
+        body: "# Ticket to task\n\nName the customer and the ticket in the task's title. Copy the steps to reproduce, not the whole thread. Link the ticket.",
+      },
+      {
+        name: "handoff-notes",
+        description: "How to hand a project to another team",
+        body: "# Handoff notes\n\nSay what is done, what is open, and who decides. Give the next date someone is waiting on.",
+      },
+    ],
+  },
 ];
 
 /** The id of the seeded conversation whose tool calls carry plugin labels. */

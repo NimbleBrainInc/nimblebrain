@@ -131,10 +131,14 @@ function SkillsList({ wsId, slug }: { wsId: string; slug: string }) {
     };
   }, [wsId]);
 
+  // The page opens on the segment that has something, counting what plugins
+  // bring, so it is decided once both listings are in.
   const counts = useMemo(
     () =>
-      skills ? buildSkillsModel(skills, [], { segment: "workspace", query: "" }).counts : null,
-    [skills],
+      skills && plugins
+        ? buildSkillsModel(skills, plugins, { segment: "workspace", query: "" }).counts
+        : null,
+    [skills, plugins],
   );
   const segment: Segment = chosenSegment ?? defaultSegment(counts);
   const model = useMemo(
@@ -218,12 +222,14 @@ function SkillsList({ wsId, slug }: { wsId: string; slug: string }) {
                 key={`${row.plugin.id}:${row.skill.serverName ?? ""}:${row.skill.name}`}
                 row={row}
                 to={pluginPath(slug, row.plugin)}
-                line={pluginSkillLine(
-                  row,
+                line={
                   row.skill.serverName
-                    ? loads.get(loadsKey(row.skill.serverName, row.skill.name))
-                    : undefined,
-                )}
+                    ? pluginSkillLine(
+                        row,
+                        loads.get(loadsKey(row.skill.serverName, row.skill.name)),
+                      )
+                    : unboundSkillLine(row, plugins ?? [])
+                }
               />
             ))}
           </div>
@@ -237,12 +243,11 @@ const ROW =
   "relative flex min-h-11 items-center gap-3 border-b border-border/60 py-1.5 last:border-b-0";
 
 /**
- * A plugin's skill's line: its plugin, named once, and when it loads. Its tool
- * patterns can reach only its own server's tools (the runtime prefixes them
- * with the server's name, whatever the plugin's owner), so a tool-bound one
- * loads when its plugin is used, which names the plugin already. An overlay is
- * always tool-bound, listed or not. A skill bound to no server has no entry
- * among the servers' skills, so its line names its plugin alone.
+ * The line of a plugin's skill bound to one of its servers: its plugin, named
+ * once, and when it loads. Its tool patterns can reach only its own server's
+ * tools (the runtime prefixes them with the server's name, whatever the
+ * plugin's owner), so a tool-bound one loads when its plugin is used, which
+ * names the plugin already. An overlay is always tool-bound, listed or not.
  */
 function pluginSkillLine(row: PluginSkillRow, input: SkillMechanismInput | undefined): string {
   const name = row.plugin.displayName;
@@ -252,6 +257,17 @@ function pluginSkillLine(row: PluginSkillRow, input: SkillMechanismInput | undef
   if (toolBound) return whenUsedText([name]);
   const loads = input ? skillLoadsText(input, []) : null;
   return loads ? `${name} · ${loads}` : name;
+}
+
+/**
+ * The line of a plugin's skill bound to none of its servers: its plugin, then
+ * when it loads, as an authored skill's row says it (`skillLoadsText`), from
+ * what the plugin listing reports of it. It loads as its owner's skills do, so
+ * its tool patterns are its own and may reach any plugin's tools.
+ */
+function unboundSkillLine(row: PluginSkillRow, plugins: readonly Plugin[]): string {
+  const loads = skillLoadsText(row.skill, plugins);
+  return loads ? `${row.plugin.displayName} · ${loads}` : row.plugin.displayName;
 }
 
 /**

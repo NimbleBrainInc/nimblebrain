@@ -70,6 +70,7 @@ import type { InstalledPluginRecord, PluginOwner } from "../plugins/installed/re
 import { textContent } from "../run/content-helpers.ts";
 import type { ToolResult } from "../run/types.ts";
 import type { Runtime } from "../runtime/runtime.ts";
+import { resolveLoadingMechanism } from "../skills/loading.ts";
 import { loadManagedPoolSkills, managedSkillRoots } from "../skills/managed-skills.ts";
 import { canonicalJson } from "../util/jcs.ts";
 import { validateAdditionalAuthorizationParams } from "../util/oauth-params.ts";
@@ -875,9 +876,9 @@ async function handleListPlugins(
 }
 
 /**
- * An owner's unbound managed skills as their pool holds them, for the
- * descriptions of the skills `records` name. Not read when no record names a
- * skill.
+ * An owner's unbound managed skills as their pool holds them: what the listing
+ * says of the skills `records` name, by the loading rule `skills__list` uses.
+ * Not read when no record names a skill.
  */
 function poolSkillFacts(
   ctx: ManageConnectorsContext,
@@ -889,6 +890,10 @@ function poolSkillFacts(
   return loadManagedPoolSkills(pluginSkills).map((s) => ({
     name: s.manifest.name,
     ...(s.manifest.description ? { description: s.manifest.description } : {}),
+    ...(s.sourcePath ? { id: s.sourcePath } : {}),
+    mechanism: resolveLoadingMechanism(s.manifest),
+    ...(s.manifest.toolAffinity ? { toolAffinity: s.manifest.toolAffinity } : {}),
+    ...(s.manifest.triggers ? { triggers: s.manifest.triggers } : {}),
   }));
 }
 

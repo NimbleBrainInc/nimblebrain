@@ -69,8 +69,8 @@ Runs the platform from any git worktree against a worktree-local workdir, on alt
 
 `scripts/dev-plugins-demo.ts` starts mock MCP servers, seeds `.environments/plugins-demo/`, and runs `scripts/dev.ts` with the demo catalog (`.environments/plugins-demo/catalog/`, converted into `listing/`) on API / Web ports 27255 / 27254 so plugin/skill pages and chat labels can be QA'd at scale without sign-in. Fixtures live in `scripts/lib/plugins-demo/fixtures.ts`; `test/integration/plugins-demo-seed.test.ts` verifies every state.
 
-- **Dev tooling, not a migration:** runs before every launch, writes only the demo workdir, and goes through the runtime's stores (`WorkspaceStore`, `IdentityConnectorStore`, `PermissionStore`, `McpOAuthRecords`, skill writer, conversation store) idempotently so boot derives each state cleanly.
-- **How each state is produced:** Connected = mock server added by URL; Failed = refusing/503/404 URL; Needs sign-in = catalog row without tokens; Sign-in expired = `auth_lost` flag without tokens; Needs setup = static-auth row without client secret; connected personal plugin holds placeholder tokens (`.example` host).
+- **Dev tooling, not a migration:** runs before every launch, writes only the demo workdir, and goes through the runtime's stores (`WorkspaceStore`, `IdentityConnectorStore`, `PermissionStore`, `McpOAuthRecords`, skill writer, plugin record store, managed-skill writer, conversation store) idempotently so boot derives each state cleanly.
+- **How each state is produced:** Connected = mock server added by URL; Failed = refusing/503/404 URL; Needs sign-in = catalog row without tokens; Sign-in expired = `auth_lost` flag without tokens; Needs setup = static-auth row without client secret; connected personal plugin holds placeholder tokens (`.example` host); Installed from the catalog (a skill on its own, and a plugin with a server and unbound skills) = an installed-plugin record plus its managed skills, listed at a fictional artifact URL.
 - Mock ports are OS-assigned and rewritten each launch. Reset with `git clean -fdX .environments/plugins-demo`.
 
 ## Verification

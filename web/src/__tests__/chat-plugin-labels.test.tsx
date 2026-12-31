@@ -53,7 +53,18 @@ const WORKSPACE_GMAIL: Plugin = {
   skills: [{ name: "drafting", kind: "published", serverName: "gmail" }],
 };
 const PERSONAL_GMAIL = plugin("person", "gmail", "My Gmail");
-const PLUGINS: Plugin[] = [WORKSPACE_GMAIL, PERSONAL_GMAIL];
+/** A skill installed on its own: a plugin with no server, whose skill loads from its owner's pool. */
+const NOTES: Plugin = {
+  id: "workspace:plugin:notes@acme",
+  displayName: "Notes",
+  address: "notes@acme",
+  owner: { kind: "workspace" },
+  granted: true,
+  servers: [],
+  skills: [{ name: "notes", kind: "unbound", loadsAs: "plugin:notes@acme:notes" }],
+  apps: [],
+};
+const PLUGINS: Plugin[] = [WORKSPACE_GMAIL, PERSONAL_GMAIL, NOTES];
 
 function byClass(root: Element, cls: string): Element[] {
   return Array.from(root.getElementsByTagName("*")).filter((el) => el.classList.contains(cls));
@@ -207,6 +218,14 @@ describe("plugin labels on tool calls", () => {
     expect(
       await labelsIn(timeline([call("t1", "nb__use_skill", { name: "connector:gmail:drafting" })])),
     ).toEqual([{ name: "Team Gmail", owner: "workspace", yoursTitle: null }]);
+  });
+
+  test("a call that loads a skill bound to no server is labeled by the name its listing says it loads under", async () => {
+    expect(
+      await labelsIn(timeline([call("t1", "nb__use_skill", { name: "plugin:notes@acme:notes" })])),
+    ).toEqual([{ name: "Notes", owner: "workspace", yoursTitle: null }]);
+    // The skill's own short name is an authored skill's to use.
+    expect(await labelsIn(timeline([call("t1", "nb__use_skill", { name: "notes" })]))).toEqual([]);
   });
 });
 
