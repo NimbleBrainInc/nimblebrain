@@ -224,6 +224,13 @@ export function injectCSP(html: string, policy: string): string {
  */
 export const APP_FRAME_PATH = "/app-frame.html";
 
+/**
+ * The policy the shell puts on the frame page before it builds the app's frame. The app's
+ * `srcdoc` frame inherits it, so its forms can post nowhere whatever the app declares. It is
+ * set here, beside the `allow-forms` grant it makes safe, so the two cannot ship apart.
+ */
+const FRAME_PAGE_CSP = "form-action 'none'";
+
 /** The marker the frame page carries, so a missing page (a 404, a fallback) never hosts an app. */
 const APP_FRAME_MARKER = "data-app-frame";
 
@@ -298,6 +305,11 @@ export function onAppMessage(
  *   Files app's "Download" action, which fetches via the bridge and saves
  *   from a blob: URL). Gesture-gated by the browser; without it Chromium
  *   silently blocks the download.
+ * - allow-forms: Lets a `<form>` work as it does on any page. Without it the browser
+ *   drops a submit before validation and before the app's `submit` handler, so Save
+ *   and Enter do nothing. It is safe only beside `FRAME_PAGE_CSP`, which refuses the
+ *   submission the handler does not cancel: grant both or neither. The rule covers the
+ *   app's document, not a page the app navigates its own frame to.
  *
  * Deliberately NOT granted:
  * - allow-same-origin: App HTML is third-party (connector / remote-MCP-server
@@ -309,7 +321,7 @@ export function onAppMessage(
  *   appWindowOf(iframe)` (not origin), so postMessage still works; a real
  *   per-app origin, if ever needed, comes from the sandbox-proxy pattern in
  *   the TODO below — never from same-origin.
- * - allow-forms, allow-top-navigation.
+ * - allow-top-navigation.
  * - allow-modals: withheld deliberately. A sandboxed app calling native
  *   `<dialog>.showModal()` / `alert()` / `print()` throws here and white-screens
  *   the app — do NOT grant this to "fix" that. App UIs must use a non-modal
@@ -375,6 +387,11 @@ export function createAppIframe(
       for (const handler of nested.handlers) handler(event);
     });
 
+    const policy = page.createElement("meta");
+    policy.httpEquiv = "Content-Security-Policy";
+    policy.content = FRAME_PAGE_CSP;
+    page.head.append(policy);
+
     // Built from the frame page's own document, so the app's base URL is that page's.
     const app = page.createElement("iframe");
     app.sandbox.add(
@@ -382,6 +399,7 @@ export function createAppIframe(
       "allow-popups",
       "allow-popups-to-escape-sandbox",
       "allow-downloads",
+      "allow-forms",
     );
     app.allow = allow;
     app.title = appName;
