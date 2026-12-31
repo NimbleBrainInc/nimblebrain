@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { loadAppFrame } from "../../../test/app-frame";
 import { APP_FRAME_PATH, appWindowOf, buildCSP, createAppIframe, onAppMessage } from "../iframe.ts";
 
@@ -21,14 +21,27 @@ describe("createAppIframe sandbox", () => {
 
   // Without allow-forms the browser drops a submit before the app's handler runs, so
   // Save does nothing. With it, only form-action keeps the form's data in the frame.
-  // The shell puts that rule on the frame page, and the app's frame inherits it.
-  test("grants allow-forms, and refuses every form target on the frame page", () => {
-    const frame = createAppIframe("<p>hi</p>", "test-app");
-    const { app } = loadAppFrame(frame, { postMessage() {} });
-    expect(app.getAttribute("sandbox")?.split(/\s+/)).toContain("allow-forms");
-    const policy = app.ownerDocument.head.querySelector("meta[http-equiv]");
-    expect(policy?.getAttribute("http-equiv")).toBe("Content-Security-Policy");
-    expect(policy?.getAttribute("content")).toBe("form-action 'none'");
+  // The shell puts that rule on the frame page, and the app's frame inherits what is there
+  // when it is attached, so the rule has to come first.
+  test("grants allow-forms only once the frame page refuses every form target", () => {
+    const atAttach: (string | null | undefined)[] = [];
+    const attach = Element.prototype.replaceChildren;
+    const spy = spyOn(Element.prototype, "replaceChildren").mockImplementation(function (
+      this: Element,
+      ...nodes: (Node | string)[]
+    ) {
+      const policy = this.ownerDocument.head.querySelector(
+        'meta[http-equiv="Content-Security-Policy"]',
+      );
+      atAttach.push(policy?.getAttribute("content"));
+      attach.apply(this, nodes);
+    });
+    try {
+      expect(sandboxTokens()).toContain("allow-forms");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(atAttach).toEqual(["form-action 'none'"]);
   });
 });
 
