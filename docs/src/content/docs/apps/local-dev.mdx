@@ -279,13 +279,13 @@ Your app runs inside a sandboxed iframe:
 | JavaScript execution, a form's `submit` handler included | A form posting to a URL (`action`) |
 | `postMessage` to host | Top-level navigation |
 | Opening popups (new tabs) | `alert()` / `confirm()` / `prompt()` |
-| Inline styles and scripts | Nested iframes |
+| Inline styles and scripts | Frames from undeclared external domains |
 
 A `<form>` runs its field validation and your `submit` handler. Call `preventDefault()` there and save through a tool call: a submission the handler does not cancel is refused, whatever its `action`.
 
 Your app's parent window is a small page the host nests the app in, not the web client itself. Post to `window.parent`, as MCP Apps clients do, and expect host messages from it; `window.top` is not the host. The app's base URL and `document.referrer` name that page, so they never reveal what the person has open.
 
-Network requests from the iframe are blocked by default (`connect-src 'none'`), and so is navigating the frame itself to another site; open a link in a new tab instead. Images may load from any `https` site. If your app needs more, declare the domains in the `_meta` of its UI resource:
+Network requests from the iframe are blocked by default (`connect-src 'none'`), and so is navigating the frame itself to another site; open a link in a new tab instead. Images may load from any `https` site. If your app needs more, declare the domains in the `_meta` of the content its UI resource returns from `resources/read`:
 
 ```json
 {
