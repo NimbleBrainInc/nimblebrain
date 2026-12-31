@@ -6,6 +6,7 @@ const INITIALISMS = new Set([
   "csat",
   "css",
   "csv",
+  "db",
   "faq",
   "hr",
   "html",
@@ -28,8 +29,28 @@ const INITIALISMS = new Set([
 ]);
 
 /**
+ * Product names a skill's name spells in lowercase, as their owners write them.
+ * Only those that a capital first letter does not already get right.
+ */
+const PRODUCT_NAMES = new Map([
+  ["github", "GitHub"],
+  ["googlecalendar", "Google Calendar"],
+  ["googledocs", "Google Docs"],
+  ["googledrive", "Google Drive"],
+  ["googlesheets", "Google Sheets"],
+  ["googleslides", "Google Slides"],
+  ["heyreach", "HeyReach"],
+  ["hubspot", "HubSpot"],
+  ["linkedin", "LinkedIn"],
+  ["paypal", "PayPal"],
+  ["posthog", "PostHog"],
+  ["quickbooks", "QuickBooks"],
+  ["whatsapp", "WhatsApp"],
+]);
+
+/**
  * A skill's name as a reader sees it: `meeting-recaps` reads "Meeting recaps",
- * `qa-rubric` "QA rubric".
+ * `qa-rubric` "QA rubric", `github-direct` "GitHub direct".
  *
  * A skill's stored name is an identifier: lowercase words joined by hyphens
  * (`SKILL_NAME_PATTERN`), and it is what links, lookups and tool calls use, so
@@ -48,7 +69,9 @@ export function skillDisplayName(name: string): string {
 }
 
 function asWords(name: string): string {
-  const words = name.split("-").map((w) => (INITIALISMS.has(w) ? w.toUpperCase() : w));
+  const words = name
+    .split("-")
+    .map((w) => PRODUCT_NAMES.get(w) ?? (INITIALISMS.has(w) ? w.toUpperCase() : w));
   const text = words.join(" ");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }

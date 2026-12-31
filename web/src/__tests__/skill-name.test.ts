@@ -9,6 +9,13 @@ describe("skillDisplayName", () => {
     expect(skillDisplayName("usage")).toBe("Usage");
     expect(skillDisplayName("qa-rubric")).toBe("QA rubric");
     expect(skillDisplayName("q3-api-notes")).toBe("Q3 API notes");
+    expect(skillDisplayName("db-query-charts")).toBe("DB query charts");
+  });
+
+  test("writes a product's name as its owner does", () => {
+    expect(skillDisplayName("my_github-mcp:github-direct")).toBe("GitHub direct");
+    expect(skillDisplayName("sync-hubspot-deals")).toBe("Sync HubSpot deals");
+    expect(skillDisplayName("googlecalendar")).toBe("Google Calendar");
   });
 
   test("shows only the skill's own name of one a plugin brings", () => {

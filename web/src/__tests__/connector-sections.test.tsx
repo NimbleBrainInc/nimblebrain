@@ -305,6 +305,21 @@ describe("ConnectorHeader — badge and menu", () => {
     expect(title).toBe("Granola");
   });
 
+  test("on a narrow column its text takes a row of its own, clear of a labelled action", async () => {
+    mounted = await mount(
+      <ConnectorHeader
+        installed={dcrConnector()}
+        canManage={true}
+        onChanged={() => {}}
+        onUninstall={() => {}}
+        actions={<a href="/app">Open app</a>}
+      />,
+    );
+    const text = mounted.container.getElementsByTagName("h1")[0]?.parentElement?.parentElement;
+    expect(text?.className).toContain("@max-[40rem]/main:basis-full");
+    expect(text?.parentElement?.className).toContain("@max-[40rem]/main:flex-wrap");
+  });
+
   test("states the connection on the badge, with the account when one is known", async () => {
     mounted = await mount(
       <ConnectorHeader
