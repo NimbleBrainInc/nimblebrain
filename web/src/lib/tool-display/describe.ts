@@ -12,7 +12,10 @@
 
 import type { ToolCallDisplay, ToolResultForUI } from "../../hooks/chat-store.ts";
 import { stripServerPrefix } from "../format.ts";
+import { skillNamedByCall } from "../plugin-attribution.ts";
 import { requestPluginArg } from "../plugin-request.ts";
+import { nameFromSkillId } from "../skill-display.ts";
+import { skillDisplayName } from "../skill-name.ts";
 import { findRenderer } from "./registry.ts";
 import type { InputField, Tone, ToolDescription } from "./types.ts";
 import { inferVerb, REQUEST_PLUGIN_VERB } from "./verbs.ts";
@@ -68,7 +71,14 @@ function genericDescribe(call: ToolCallDisplay): ToolDescription {
     ? { verb: REQUEST_PLUGIN_VERB, object: "" }
     : inferVerb(name);
   const summary = summarizeInput(call.input);
-  const headSubject = asksForPlugin ? null : extractHeadSubject(call.input);
+  // A call that loads a skill is about that skill, so it reads as the skill's
+  // name does everywhere else; the open row keeps the input as it was sent.
+  const skill = skillNamedByCall(call);
+  const headSubject = asksForPlugin
+    ? null
+    : skill
+      ? skillDisplayName(skill.includes("/") ? nameFromSkillId(skill) : skill)
+      : extractHeadSubject(call.input);
   const input = describeInput(call.input);
   const resultText = extractResultText(call.result);
   const resultJson = extractResultJson(call.result);

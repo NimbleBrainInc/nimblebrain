@@ -8,6 +8,7 @@ import {
   readConnectorSkill,
 } from "../../api/client";
 import { formatTokenCount, pluginSkillLoadsText } from "../../lib/skill-display";
+import { skillDisplayName } from "../../lib/skill-name";
 import { linkSafety, rehypePlugins } from "../../lib/streamdown-config";
 import { cn } from "../../lib/utils";
 import { EmptyState, InlineError, Section } from "./components";
@@ -303,7 +304,7 @@ export function SkillReadRow({
       >
         <span className="min-w-0 flex-1 space-y-1">
           <span className="block text-sm font-medium leading-snug text-foreground group-hover:text-primary transition-colors">
-            {row.name}
+            {skillDisplayName(row.name)}
           </span>
           {row.description && (
             <span className="block text-xs leading-relaxed text-muted-foreground">

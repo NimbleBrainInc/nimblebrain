@@ -622,6 +622,7 @@
   font-weight: 500;
 }
 .plugin-label__name {
+  min-width: 0;
   max-width: 160px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -842,9 +843,13 @@
 
 .ledger-line__verb {
   font-weight: 500;
-  flex-shrink: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ledger-line__meta {
+  flex-shrink: 1000;
   opacity: 0.7;
   font-variant-numeric: tabular-nums;
   overflow: hidden;
@@ -870,12 +875,22 @@
 .ledger-line__row + .ledger-line__row {
   border-top: 1px solid var(--border);
 }
+/* In a narrow column the reason gives way first, then the name: where the
+   skill came from and its cost are never pushed out or drawn over. */
 .ledger-line__row-name {
   color: var(--foreground);
   font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ledger-line__row .plugin-label {
   flex-shrink: 0;
+  max-width: 50%;
 }
 .ledger-line__row-detail {
+  flex-shrink: 1000;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

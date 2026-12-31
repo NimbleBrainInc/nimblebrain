@@ -392,7 +392,7 @@ describe("PluginDetailPage — a workspace plugin", () => {
     // Switching to Skills reads the plugin's own skills for this workspace.
     await click(mounted.container.querySelector('[data-tab="skills"]'));
     expect(listConnectorSkills).toHaveBeenCalledWith(WS_ID);
-    expect(mounted.container.textContent).toContain("usage");
+    expect(mounted.container.textContent).toContain("Usage");
     expect(mounted.container.textContent).not.toContain("triage");
 
     // Switching to Permissions renders the tool permissions table expanded.
@@ -625,7 +625,7 @@ describe("PluginDetailPage — skills bound to no server", () => {
       "Skills for everyone in Helix",
     );
     expect(ownSkills(mounted.container)).toEqual([
-      "notesHow to take notesWhen the agent asks for itRead",
+      "NotesHow to take notesWhen the agent asks for itRead",
     ]);
     expect(mounted.container.textContent).toContain("notes@acme");
     expect(getInstalledConnector).not.toHaveBeenCalled();
@@ -887,7 +887,7 @@ describe("PluginDetailPage — skills bound to no server", () => {
     ];
     personal = [granolaConnector([WS_ID])];
     mounted = await mount(pagePath(GITHUB.id));
-    expect(ownSkills(mounted.container)).toEqual(["writingWrite wellAlways onRead"]);
+    expect(ownSkills(mounted.container)).toEqual(["WritingWrite wellAlways onRead"]);
     // The server's Skills tab counts its own skill only.
     expect(mounted.container.querySelector('[data-tab="skills"]')?.textContent).toBe("Skills1");
     // The plugin's address line closes the page, beneath its skills.

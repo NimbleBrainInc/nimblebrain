@@ -134,7 +134,7 @@ describe("LedgerLine", () => {
     mounted = await mount(ONE);
     const head = mounted.head();
     expect(head.getAttribute("aria-expanded")).toBe("false");
-    expect(head.textContent).toContain("Using docs-guide");
+    expect(head.textContent).toContain("Using Docs guide");
     // The `tool-affinity ` mechanism prefix is stripped for the compact head.
     expect(head.textContent).toContain("matched docs__*");
     expect(head.textContent).not.toContain("tool-affinity matched");
@@ -175,7 +175,7 @@ describe("LedgerLine", () => {
     expect(rows).toHaveLength(2);
 
     // Row 1: a filesystem skill names its tier, verbatim reason kept in title.
-    expect(first(rows[0]!, "ledger-line__row-name")?.textContent).toBe("docs-guide");
+    expect(first(rows[0]!, "ledger-line__row-name")?.textContent).toBe("Docs guide");
     expect(first(rows[0]!, "ledger-scope--workspace")?.textContent).toBe("workspace");
     expect(first(rows[0]!, "ledger-line__row-detail")?.getAttribute("title")).toBe(
       "tool-affinity matched docs__*",
@@ -185,7 +185,7 @@ describe("LedgerLine", () => {
     // Row 2: connector guidance names its publisher, never the word "provided" —
     // connector skills are conventionally named for their job, so the publisher
     // is what tells two of them apart in a list.
-    expect(first(rows[1]!, "ledger-line__row-name")?.textContent).toBe("release-notes");
+    expect(first(rows[1]!, "ledger-line__row-name")?.textContent).toBe("Release notes");
     expect(first(rows[1]!, "ledger-scope--connector")?.textContent).toBe("acme-mcp");
     expect(container.textContent).not.toContain("provided");
 

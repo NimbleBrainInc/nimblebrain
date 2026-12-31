@@ -12,6 +12,7 @@ import { callTool } from "../api/client";
 import { orderedSources, SOURCE_LABEL, sourceDetail } from "../lib/context-sources";
 import { skillsPath } from "../lib/plugins";
 import { formatTokenCount, nameFromSkillId } from "../lib/skill-display";
+import { skillDisplayName } from "../lib/skill-name";
 import { parseToolResponse } from "../lib/tool-response";
 
 /**
@@ -351,7 +352,7 @@ function isNamedFile(l: TracedLayerView): boolean {
 function layerTitle(l: TracedLayerView): string {
   // `TracedLayerView` carries no name, so a file-backed layer is named from its
   // id — through the shared helper, never a local copy of the rule.
-  return isNamedFile(l) ? nameFromSkillId(l.id) : (LAYER_LABEL[l.kind] ?? l.kind);
+  return isNamedFile(l) ? skillDisplayName(nameFromSkillId(l.id)) : (LAYER_LABEL[l.kind] ?? l.kind);
 }
 
 /** Muted descriptor under a named skill (its kind); empty for structural layers. */

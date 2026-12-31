@@ -65,6 +65,7 @@ import {
 } from "../lib/plugins";
 import { secretHeaderFieldsFrom } from "../lib/secret-headers";
 import { skillLoadsText } from "../lib/skill-display";
+import { skillDisplayName } from "../lib/skill-name";
 import { cn } from "../lib/utils";
 import { toSlug, toWsId } from "../lib/workspace-slug";
 import {
@@ -470,7 +471,7 @@ function PluginOwnSkills({
               data-testid="plugin-own-skill"
               data-skill-name={skill.name}
             >
-              {skill.name}
+              {skillDisplayName(skill.name)}
             </li>
           ),
         )}

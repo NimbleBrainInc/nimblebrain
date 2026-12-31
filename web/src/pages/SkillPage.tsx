@@ -26,6 +26,7 @@ import {
 } from "../lib/authored-skills";
 import { type AuthoredSkillScope, skillPath, skillsPath } from "../lib/plugins";
 import { skillLoadsText } from "../lib/skill-display";
+import { skillDisplayName } from "../lib/skill-name";
 import { linkSafety, rehypePlugins } from "../lib/streamdown-config";
 import { parseToolResponse } from "../lib/tool-response";
 import { cn } from "../lib/utils";
@@ -220,7 +221,7 @@ function SkillDetailView({
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h1 className="truncate font-mono text-xl font-semibold tracking-tight">
-              {skill.name}
+              {skillDisplayName(skill.name)}
             </h1>
             <SkillScopeBadge scope={skill.scope} />
           </div>
@@ -238,7 +239,7 @@ function SkillDetailView({
           onChange={() => void toggle(skill)}
           disabled={!editable || pending}
           disabledNote={editable ? undefined : lockedToggleNote(scope)}
-          label={skill.name}
+          label={skillDisplayName(skill.name)}
         />
       </header>
 

@@ -146,6 +146,16 @@ const SKILL_NAMING_INPUT: Readonly<Record<string, string>> = {
   skills__activate: "id",
 };
 
+/** The skill a call loads or activates, as its input names it, or undefined for any other call. */
+export function skillNamedByCall(call: {
+  name: string;
+  input?: Record<string, unknown>;
+}): string | undefined {
+  const key = SKILL_NAMING_INPUT[call.name];
+  const name = key ? call.input?.[key] : undefined;
+  return typeof name === "string" && name ? name : undefined;
+}
+
 /**
  * The plugin a tool call is attributed to: the plugin the tool comes from; for
  * a call that loads or activates a skill (a kernel tool), the plugin that skill
@@ -158,10 +168,9 @@ export function pluginForCall(
   // A plugin request (a kernel tool) is attributed to the plugin it asks for.
   const requested = requestPluginArg(call);
   if (requested) return personalPluginNamed(plugins, requested);
-  const key = SKILL_NAMING_INPUT[call.name];
-  if (key) {
-    const name = call.input?.[key];
-    return typeof name === "string" && name ? pluginForSkill({ name }, plugins) : undefined;
+  if (call.name in SKILL_NAMING_INPUT) {
+    const name = skillNamedByCall(call);
+    return name ? pluginForSkill({ name }, plugins) : undefined;
   }
   return pluginForTool(call.name, plugins);
 }

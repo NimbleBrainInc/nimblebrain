@@ -11,6 +11,7 @@ import {
   SCOPE_CLASS,
   skillProvenanceLabel,
 } from "../lib/skill-display";
+import { skillDisplayName } from "../lib/skill-name";
 import { toSlug } from "../lib/workspace-slug";
 import { Disclosure } from "./Disclosure";
 import { PluginLabel } from "./PluginLabel";
@@ -40,7 +41,8 @@ export function LedgerLine({ skills }: { skills: SkillsLoadedContext | undefined
   // Skills are managed on the Skills tab of the focused workspace's Plugins page.
   const manageSkillsPath = activeWorkspace ? skillsPath(toSlug(activeWorkspace.id)) : "/";
 
-  const verb = count === 1 ? `Using ${entries[0]!.name}` : `Using ${count} skills`;
+  const verb =
+    count === 1 ? `Using ${skillDisplayName(entries[0]!.name)}` : `Using ${count} skills`;
   // A row that names its publishing server is matched by server and name. A
   // row without one is matched only by the exact name a plugin's listing says
   // its skill loads under: any other is an authored skill, whose bare name
@@ -69,7 +71,9 @@ export function LedgerLine({ skills }: { skills: SkillsLoadedContext | undefined
             const plugin = pluginOf(s);
             return (
               <div key={s.id} className="ledger-line__row">
-                <span className="ledger-line__row-name">{s.name}</span>
+                <span className="ledger-line__row-name" title={s.name}>
+                  {skillDisplayName(s.name)}
+                </span>
                 {/* A skill that comes with a plugin is named by it; any other by its tier. */}
                 {plugin ? (
                   <PluginLabel plugin={plugin} />

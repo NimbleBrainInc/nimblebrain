@@ -1,6 +1,7 @@
 import type { Plugin, PluginSkill } from "../_generated/platform-schemas/plugins";
 import type { AuthoredSkill } from "./authored-skills";
 import { isActionableUpdate, pluginAccount } from "./plugins";
+import { skillDisplayName } from "./skill-name";
 
 /**
  * The models behind the two tabs of Plugins, Connectors and Skills: what each
@@ -187,12 +188,15 @@ export function buildSkillsModel(
 
   const rows = skills
     .filter((s) => skillSegment(s) === opts.segment)
-    .filter((s) => matches(`${s.name} ${s.description ?? ""}`, terms))
+    .filter((s) => matches(`${s.name} ${skillDisplayName(s.name)} ${s.description ?? ""}`, terms))
     .sort((a, b) => byName(a.name, b.name));
   const fromPlugins = brought
     .filter(({ plugin }) => pluginSegment(plugin) === opts.segment)
     .filter(({ skill, plugin }) =>
-      matches(`${skill.name} ${skill.description ?? ""} ${plugin.displayName}`, terms),
+      matches(
+        `${skill.name} ${skillDisplayName(skill.name)} ${skill.description ?? ""} ${plugin.displayName}`,
+        terms,
+      ),
     )
     .sort((a, b) => byName(a.skill.name, b.skill.name));
   return { counts, rows, fromPlugins };
