@@ -641,11 +641,12 @@ describe("plugin install", () => {
       expect(existsSync(skill)).toBe(false);
     }, 30_000);
 
-    for (const [goes, stays] of [
-      ["new", "old"],
-      ["old", "new"],
+    for (const [goes, stays, gone] of [
+      ["new", "old", false],
+      ["old", "new", false],
+      ["new", "old", true],
     ] as const) {
-      test(`${owner}: two plugins bind one skill name to a shared connection; removing ${goes} leaves ${stays}'s`, async () => {
+      test(`${owner}: two plugins bind one skill name to a shared connection; removing ${goes} leaves ${stays}'s${gone ? ", from its cached artifact" : ""}`, async () => {
         const plugin = (name: string) =>
           publish(
             name,
@@ -656,7 +657,7 @@ describe("plugin install", () => {
             }),
           );
         writeListing([plugin("old"), plugin("new")]);
-        const { wsId, call } = await boot();
+        const { rt, wsId, call } = await boot();
         const scope = owner === "identity" ? { scope: "identity" } : {};
         for (const address of ["old@test", "new@test"]) {
           expect((await call({ action: "install", address, ...scope })).isError).toBe(false);
@@ -668,6 +669,13 @@ describe("plugin install", () => {
             s.body.trim(),
           );
         expect(guides()).toEqual(["From new."]);
+        if (gone) {
+          // No listing names either plugin, and neither artifact can be fetched:
+          // only the copy cached at the installed digest is left.
+          writeListing([]);
+          await rt.getCatalogListings().refresh();
+          objects.clear();
+        }
 
         const remove = (name: string) =>
           call({ action: "uninstall", address: `${name}@test`, ...scope });
