@@ -20,12 +20,13 @@ const erroredMsg: ChatMessage = {
   error: "This response was interrupted and never finished.",
 };
 
-function retryButton(container: HTMLElement): HTMLButtonElement | null {
+function button(container: HTMLElement, label: string): HTMLButtonElement | null {
   for (const b of Array.from(container.getElementsByTagName("button"))) {
-    if (b.textContent?.includes("Try again")) return b as HTMLButtonElement;
+    if (b.textContent?.includes(label)) return b as HTMLButtonElement;
   }
   return null;
 }
+const retryButton = (container: HTMLElement) => button(container, "Try again");
 
 describe("MessageList retry affordance", () => {
   it("omits the retry button when no onRetry is supplied", () => {
@@ -145,6 +146,69 @@ describe("MessageList retry affordance", () => {
     );
     expect(container.textContent).toContain("Remove attachments or start a new conversation");
     expect(retryButton(container)).toBeNull();
+  });
+
+  it.each([
+    ["model_unavailable", 'The provider does not serve the model "openai:gpt-5"'],
+    ["agent_model_unavailable", 'Claude Code does not offer model "openai:gpt-5".'],
+  ])("offers a new chat, and no retry, for %s", (errorCode, error) => {
+    let opened = 0;
+    const { container } = render(
+      <MessageList
+        messages={[{ role: "assistant", content: "", error, errorCode }]}
+        isStreaming={false}
+        streamingState={null}
+        displayDetail="balanced"
+        onRetry={() => {}}
+        onNewChat={() => {
+          opened++;
+        }}
+      />,
+    );
+    expect(container.textContent).toContain(error);
+    expect(container.getElementsByTagName("details")).toHaveLength(0);
+    expect(retryButton(container)).toBeNull();
+    button(container, "New chat")?.click();
+    expect(opened).toBe(1);
+  });
+
+  it("offers no new chat for a failure another conversation would meet as well", () => {
+    const { container } = render(
+      <MessageList
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            error: "The model provider has no valid API key.",
+            errorCode: "model_auth_failed",
+          },
+        ]}
+        isStreaming={false}
+        streamingState={null}
+        displayDetail="balanced"
+        onNewChat={() => {}}
+      />,
+    );
+    expect(button(container, "New chat")).toBeNull();
+  });
+
+  it("keeps a captured error in Details when no retry is on offer", () => {
+    const raw = '{"error":{"type":"internal","trace":"at Object.<anonymous>"}}';
+    const { container } = render(
+      <MessageList
+        messages={[{ role: "assistant", content: "", error: raw, errorCode: "engine_error" }]}
+        isStreaming={false}
+        streamingState={null}
+        displayDetail="balanced"
+      />,
+    );
+    const details = container.getElementsByTagName("details");
+    expect(details).toHaveLength(1);
+    expect(details[0]?.textContent).toContain(raw);
+    const outside = (container.textContent ?? "").replace(details[0]?.textContent ?? "", "");
+    expect(outside).toContain("Something went wrong with this response.");
+    expect(outside).not.toContain("trace");
+    expect(outside).not.toContain("try again");
   });
 
   it("offers a retry for a rate-limited model call", () => {

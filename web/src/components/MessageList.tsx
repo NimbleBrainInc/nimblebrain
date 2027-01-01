@@ -173,6 +173,8 @@ interface MessageListProps {
   compact?: boolean;
   /** Called when the user clicks "Try again" on an errored message. */
   onRetry?: () => void;
+  /** Called when the user clicks "New chat" on a turn the conversation's own model failed. */
+  onNewChat?: () => void;
 }
 
 const BOTTOM_THRESHOLD = 50;
@@ -339,6 +341,14 @@ function StopReasonNotice({ stopReason }: { stopReason: string }) {
 }
 
 /**
+ * Whether the conversation's own model is what failed. A conversation keeps its
+ * model for life, so the way on is a new one.
+ */
+function newChatHelps(msg: ChatMessage): boolean {
+  return msg.errorCode === "model_unavailable" || msg.errorCode === "agent_model_unavailable";
+}
+
+/**
  * Whether resending the turn could succeed. A missing or rejected model key, a
  * coding agent's CLI signed out of its subscription, or a budget the
  * installation cannot hold, fails the same way until someone fixes
@@ -347,26 +357,35 @@ function StopReasonNotice({ stopReason }: { stopReason: string }) {
  */
 function retryCanSucceed(msg: ChatMessage): boolean {
   return (
+    !newChatHelps(msg) &&
     msg.errorCode !== "model_auth_failed" &&
     msg.errorCode !== "model_request_too_large" &&
     msg.errorCode !== "agent_signed_out" &&
-    msg.errorCode !== "agent_model_unavailable" &&
     msg.errorCode !== "budget_needs_gateway" &&
     msg.errorCode !== "budget_needs_grants"
   );
 }
 
 /**
- * Inline error notice with an optional retry button and a collapsible detail.
+ * Inline error notice with an optional action and a collapsible detail.
  *
- * Without `onRetry` the generic headline would tell the user to try again next
- * to no button to do it with, and the message explaining the state would sit
- * one click deep in `Details`, monospaced like a raw error string. So when
- * there is no retry to offer, `error` IS the headline — it is a written
- * explanation in that case, not a stack trace — and `Details` drops out rather
- * than repeating it.
+ * With no retry to offer, a written explanation IS the headline: the generic
+ * one would tell the reader to try again next to no button to do it with. A
+ * captured error (`isCaptured`, the code `engine_error`) is a string nobody
+ * wrote for a reader, so it stays in `Details` either way.
  */
-function ErrorNotice({ error, onRetry }: { error: string; onRetry?: () => void }) {
+function ErrorNotice({
+  error,
+  isCaptured,
+  onRetry,
+  onNewChat,
+}: {
+  error: string;
+  isCaptured: boolean;
+  onRetry?: () => void;
+  onNewChat?: () => void;
+}) {
+  const headline = isCaptured ? "Something went wrong with this response." : error;
   return (
     <div className="px-3 py-2.5 rounded-sm bg-destructive/10 border border-destructive/20 text-sm">
       <div className="flex items-center gap-2">
@@ -374,8 +393,17 @@ function ErrorNotice({ error, onRetry }: { error: string; onRetry?: () => void }
         <span className="flex-1 text-foreground">
           {onRetry
             ? "Something went wrong. You can try again or continue the conversation."
-            : error}
+            : headline}
         </span>
+        {onNewChat && (
+          <button
+            type="button"
+            onClick={onNewChat}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-sm border border-border bg-card hover:bg-muted text-foreground transition-colors shrink-0"
+          >
+            New chat
+          </button>
+        )}
         {onRetry && (
           <button
             type="button"
@@ -387,7 +415,7 @@ function ErrorNotice({ error, onRetry }: { error: string; onRetry?: () => void }
           </button>
         )}
       </div>
-      {onRetry && (
+      {(onRetry || isCaptured) && (
         <details className="mt-1.5 ml-6">
           <summary className="text-xs text-muted-foreground cursor-pointer select-none hover:text-foreground transition-colors">
             Details
@@ -409,6 +437,7 @@ function AssistantMessage({
   streamingState,
   displayDetail,
   onRetry,
+  onNewChat,
 }: {
   msg: ChatMessage;
   /** Equipment to announce, which is NOT simply `msg.skillsLoaded` — a turn
@@ -420,6 +449,7 @@ function AssistantMessage({
   streamingState: StreamingState;
   displayDetail: DisplayDetail;
   onRetry?: () => void;
+  onNewChat?: () => void;
 }) {
   // The newest message is the live one while streaming — it animates and drives
   // the current-message affordances in BlockTimeline.
@@ -466,7 +496,12 @@ function AssistantMessage({
       {msg.stopReason && <StopReasonNotice stopReason={msg.stopReason} />}
       {/* Inline error notice */}
       {msg.error && (
-        <ErrorNotice error={msg.error} onRetry={retryCanSucceed(msg) ? onRetry : undefined} />
+        <ErrorNotice
+          error={msg.error}
+          isCaptured={msg.errorCode === "engine_error"}
+          onRetry={retryCanSucceed(msg) ? onRetry : undefined}
+          onNewChat={newChatHelps(msg) ? onNewChat : undefined}
+        />
       )}
       {/* Inline app views are rendered within their tool block above */}
     </div>
@@ -514,6 +549,7 @@ function MessageItem({
   streamingState,
   displayDetail,
   onRetry,
+  onNewChat,
 }: {
   msg: ChatMessage;
   /** Equipment to announce on this row, or absent — see `ledgerChanges`. */
@@ -524,6 +560,7 @@ function MessageItem({
   streamingState: StreamingState;
   displayDetail: DisplayDetail;
   onRetry?: () => void;
+  onNewChat?: () => void;
 }) {
   const contextMatch = msg.role === "user" ? msg.content.match(APP_CONTEXT_RE) : null;
   const contextPrefix = contextMatch ? contextMatch[0].trim() : null;
@@ -566,6 +603,7 @@ function MessageItem({
           streamingState={streamingState}
           displayDetail={displayDetail}
           onRetry={onRetry}
+          onNewChat={onNewChat}
         />
       )}
       <MessageFooter msg={msg} displayContent={displayContent} showTimestamp={showTimestamp} />
@@ -580,6 +618,7 @@ export function MessageList({
   displayDetail,
   compact = false,
   onRetry,
+  onNewChat,
 }: MessageListProps) {
   const { scrollRef, isAtBottom, scrollToBottom } = useSmartScroll(messages);
 
@@ -641,6 +680,7 @@ export function MessageList({
               streamingState={streamingState}
               displayDetail={displayDetail}
               onRetry={onRetry}
+              onNewChat={onNewChat}
             />
           ))}
           {/* Spacer: ensures any message can scroll to the top of the viewport */}

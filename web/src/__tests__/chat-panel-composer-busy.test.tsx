@@ -18,6 +18,12 @@ defineHappyDomErrorClasses();
 /** Makes the workspace's `/chat/start` fail, as a network error on the first send would. */
 let failStart = false;
 
+const DEFAULT_MODEL = "anthropic:claude-sonnet-4-6";
+/** The model a loaded conversation is bound to. */
+let boundModel: string | undefined = DEFAULT_MODEL;
+/** What runs the turns, when it is not the default runtime. */
+let runsOn: RunsOnInfo | undefined;
+
 mock.module("../api/client", () => ({
   ...realClient,
   callTool: mock(async (server: string, tool: string, args?: { id?: string }) => {
@@ -27,6 +33,7 @@ mock.module("../api/client", () => ({
         structuredContent: {
           metadata: {
             id: args?.id ?? "conv_other",
+            model: boundModel,
           },
           messages: [],
         },
@@ -56,6 +63,8 @@ const { chatStore } = await import("../hooks/chat-store");
 
 import type { ChatContextValue } from "../context/ChatContext";
 import type { WorkspaceInfo } from "../context/WorkspaceContext";
+import type { ChatMessage } from "../hooks/chat-store";
+import type { RunsOnInfo } from "../types";
 
 const WS_A: WorkspaceInfo = {
   id: "ws_00079598e311c160",
@@ -68,6 +77,7 @@ const WS_A: WorkspaceInfo = {
 let container: HTMLDivElement;
 let root: ReturnType<typeof ReactDOMClient.createRoot>;
 let sent: Array<{ text: string }>;
+let newChats: number;
 /** The provider's live value, for driving New chat and Recent the way the shell does. */
 let chat: ChatContextValue;
 
@@ -76,7 +86,7 @@ function ChatProbe() {
   return null;
 }
 
-async function render(isStreaming: boolean): Promise<void> {
+async function render(isStreaming: boolean, messages: ChatMessage[] = []): Promise<void> {
   await act(async () => {
     root.render(
       React.createElement(
@@ -87,19 +97,25 @@ async function render(isStreaming: boolean): Promise<void> {
           initialActiveId: "ws_00079598e311c160",
           children: React.createElement(ChatProvider, {
             currentUserId: "u1",
-            initialConfig: { configuredProviders: ["anthropic"] },
+            initialConfig: {
+              configuredProviders: ["anthropic"],
+              newConversationModel: DEFAULT_MODEL,
+              runsOn,
+            },
             children: React.createElement(
               React.Fragment,
               null,
               React.createElement(ChatProbe),
               React.createElement(ChatPanel, {
-                messages: [],
+                messages,
                 isStreaming,
                 error: null,
                 sendMessage: async (text: string) => {
                   sent.push({ text });
                 },
-                newConversation: () => {},
+                newConversation: () => {
+                  newChats++;
+                },
               }),
             ),
           }),
@@ -109,11 +125,11 @@ async function render(isStreaming: boolean): Promise<void> {
   });
 }
 
-async function mountPanel(isStreaming: boolean): Promise<void> {
+async function mountPanel(isStreaming: boolean, messages: ChatMessage[] = []): Promise<void> {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = ReactDOMClient.createRoot(container);
-  await render(isStreaming);
+  await render(isStreaming, messages);
 }
 
 function textarea(): HTMLTextAreaElement {
@@ -148,7 +164,10 @@ async function pressEnter(): Promise<void> {
 beforeEach(() => {
   chatStore.reset();
   sent = [];
+  newChats = 0;
   failStart = false;
+  boundModel = DEFAULT_MODEL;
+  runsOn = undefined;
 });
 
 afterEach(() => {
@@ -174,6 +193,53 @@ describe("the composer during a turn", () => {
     await type("go");
     await pressEnter();
     expect(sent).toEqual([{ text: "go" }]);
+  });
+});
+
+describe("a chat whose model cannot run", () => {
+  const failed: ChatMessage[] = [
+    { role: "user", content: "hello" },
+    { role: "assistant", content: "", error: "It cannot run.", errorCode: "model_unavailable" },
+  ];
+  const offered = () =>
+    Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "New chat" && !b.getAttribute("aria-label"),
+    );
+
+  test("opens a new chat from the message", async () => {
+    boundModel = "openai:gpt-5";
+    await mountPanel(false, failed);
+    await act(async () => chat.loadConversation("conv_other"));
+    await act(async () => offered()?.click());
+    expect(newChats).toBe(1);
+  });
+
+  test("offers none when a new chat would open on the same model", async () => {
+    await mountPanel(false, failed);
+    await act(async () => chat.loadConversation("conv_other"));
+    expect(offered()).toBeUndefined();
+  });
+
+  test("offers none for a chat with no recorded model, which runs on the default", async () => {
+    boundModel = undefined;
+    await mountPanel(false, failed);
+    await act(async () => chat.loadConversation("conv_other"));
+    expect(offered()).toBeUndefined();
+  });
+
+  test("offers none on a runtime that brings its own model to every chat", async () => {
+    boundModel = "openai:gpt-5";
+    runsOn = { id: "codex", title: "Codex", reachable: true };
+    await mountPanel(false, failed);
+    await act(async () => chat.loadConversation("conv_other"));
+    expect(offered()).toBeUndefined();
+  });
+
+  test("offers none while a reply runs, as the header's own button does not", async () => {
+    boundModel = "openai:gpt-5";
+    await mountPanel(true, [...failed, { role: "user", content: "again" }]);
+    await act(async () => chat.loadConversation("conv_other"));
+    expect(offered()).toBeUndefined();
   });
 });
 
