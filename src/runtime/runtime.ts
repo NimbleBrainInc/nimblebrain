@@ -2427,7 +2427,13 @@ export class Runtime {
       // Inside the RUN's context even though it outlives the run: the call
       // bills this conversation, and the context carries that attribution and
       // the workspace's `models.fast` override, which decides the model.
-      onEstablished: () => this.maybeGenerateTitle(conversation, request, store),
+      // Its store carries no signal: stopping the turn must not stop its reads.
+      onEstablished: () =>
+        this.maybeGenerateTitle(
+          conversation,
+          request,
+          this.workspaceConversationStore(convWsId, ownerId),
+        ),
     });
 
     // The store records the turn's events as the engine emits them, without
@@ -3847,8 +3853,11 @@ export class Runtime {
         llmMs,
       });
     })
-      .then(async (title) => {
-        await store.update(conversation.id, { title });
+      .then(async (generated) => {
+        // The agent may have named the conversation during the turn; that name stands.
+        const named = (await store.load(conversation.id))?.title;
+        if (!named) await store.update(conversation.id, { title: generated });
+        const title = named || generated;
         this.defaultEvents.emit({
           type: "conversation.title",
           data: { conversationId: conversation.id, title, ownerId: conversation.ownerId },
