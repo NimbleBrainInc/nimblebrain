@@ -67,6 +67,7 @@ import type { CatalogPolicy } from "../config/catalogs.ts";
 import { projectServerDetailToCatalogListing } from "../connectors/catalog/projection.ts";
 import type { ServerDetail } from "../connectors/catalog/server-detail.ts";
 import type { CatalogListing } from "../connectors/catalog/types.ts";
+import { catalogIdFor } from "../connectors/runtime/in-band-auth-errors.ts";
 import { serverNameFromRef } from "../connectors/runtime/paths.ts";
 import type { ConnectorRef } from "../connectors/runtime/types.ts";
 import { IdentityConnectorStore } from "../identity/connector-store.ts";
@@ -172,10 +173,18 @@ function ownerFields(owner: PluginOwner): Record<string, unknown> {
  * Re-derive live workspace connector UI placements after a plugin record
  * changes, so `instance.ui`, `PlacementRegistry`, and open web shells
  * (`placements.changed`) reflect the new record immediately without a restart.
+ * The catalog id usage is recorded under follows it too: a connection kept
+ * across two spellings of its server's name now belongs to the other one.
  */
 async function reconcileWorkspaceUi(runtime: Runtime, owner: PluginOwner): Promise<void> {
   if (owner.kind !== "workspace") return;
   try {
+    for (const instance of runtime.getLifecycle().getInstances()) {
+      if (instance.wsId !== owner.wsId || !instance.ref?.installedBy) continue;
+      // None also means the catalog could not be read, so the last id stays.
+      const catalogId = await catalogIdFor(instance.ref, owner);
+      if (catalogId) instance.catalogId = catalogId;
+    }
     await runtime.reconcileCatalogUi(owner.wsId);
   } catch (err) {
     log.warn("[plugins] workspace UI reconcile failed", {

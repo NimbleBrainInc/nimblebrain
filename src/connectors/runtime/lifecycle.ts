@@ -2343,7 +2343,8 @@ export class ConnectorLifecycleManager {
    * undefined when it is custom or not here. A workspace connector's comes
    * from its instance, which exists from install, before any source starts; a
    * personal connector's from its running source. Synchronous: both were
-   * decided when the connector was seeded or its source built.
+   * decided before the call, when the connector was seeded, its workspace's
+   * plugin records last changed, or its source was built.
    */
   connectorCatalogId(owner: ConnectorRecordsOwner, serverName: string): string | undefined {
     if ("workspaceId" in owner) {

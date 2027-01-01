@@ -1573,6 +1573,10 @@ describe("plugin install", () => {
       writeListing([spelled("new", "com.acme/git_hub", NEXT_URL)]);
       await rt.getCatalogListings().refresh();
       expect((await call({ action: "install", address: "new@test" })).isError).toBe(false);
+      // What usage is recorded under.
+      const catalogId = () =>
+        rt.getLifecycle().connectorCatalogId({ workspaceId: wsId }, "com-acme-git-hub");
+      expect(catalogId()).toBe("com.acme/git-hub");
 
       const removed = await call({ action: "uninstall", address: "old@test" });
       expect(removed.structuredContent).toMatchObject({
@@ -1581,6 +1585,7 @@ describe("plugin install", () => {
         reconnectedConnectors: ["com-acme-git-hub"],
       });
       expect((await workspace(rt, wsId)).connectors.map((c) => c.url)).toEqual([NEXT_URL]);
+      expect(catalogId()).toBe("com.acme/git_hub");
     }, 30_000);
 
     test("an update that only respells its server's name keeps the connection and its sign-in", async () => {
@@ -1602,6 +1607,9 @@ describe("plugin install", () => {
       });
       expect((await workspace(rt, wsId)).connectors).toHaveLength(1);
       expect(await tokens.has("tokens")).toBe(true);
+      const lifecycle = rt.getLifecycle();
+      const catalogId = lifecycle.connectorCatalogId({ workspaceId: wsId }, "com-acme-git-hub");
+      expect(catalogId).toBe("com.acme/git_hub");
     }, 30_000);
   });
 
