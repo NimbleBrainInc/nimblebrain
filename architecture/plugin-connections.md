@@ -2,7 +2,8 @@
 
 A server connects once per owner, however many installed plugins name it
 ([ADR-0077](../adr/0077-everything-installed-from-a-catalog-is-a-plugin-and-its-record-says-what-it-owns.md),
-*Several catalogs side by side*). Its settings are those of one plugin, its supplier: the first record
+*Several catalogs side by side*). Two registry names that make one server name, such as
+`com.acme/git-hub` and `com.acme/git_hub`, name one connection. Its settings are those of one plugin, its supplier: the first record
 naming the server, in install order. The code is `src/tools/plugin-install.ts` (who supplies, and when
 a connection moves) and `src/tools/connector-tools.ts` (how it moves).
 
@@ -33,6 +34,6 @@ already matches its catalog, so it offers no update.
   connection's audience and scope are never on the ref, and a retry finds the ref moved and the source
   gone. It is not in `reconnectedConnectors`; a start that fails reads `dead`, which a recovery clears.
 - **It never stops a removal.** Settings that cannot be applied (no OAuth client set up, a broker on
-  one side) leave the connection as it was, and the result carries a `warning`.
+  one side) leave the connection as it was. The result carries a `warning`, and it is logged.
 - **It asks no install permission.** The workspace's connector allow-list governs what may be
   installed, and both plugins already are.

@@ -542,6 +542,22 @@ interface HandOver {
 }
 
 /**
+ * `record`'s connector for connection `serverName`. By connection, as every
+ * comparison between records is: two registry names can share one.
+ */
+function connectorFor(
+  record: InstalledPluginRecord,
+  serverName: string,
+): InstalledPluginRecord["connectors"][number] | undefined {
+  return record.connectors.find((c) => connectionOf(c) === serverName);
+}
+
+/** Whether one of `records` uses connection `serverName`. */
+function usesConnection(records: readonly InstalledPluginRecord[], serverName: string): boolean {
+  return records.some((r) => connectorFor(r, serverName) !== undefined);
+}
+
+/**
  * The next plugin to supply the connection to server `name` once `record` no
  * longer does, with its server record; null when `record` did not supply it,
  * no other plugin names it, or no plugin created it (`createdBy`), which makes
@@ -555,7 +571,7 @@ function nextSupplier(
 ): { address: string; server: ServerDetail } | null {
   if (!createdBy) return null;
   const naming = records.flatMap((r) => {
-    const server = r.connectors.find((c) => c.name === name)?.server;
+    const server = connectorFor(r, connectionOf({ name }))?.server;
     return server ? [{ address: r.address, server }] : [];
   });
   const supplied = naming[0]?.address === record.address || createdBy === record.address;
@@ -598,6 +614,15 @@ async function handOver(
     if (moved.reconnected) reconnected.push(serverName);
     if (moved.start) starts.push(moved.start);
     if (moved.refused) {
+      // Logged too: a removal the required reconcile makes has nobody to read its result.
+      log.warn("[plugins] a shared connection keeps the removed plugin's settings", {
+        ...ownerFields(owner),
+        ...(owner.kind === "person" ? { userId: owner.userId } : {}),
+        serverName,
+        from: record.address,
+        to: next.address,
+        reason: moved.refused,
+      });
       warnings.push(
         `${serverName} keeps the settings ${record.address} gave it, because those of ${next.address} could not be applied: ${moved.refused} Remove ${next.address} and install it again to use its settings.`,
       );
@@ -627,7 +652,7 @@ async function releaseConnections(
   const reports: ToolResult[] = [];
   for (const name of names) {
     const serverName = connectionOf({ name });
-    if (others.some((r) => r.connectors.some((c) => c.name === name))) {
+    if (usesConnection(others, serverName)) {
       kept.push(serverName);
       continue;
     }
@@ -788,9 +813,10 @@ async function updatePluginNow(
   // moves a connection only where that is itself (or nobody yet). Its current
   // record says what the connection was set up from until the new one lands.
   const suppliesIt = (name: string) => {
-    const supplier = records.find((r) => r.connectors.some((c) => c.name === name));
+    const serverName = connectionOf({ name });
+    const supplier = records.find((r) => connectorFor(r, serverName));
     if (supplier && supplier !== record) return { reconfigure: false };
-    const was = record.connectors.find((c) => c.name === name);
+    const was = connectorFor(record, serverName);
     const previous = was ? projectServerDetailToCatalogListing(was.server) : null;
     return { reconfigure: true, ...(previous ? { previous } : {}) };
   };
@@ -798,7 +824,7 @@ async function updatePluginNow(
   if ("isError" in connected) return connected;
   const dropped = record.connectors
     .map((c) => c.name)
-    .filter((name) => !contents.servers.some((s) => s.name === name));
+    .filter((name) => !contents.servers.some((s) => connectionOf(s) === connectionOf({ name })));
   // An update ends no grant (ADR-0069), and the release ends a dropped connection's.
   if (contents.servers.length === 0) await carryGrantsToAddress(ctx.runtime, owner, record);
   const handed = await handOver(ctx, owner, record, dropped, records);

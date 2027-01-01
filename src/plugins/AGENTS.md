@@ -80,8 +80,8 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   ([`architecture/plugin-connections.md`](../../architecture/plugin-connections.md)). An update moves
   only the connections its plugin supplies. When a supplier is removed, or drops the server, the
   connection moves to the next plugin naming it (`handOver` in `src/tools/plugin-install.ts`).
-  Either way credentials go before new settings are stored, and it signs in again
-  (`reconnectedConnectors`). A brokered connection is left alone.
+  Credentials go before new settings are stored; it signs in again
+  (`reconnectedConnectors`), or restarts if it needs none. A brokered one stays.
 - **Existing installs are adopted at boot, before any connector starts** (`src/tools/plugin-adopt.ts`,
   called from `Runtime.start` through `adoptExistingInstalls`, under the owner's lifecycle lock). A
   connector qualifies only when it carries no `installedBy` and no `addedBy: "owner"`, carries
