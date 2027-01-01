@@ -156,6 +156,27 @@ Use [GitHub Issues](https://github.com/NimbleBrainInc/nimblebrain/issues). Inclu
 - Steps to reproduce
 - Bun version (`bun --version`) and OS
 
+Do not open an issue for a security vulnerability. Follow [SECURITY.md](SECURITY.md) instead.
+
+### How we prioritize
+
+A new issue starts with the `needs-triage` label. A maintainer reads it, then either accepts it
+and gives it a priority, or closes it and says why. If we close yours and you disagree, reply on
+the issue with who is affected and we will look again.
+
+Priority says when we plan to do the work. It is the **Priority** field on the issue:
+
+| Priority | When we do it | Typical reason |
+|---|---|---|
+| `P0` | Now, before anything else | Harm is happening: an outage, or data being lost or leaked |
+| `P1` | Next, before planned work | Someone is blocked with no workaround, or data or security is exposed |
+| `P2` | In its turn | There is a workaround, or it is ordinary planned work |
+| `P3` | When there is room | Worth doing, and nobody is hurt by waiting |
+
+Maintainers set the priority. You can help by saying who is affected, how often it happens, and
+whether you found a workaround. A priority is not a promise of a date, and a `P3` is a good one to
+pick up yourself: comment on the issue first so we can tell you if someone has started.
+
 ## License
 
 By contributing, you agree that your contributions will be licensed under the [Apache License, Version 2.0](LICENSE).
