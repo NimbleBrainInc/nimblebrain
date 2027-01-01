@@ -44,6 +44,7 @@
 
 ### Fixed
 
+- Creating a user under WorkOS adds them to the organization in the role picked and lists them at once, so they can sign in and be added to a workspace; a refusal shows WorkOS's reason ([docs](https://docs.nimblebrain.ai/using/users/#managing-users)).
 - Updating, reinstalling, or uninstalling a workspace plugin immediately reconciles its connectors' live host UI placements and refreshes open web shells without a restart ([#2603](https://github.com/NimbleBrainInc/nimblebrain/issues/2603)).
 - Numbered and bulleted lists in answers, artifacts and skill pages show their numbers, bullets and indents, and quotes show their bar ([#2592](https://github.com/NimbleBrainInc/nimblebrain/issues/2592)).
 
