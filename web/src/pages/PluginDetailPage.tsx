@@ -1144,6 +1144,11 @@ function PersonalPlugin({
   // A plugin is used in a workspace where its servers are granted; Use here and
   // Stop grant and revoke every one of them.
   const grantedIds = [...new Set(mine.flatMap((c) => c.grantedWorkspaces))];
+  // Remove ends the grants of the connections that go; one that stays keeps its own.
+  const leaving = leavingConnections(plugin, plugins);
+  const endingIds = new Set(
+    mine.filter((c) => leaving.includes(c.serverName)).flatMap((c) => c.grantedWorkspaces),
+  );
   const workspaceName = workspaces.find((w) => w.id === wsId)?.name ?? "this workspace";
   const here: WorkspaceRef = { id: wsId, name: workspaceName };
   // Every workspace the person belongs to, this one first, then any it is
@@ -1481,7 +1486,7 @@ function PersonalPlugin({
         open={confirmingRemove}
         onOpenChange={setConfirmingRemove}
         title={`Remove ${name}?`}
-        description={personalRemoveText(plugin, plugins, grantedIds.length)}
+        description={personalRemoveText(plugin, plugins, endingIds.size)}
         confirmLabel="Remove"
         pendingLabel="Removing…"
         destructive

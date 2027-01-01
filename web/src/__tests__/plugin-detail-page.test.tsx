@@ -1423,6 +1423,39 @@ describe("PluginDetailPage — a person's plugin", () => {
       expect(removePersonalConnector).not.toHaveBeenCalled();
     });
 
+    test("a person's Remove counts only the workspaces of the connections that go", async () => {
+      const suite: Plugin = {
+        ...granola(true),
+        address: "suite@acme",
+        servers: [
+          { serverName: "granola", status: "ready", account: null },
+          { serverName: "calendar", status: "ready", account: null },
+        ],
+      };
+      plugins = [
+        suite,
+        { ...granola(true), id: "person:plugin:granola@acme", address: "granola@acme" },
+      ];
+      const removeText = async (calendarGrants: string[]) => {
+        personal = [
+          granolaConnector([WS_ID, OTHER_WS_ID]),
+          { ...granolaConnector(calendarGrants), serverName: "calendar" },
+        ];
+        const page = await mount(pagePath(suite.id));
+        mounted = page;
+        await clickMenuItem(page.container, "Granola", "Remove…");
+        const text = dialog()?.textContent ?? "";
+        page.unmount();
+        mounted = null;
+        return text;
+      };
+      // On only through the connection that stays, so nothing turns off.
+      const none = await removeText([]);
+      expect(none).toContain("granola stays");
+      expect(none).not.toContain("It turns off");
+      expect(await removeText([WS_ID])).toContain("It turns off in the 1 workspace it is on in.");
+    });
+
     test("a workspace plugin's Remove, opened from the connection that stays, names what goes and its credentials", async () => {
       const suite: Plugin = {
         ...GITHUB,
