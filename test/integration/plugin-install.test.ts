@@ -566,6 +566,27 @@ describe("plugin install", () => {
     ]);
   }, 30_000);
 
+  test("two registry names that make one connection share it; uninstalling one plugin keeps it", async () => {
+    const plugin = (name: string, server: string) =>
+      publish(name, pluginZip({ name, servers: { main: { ...NOTION, name: server } } }));
+    writeListing([plugin("old", "com.acme/git-hub")]);
+    const { rt, wsId, call } = await boot();
+    expect((await call({ action: "install", address: "old@test" })).isError).toBe(false);
+    // One listing can't hold both names, so the second replaces the first.
+    writeListing([plugin("new", "com.acme/git_hub")]);
+    await rt.getCatalogListings().refresh();
+    expect((await call({ action: "install", address: "new@test" })).isError).toBe(false);
+
+    const removed = await call({ action: "uninstall", address: "old@test" });
+    expect(removed.structuredContent).toMatchObject({
+      removedConnectors: [],
+      keptConnectors: ["com-acme-git-hub"],
+    });
+    const ws = await workspace(rt, wsId);
+    expect(ws.connectors.map((c) => c.serverName)).toEqual(["com-acme-git-hub"]);
+    expect(ws.plugins?.map((p) => p.address)).toEqual(["new@test"]);
+  }, 30_000);
+
   test("update replaces what the plugin owns when its digest moves, and only then", async () => {
     writeListing([publish("notion", notionPlugin())]);
     const { rt, wsId, call } = await boot();

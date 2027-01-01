@@ -505,7 +505,10 @@ function installedResult(
   };
 }
 
-/** Remove one connection this record lists unless `others` name it; reports what happened. */
+/**
+ * Remove each connection this record lists unless `others` use it; reports what
+ * happened. Compared by connection: two registry names can share one.
+ */
 async function releaseConnections(
   ctx: PluginInstallContext,
   owner: PluginOwner,
@@ -517,7 +520,7 @@ async function releaseConnections(
   const reports: ToolResult[] = [];
   for (const name of names) {
     const serverName = connectionOf({ name });
-    if (others.some((r) => r.connectors.some((c) => c.name === name))) {
+    if (others.some((r) => r.connectors.some((c) => connectionOf(c) === serverName))) {
       kept.push(serverName);
       continue;
     }

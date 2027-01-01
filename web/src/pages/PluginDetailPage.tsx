@@ -40,7 +40,10 @@ import {
   startPluginSignIn,
 } from "../components/connectors/personal-connector";
 import { ToolPermissionsTable } from "../components/connectors/ToolPermissionsTable";
-import { UninstallConnectorDialog } from "../components/connectors/UninstallConnectorDialog";
+import {
+  type PluginRemoval,
+  UninstallConnectorDialog,
+} from "../components/connectors/UninstallConnectorDialog";
 import { WorkspaceSecretsSection } from "../components/connectors/WorkspaceSecretsSection";
 import { useNotice } from "../components/notices";
 import {
@@ -62,8 +65,8 @@ import { useCanWriteActiveWorkspace } from "../hooks/useScopedRole";
 import {
   catalogLine,
   isActionableUpdate,
-  type KeptConnections,
   keptConnections,
+  leavingConnections,
   ownerLine,
   pluginAccount,
   pluginConnected,
@@ -642,6 +645,24 @@ function PluginColophon({ plugin }: { plugin: Plugin }) {
   );
 }
 
+/**
+ * Stop a removal that would take a connection its confirmation does not say
+ * goes. Removing the other plugin that used it emits no event, so a page open
+ * in another tab can still say that it stays. `onStale` reads the new listing.
+ */
+async function checkLeaving(
+  plugin: Plugin,
+  shown: readonly string[],
+  wsId: string,
+  onStale: () => void,
+): Promise<void> {
+  const { plugins } = await listPlugins(wsId);
+  const now = plugins.find((p) => p.id === plugin.id);
+  if (!now || leavingConnections(now, plugins).every((name) => shown.includes(name))) return;
+  onStale();
+  throw new Error("What this removes has changed. Read it again, then confirm.");
+}
+
 // ── A workspace's plugin ────────────────────────────────────────────
 
 type WorkspaceTab = "settings" | "apps" | "skills" | "permissions";
@@ -666,7 +687,17 @@ function WorkspacePlugin({
   const canManage = useCanWriteActiveWorkspace();
   const { workspaces } = useWorkspaceContext();
   const workspaceName = workspaces.find((w) => w.id === wsId)?.name ?? "this workspace";
-  const kept = keptConnections(plugin, plugins);
+  const leaving = leavingConnections(plugin, plugins);
+  const removal: PluginRemoval | undefined = plugin.address
+    ? {
+        address: plugin.address,
+        displayName: plugin.displayName,
+        wsId,
+        leaving,
+        kept: keptConnections(plugin, plugins),
+        check: () => checkLeaving(plugin, leaving, wsId, onChanged),
+      }
+    : undefined;
   // An update reconfigures the connection, so each connector reads itself again.
   const [generation, setGeneration] = useState(0);
 
@@ -689,7 +720,7 @@ function WorkspacePlugin({
           workspaceName={workspaceName}
           hasSkills={plugin.skills.some((s) => s.serverName === server.serverName)}
           removable={plugin.required !== true}
-          kept={kept}
+          removal={removal}
           onUpdated={handleUpdated}
           onRemoved={onRemoved}
         />
@@ -823,7 +854,7 @@ function WorkspaceConnectorView({
   hasSkills,
   hasSettingsPlacement,
   removable,
-  kept,
+  removal,
   error,
   onRefresh,
   onUpdated,
@@ -839,7 +870,7 @@ function WorkspaceConnectorView({
   hasSkills: boolean;
   hasSettingsPlacement: boolean;
   removable: boolean;
-  kept: KeptConnections | null;
+  removal: PluginRemoval | undefined;
   error: string | null;
   onRefresh: () => void;
   onUpdated: () => void;
@@ -935,8 +966,7 @@ function WorkspaceConnectorView({
       {canManage && (
         <UninstallConnectorDialog
           installed={installed}
-          plugin={plugin.address ? { address: plugin.address, wsId } : undefined}
-          kept={kept}
+          plugin={removal}
           open={confirmingUninstall}
           onOpenChange={setConfirmingUninstall}
           onUninstalled={(notice) => {
@@ -959,7 +989,7 @@ function WorkspaceConnector({
   workspaceName,
   hasSkills,
   removable,
-  kept,
+  removal,
   onUpdated,
   onRemoved,
 }: {
@@ -972,7 +1002,7 @@ function WorkspaceConnector({
   workspaceName: string;
   hasSkills: boolean;
   removable: boolean;
-  kept: KeptConnections | null;
+  removal: PluginRemoval | undefined;
   onUpdated: () => void;
   onRemoved: (notice?: OrphanNotice) => void;
 }) {
@@ -1043,7 +1073,7 @@ function WorkspaceConnector({
       hasSkills={hasSkills}
       hasSettingsPlacement={hasSettingsPlacement}
       removable={removable}
-      kept={kept}
+      removal={removal}
       error={error}
       onRefresh={() => void refresh()}
       onUpdated={onUpdated}
@@ -1069,8 +1099,14 @@ function personalRemoveText(plugin: Plugin, plugins: readonly Plugin[], grants: 
  * Remove a person's plugin by its address, which takes everything its record
  * lists. A connector no plugin installed has no address and goes by its name.
  */
-async function removePersonalPlugin(plugin: Plugin, wsId: string): Promise<void> {
+async function removePersonalPlugin(
+  plugin: Plugin,
+  plugins: readonly Plugin[],
+  wsId: string,
+  onStale: () => void,
+): Promise<void> {
   if (plugin.address) {
+    await checkLeaving(plugin, leavingConnections(plugin, plugins), wsId, onStale);
     await uninstallPlugin(plugin.address, "person", wsId);
     return;
   }
@@ -1470,7 +1506,7 @@ function PersonalPlugin({
         pendingLabel="Removing…"
         destructive
         onConfirm={async () => {
-          await removePersonalPlugin(plugin, wsId);
+          await removePersonalPlugin(plugin, plugins, wsId, onChanged);
           setConfirmingRemove(false);
           // Removing an ungranted personal plugin emits no workspace grant or
           // lifecycle event, so refresh the sidebar update count before leaving.

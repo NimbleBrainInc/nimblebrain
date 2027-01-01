@@ -56,8 +56,13 @@ const uninstallPlugin = mock<typeof ApiClient.uninstallPlugin>(async () => {
   return uninstallResult();
 });
 
+const getInstalledConnector = mock<typeof ApiClient.getInstalledConnector>(async () => ({
+  installed: null,
+}));
+
 mock.module("../api/client", () => ({
   ...realClient,
+  getInstalledConnector,
   listWorkspaceSecretKeys,
   uninstallConnector,
   uninstallPlugin,
@@ -72,6 +77,7 @@ const { UninstallConnectorDialog } = await import(
 
 import type * as ApiClient from "../api/client";
 import type { InstalledConnector } from "../api/client";
+import type { PluginRemoval } from "../components/connectors/UninstallConnectorDialog";
 
 const DECLARED: CatalogEntry["secretHeaders"] = {
   "X-Db-Url": { ref: "credential", key: "acme.db_url" },
@@ -168,7 +174,7 @@ async function mount(element: React.ReactElement): Promise<Mounted> {
 /** Mount the dialog already open, the way the Configure page's button leaves it. */
 async function open(
   connector: InstalledConnector,
-  owner: Pick<Parameters<typeof UninstallConnectorDialog>[0], "plugin" | "kept"> = {},
+  owner: Pick<Parameters<typeof UninstallConnectorDialog>[0], "plugin"> = {},
 ): Promise<Mounted> {
   return mount(
     <UninstallConnectorDialog
@@ -324,7 +330,14 @@ describe("UninstallConnectorDialog — deciding", () => {
 });
 
 describe("UninstallConnectorDialog — a plugin's connector", () => {
-  const plugin = { address: "db-query@acme", wsId: "ws_1" };
+  const plugin: PluginRemoval = {
+    address: "db-query@acme",
+    displayName: "Acme DB Query",
+    wsId: "ws_1",
+    leaving: ["com-acme-db-query"],
+    kept: null,
+    check: async () => {},
+  };
 
   test("it is removed by the plugin's address, and a stranded key is still reported", async () => {
     uninstallResult = async () => ({
@@ -345,12 +358,28 @@ describe("UninstallConnectorDialog — a plugin's connector", () => {
   test("a connection that stays names no credential as deleted", async () => {
     const note = "Its connection stays, because db@acme uses it too.";
     mounted = await open(installed({ secretHeaders: DECLARED }), {
-      plugin,
-      kept: { serverNames: ["com-acme-db-query"], all: true, note },
+      plugin: {
+        ...plugin,
+        leaving: [],
+        kept: { serverNames: ["com-acme-db-query"], all: true, note },
+      },
     });
     expect(popup()?.textContent).toContain(note);
     expect(popup()?.textContent).not.toContain("acme.db_url");
     expect(listWorkspaceSecretKeys).not.toHaveBeenCalled();
+  });
+
+  test("when another connection that goes can't be read, its credentials are still said to go", async () => {
+    getInstalledConnector.mockImplementationOnce(async () => {
+      throw new Error("unavailable");
+    });
+    mounted = await open(installed({ secretHeaders: DECLARED }), {
+      plugin: { ...plugin, leaving: ["com-acme-db-query", "com-acme-crm"] },
+    });
+    const text = popup()?.textContent ?? "";
+    expect(text).toContain("its connections com-acme-db-query, com-acme-crm.");
+    expect(text).toContain("acme.db_url");
+    expect(text).toContain("Any credentials stored for com-acme-crm will be deleted too.");
   });
 });
 

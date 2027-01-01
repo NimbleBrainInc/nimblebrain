@@ -121,6 +121,12 @@ export function keptConnections(
   };
 }
 
+/** The plugin's connections that go with it: those `keptConnections` does not keep. */
+export function leavingConnections(plugin: Plugin, plugins: readonly Plugin[]): string[] {
+  const kept = keptConnections(plugin, plugins)?.serverNames ?? [];
+  return plugin.servers.map((s) => s.serverName).filter((name) => !kept.includes(name));
+}
+
 /** A skill's scope as it appears in its page's URL: the tiers a person authors in. */
 export type AuthoredSkillScope = "workspace" | "user" | "org";
 

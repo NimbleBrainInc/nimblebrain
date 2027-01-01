@@ -28,6 +28,7 @@ const THIRD_WS_ID = "ws_00c1d2e3f4a5b6c7";
 
 let plugins: Plugin[] = [];
 let personal: PersonalConnector[] = [];
+let storedKeys: { key: string; updatedAt: string }[] = [];
 
 function installed(): InstalledConnector {
   return {
@@ -128,7 +129,7 @@ mock.module("../api/client", () => ({
   updatePlugin,
   listConnectorToolsWithPermissions,
   setConnectorPermissions,
-  listWorkspaceSecretKeys: async () => ({ keys: [] }),
+  listWorkspaceSecretKeys: async () => ({ keys: storedKeys }),
 }));
 
 const ReactDOMClient = await import("react-dom/client");
@@ -194,6 +195,7 @@ afterEach(() => {
 beforeEach(() => {
   plugins = [];
   personal = [];
+  storedKeys = [];
   location = "";
   for (const m of [
     listPlugins,
@@ -1420,6 +1422,68 @@ describe("PluginDetailPage — a person's plugin", () => {
       expect(uninstallPlugin.mock.calls).toEqual([["suite@acme", "person", WS_ID]]);
       expect(removePersonalConnector).not.toHaveBeenCalled();
     });
+
+    test("a workspace plugin's Remove, opened from the connection that stays, names what goes and its credentials", async () => {
+      const suite: Plugin = {
+        ...GITHUB,
+        id: "workspace:plugin:suite@acme",
+        address: "suite@acme",
+        displayName: "Acme Suite",
+        servers: [...GITHUB.servers, { serverName: "db-query", status: "ready", account: null }],
+      };
+      plugins = [suite, { ...GITHUB, id: "workspace:plugin:github@acme", address: "github@acme" }];
+      getInstalledConnector.mockImplementation(async (serverName) => ({
+        installed:
+          serverName === "github"
+            ? installed()
+            : {
+                ...installed(),
+                serverName,
+                displayName: "DB Query",
+                catalog: {
+                  id: "com.acme/db-query",
+                  name: "DB Query",
+                  description: "Read-only queries",
+                  url: "https://mcp.acme.test/mcp",
+                  auth: "provider",
+                  secretHeaders: { "X-Db-Url": { ref: "credential", key: "acme.db_url" } },
+                },
+              },
+      }));
+      storedKeys = [{ key: "acme.db_url", updatedAt: "2026-12-01T00:00:00.000Z" }];
+      mounted = await mount(pagePath(suite.id));
+      await clickMenuItem(mounted.container, "GitHub", "Remove…");
+      const text = dialog()?.textContent ?? "";
+      expect(text).toContain("Remove Acme Suite?");
+      expect(text).toContain(
+        "Removes suite@acme for everyone in this workspace, along with its tool permissions and its connection db-query. github stays, because github@acme uses it too.",
+      );
+      expect(text).toContain("acme.db_url");
+      await click(button(dialog()!, "Remove"));
+      expect(uninstallPlugin.mock.calls).toEqual([["suite@acme", "workspace", WS_ID]]);
+    });
+
+    for (const owner of ["person", "workspace"] as const) {
+      test(`a ${owner}'s stops when the connection it said stays would now go, and says so first`, async () => {
+        const base = owner === "person" ? granola(true) : GITHUB;
+        const old: Plugin = { ...base, id: `${owner}:plugin:old@acme`, address: "old@acme" };
+        plugins = [old, { ...base, id: `${owner}:plugin:new@acme`, address: "new@acme" }];
+        personal = [granolaConnector([])];
+        mounted = await mount(pagePath(old.id));
+        await clickMenuItem(mounted.container, base.displayName, "Remove…");
+        expect(dialog()?.textContent).toContain("Its connection stays");
+
+        // The other plugin is removed in another tab, which emits no event.
+        plugins = [old];
+        await click(button(dialog()!, "Remove"));
+        expect(uninstallPlugin).not.toHaveBeenCalled();
+        expect(dialog()?.textContent).toContain("What this removes has changed.");
+        expect(dialog()?.textContent).not.toContain("stays");
+
+        await click(button(dialog()!, "Remove"));
+        expect(uninstallPlugin.mock.calls).toEqual([["old@acme", owner, WS_ID]]);
+      });
+    }
 
     test("another owner's plugin with the same server shares nothing", async () => {
       const mine: Plugin = { ...granola(true), address: "granola@acme" };
