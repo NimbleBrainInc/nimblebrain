@@ -430,7 +430,8 @@ export interface ConnectorInstance {
     ref?: ConnectorRef;
     /**
      * The id of the catalog entry `ref` is the server of (`bindCatalogEntry`),
-     * decided when the instance is seeded; absent for a custom connector. The
+     * decided when the instance is seeded and again when a plugin record of its
+     * workspace changes; absent for a custom connector. The
      * usage ledger and identified telemetry name the connector by it.
      */
     catalogId?: string;
