@@ -1491,7 +1491,9 @@ export class ConnectorLifecycleManager {
    * OAuth record goes. Nothing is revoked upstream: revocation authenticates as
    * the client that minted the tokens, which may already be replaced. The
    * connection lands in `not_authenticated`, so the next Connect runs
-   * `startAuth` with `ref`.
+   * `startAuth` with `ref`. One that carries its own credential has no sign-in
+   * to wait for: it lands in `dead`, its source gone, until the caller's start
+   * or a recovery brings it up.
    *
    * The caller persists `ref` to the workspace record; run before that write,
    * an interruption never leaves the new settings stored beside the old
@@ -1511,6 +1513,12 @@ export class ConnectorLifecycleManager {
       throw err;
     }
     if (!instance) return;
+    if (connectorHasStaticAuth(ref)) {
+      this.recordConnectionStateChange(serverName, wsId, WORKSPACE_PRINCIPAL_ID, "dead", {
+        lastError: "Its connection settings changed, and it has not started on them yet.",
+      });
+      return;
+    }
     this.recordConnectionStateChange(
       serverName,
       wsId,
@@ -2507,15 +2515,16 @@ export class ConnectorLifecycleManager {
   }
 
   /**
-   * Record that a start made after seeding failed: an install's eager start.
+   * Record that a start made after seeding failed: an install's eager start,
+   * or the start of a connection moved to new settings.
    *
    * The seed records `running` for a connector whose auth is present on the
    * premise that its start succeeded or was never attempted
    * (`seedUrlConnectionState`). An install seeds first and starts after, so a
    * failed start disproves that premise, and the connection becomes `dead` with
-   * the reason, the state a failed boot start is seeded in. Only `running` is
-   * corrected: a connection in any other state (awaiting a sign-in, a
-   * reconnect) is not expected to start, and its own state already says so.
+   * the reason, the state a failed boot start is seeded in. A connection already
+   * `dead` takes the newer reason. One in any other state (awaiting a sign-in,
+   * a reconnect) is not expected to start, and its own state already says so.
    * A source the registry holds established means a later start succeeded, so
    * the connection is left as it is.
    */
@@ -2523,7 +2532,7 @@ export class ConnectorLifecycleManager {
     const connection = this.instances
       .get(`${serverName}|${wsId}`)
       ?.connections?.get(WORKSPACE_PRINCIPAL_ID);
-    if (connection?.state !== "running") return;
+    if (connection?.state !== "running" && connection?.state !== "dead") return;
     if (this.workspaceRegistries().get(wsId)?.hasEstablishedSource(serverName)) return;
     this.recordConnectionStateChange(serverName, wsId, WORKSPACE_PRINCIPAL_ID, "dead", {
       lastError: error,

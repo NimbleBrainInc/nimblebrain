@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Server, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import type { CatalogListing } from "../../src/connectors/catalog/types.ts";
 import type { ConnectorsConfig } from "../../src/connectors/providers/config.ts";
 import { resolveStaticOAuthClient } from "../../src/connectors/runtime/oauth-static-client.ts";
@@ -1324,25 +1325,27 @@ describe("plugin install", () => {
       }, 30_000);
     }
 
-    test("a connection with no sign-in starts on the next plugin's settings", async () => {
-      // Closed ports: the provider spy throws before any request.
-      const minted = (port: number, audience: string): FixtureServer => ({
-        name: NOTION.name,
-        url: `http://127.0.0.1:${port}/mcp`,
-        meta: {
-          auth: "provider",
-          providerAuth: {
-            provider: MINTED_PROVIDER,
-            config: { audience, scope: "mcp:invoke" },
-          },
-        },
+    /** A server reached with a minted credential, on a local port; a closed one unless served. */
+    const minted = (port: number, audience: string): FixtureServer => ({
+      name: NOTION.name,
+      url: `http://127.0.0.1:${port}/mcp`,
+      meta: {
+        auth: "provider",
+        providerAuth: { provider: MINTED_PROVIDER, config: { audience, scope: "mcp:invoke" } },
+      },
+    });
+
+    /** Both plugins installed on minted servers, and what reads the connection's live state. */
+    async function installMinted(first: FixtureServer, second: FixtureServer) {
+      const both = await installBoth("workspace", notion(first), wiki(second), {
+        allowInsecureRemotes: true,
       });
-      const { ref, uninstall } = await installBoth(
-        "workspace",
-        notion(minted(1, "first")),
-        wiki(minted(2, "next")),
-        { allowInsecureRemotes: true },
-      );
+      const instance = () => both.rt.getLifecycle().getInstance(NOTION_SERVER, both.wsId);
+      return { ...both, connection: () => instance()?.connections?.get("_workspace") };
+    }
+
+    /** Remove notion while every minted start fails, and give the audiences it asked for. */
+    async function removeWithFailingStarts(uninstall: (address: string) => Promise<ToolResult>) {
       const audiences: unknown[] = [];
       registerCredentialProvider(MINTED_PROVIDER, {
         credentialFor(_ws, config) {
@@ -1351,16 +1354,139 @@ describe("plugin install", () => {
         },
       });
       try {
-        const removed = await uninstall("notion@test");
-        expect(removed.isError).toBe(false);
-        expect(removed.structuredContent?.warning).toContain("spy: no network");
+        return { removed: await uninstall("notion@test"), audiences: new Set(audiences) };
       } finally {
         registerBuiltinCredentialProviders();
       }
+    }
+
+    test("a connection with no sign-in starts on the next plugin's settings", async () => {
+      const { rt, wsId, ref, uninstall, connection } = await installMinted(
+        minted(1, "first"),
+        minted(2, "next"),
+      );
+      const { removed, audiences } = await removeWithFailingStarts(uninstall);
+      expect(removed.isError).toBe(false);
+      expect(removed.structuredContent?.warning).toContain("spy: no network");
+      // Nobody signs in to it, so nobody is asked to.
+      expect(removed.structuredContent).toMatchObject({ reconnectedConnectors: [] });
+      expect(JSON.stringify(removed.content)).not.toContain("connect again to sign in");
       expect((await ref())?.url).toBe("http://127.0.0.1:2/mcp");
       // Started while the removed plugin's record still answered, it would ask for nothing.
-      expect(new Set(audiences)).toEqual(new Set(["next"]));
+      expect(audiences).toEqual(new Set(["next"]));
+      // The failed start is a failure, which a recovery clears, not a missing sign-in.
+      expect(connection()?.state).toBe("dead");
+      expect(connection()?.lastError).toContain("spy: no network");
+      rt.getLifecycle().recordSourceRecovered(NOTION_SERVER, wsId);
+      expect(connection()?.state).toBe("running");
     }, 30_000);
+
+    test("a connection with no sign-in starts again when only its credential settings differ", async () => {
+      const { ref, uninstall } = await installMinted(minted(1, "first"), minted(1, "next"));
+      const before = await ref();
+      const { removed, audiences } = await removeWithFailingStarts(uninstall);
+      expect(removed.isError).toBe(false);
+      expect(await ref()).toEqual(before);
+      expect(audiences).toEqual(new Set(["next"]));
+    }, 30_000);
+
+    test("a connection with no sign-in and the same settings is not started again", async () => {
+      const { uninstall } = await installMinted(minted(1, "same"), minted(1, "same"));
+      const { removed, audiences } = await removeWithFailingStarts(uninstall);
+      expect(removed.isError).toBe(false);
+      expect(audiences).toEqual(new Set());
+    }, 30_000);
+
+    test("a connection with no sign-in starts when a stopped removal is run again", async () => {
+      const { rt, wsId, uninstall } = await installMinted(minted(1, "first"), minted(2, "next"));
+      const records = rt.getPluginRecords();
+      const original = records.remove;
+      records.remove = async () => {
+        throw new Error("injected: before record removal");
+      };
+      await uninstall("notion@test").catch(() => undefined);
+      records.remove = original;
+      const registry = rt.getRegistryForWorkspace(wsId);
+      expect(registry.hasSource(NOTION_SERVER)).toBe(false);
+
+      const { removed, audiences } = await removeWithFailingStarts(uninstall);
+      expect(removed.isError).toBe(false);
+      expect(audiences).toEqual(new Set(["next"]));
+      // Registered, so the health monitor retries it.
+      expect(registry.hasSource(NOTION_SERVER)).toBe(true);
+    }, 30_000);
+
+    test("a connection with no sign-in that starts reads running", async () => {
+      const mcp = Bun.serve({
+        port: 0,
+        async fetch(req) {
+          const next = new Server({ name: "n", version: "1.0.0" }, { capabilities: { tools: {} } });
+          next.setRequestHandler("tools/list", async () => ({
+            tools: [{ name: "ping", inputSchema: { type: "object" as const } }],
+          }));
+          const transport = new WebStandardStreamableHTTPServerTransport({
+            sessionIdGenerator: undefined,
+          });
+          await next.connect(transport);
+          return transport.handleRequest(req);
+        },
+      });
+      try {
+        const { uninstall, connection } = await installMinted(
+          minted(1, "first"),
+          minted(mcp.port ?? 0, "next"),
+        );
+        registerCredentialProvider(MINTED_PROVIDER, { credentialFor: () => ({}) });
+        const removed = await uninstall("notion@test");
+        expect(removed.structuredContent).toMatchObject({ reconnectedConnectors: [] });
+        expect(removed.structuredContent?.warning).toBeUndefined();
+        expect(connection()?.state).toBe("running");
+      } finally {
+        registerBuiltinCredentialProviders();
+        await mcp.stop(true);
+      }
+    }, 30_000);
+
+    // A broker's session is never rewritten into a direct connection, or the reverse.
+    const BROKERED: FixtureServer = {
+      ...WIKI,
+      meta: { auth: "composio", composio: { toolkit: "notion" } },
+    };
+    for (const { what, stamped, next, warns } of [
+      { what: "the same broker", stamped: true, next: BROKERED, warns: false },
+      { what: "a direct connection and a broker", stamped: false, next: BROKERED, warns: true },
+      { what: "a broker and a direct connection", stamped: true, next: WIKI, warns: true },
+    ]) {
+      test(`${what}: the connection and its sign-in stay${warns ? ", with a warning" : ""}`, async () => {
+        const { rt, wsId, tokens, ref, uninstall } = await installBoth(
+          "workspace",
+          notion(),
+          wiki(next),
+        );
+        if (stamped) {
+          const brokered = { provider: "composio", connectorId: NOTION.name };
+          const { connectors } = await workspace(rt, wsId);
+          const store = rt.getWorkspaceStore();
+          await store.update(wsId, { connectors: connectors.map((c) => ({ ...c, brokered })) });
+        }
+        const before = await ref();
+        const removed = await uninstall("notion@test");
+        expect(removed.isError).toBe(false);
+        expect(removed.structuredContent).toMatchObject({
+          keptConnectors: [NOTION_SERVER],
+          reconnectedConnectors: [],
+        });
+        if (warns) {
+          expect(removed.structuredContent?.warning).toContain("through a different service");
+        } else {
+          expect(removed.structuredContent?.warning).toBeUndefined();
+        }
+        expect(await ref()).toEqual(before);
+        expect(await tokens.has("tokens")).toBe(true);
+        const left = (await workspace(rt, wsId)).plugins?.map((p) => p.address);
+        expect(left).toEqual(["wiki@test"]);
+      }, 30_000);
+    }
 
     test("settings that need an OAuth client nobody set up leave the connection, and say so", async () => {
       const needsClient: FixtureServer = {

@@ -68,6 +68,14 @@ describe("recordInstallStartFailure", () => {
     expect(last?.data).toMatchObject({ state: "dead", lastError: "connect ECONNREFUSED" });
   });
 
+  test("test_alreadyDead_startFailed_takesTheNewReason", () => {
+    lifecycle.recordConnectionStateChange(SERVER, WS, "_workspace", "dead", {
+      lastError: "not started yet",
+    });
+    lifecycle.recordInstallStartFailure(SERVER, WS, "connect ECONNREFUSED");
+    expect(connection()).toMatchObject({ state: "dead", lastError: "connect ECONNREFUSED" });
+  });
+
   test("test_awaitingSignIn_startFailed_keepsItsState", () => {
     lifecycle.recordConnectionStateChange(SERVER, WS, "_workspace", "not_authenticated");
     lifecycle.recordInstallStartFailure(SERVER, WS, "connect ECONNREFUSED");

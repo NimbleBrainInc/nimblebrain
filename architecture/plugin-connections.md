@@ -18,9 +18,9 @@ is not changed, and a brokered one is left alone, since its endpoint is the brok
 ## A supplier that leaves hands the connection over
 
 `handOver` runs when a plugin is uninstalled, or updated to a version that drops the server, while
-another record names it. The connection moves to the next plugin's settings, and signs in again when
-they differ. Nothing later would move it: the remaining record already matches its catalog, so it
-offers no update.
+another record names it. The connection moves to the next plugin's settings. When they differ it signs
+in again, or starts again if it needs no sign-in. Nothing later would move it: the remaining record
+already matches its catalog, so it offers no update.
 
 - **The plugin that created the connection (`installedBy`) also hands it over**, wherever its record
   sits. A plugin installed earlier can come to name the server by an update, which leaves the
@@ -29,6 +29,9 @@ offers no update.
   the stored ref only: a retry finds the new settings there and keeps any sign-in made since.
 - **A start comes after the record changes.** A connection with no sign-in starts at once, and its
   credential settings are read from the connector list, which answers with the old record until then.
+  The start is owed whenever the two records differ, not only when the ref changes: a minted
+  connection's audience and scope are never on the ref, and a retry finds the ref moved and the source
+  gone. It is not in `reconnectedConnectors`; a start that fails reads `dead`, which a recovery clears.
 - **It never stops a removal.** Settings that cannot be applied (no OAuth client set up, a broker on
   one side) leave the connection as it was, and the result carries a `warning`.
 - **It asks no install permission.** The workspace's connector allow-list governs what may be

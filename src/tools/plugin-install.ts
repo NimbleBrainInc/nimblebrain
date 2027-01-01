@@ -122,22 +122,27 @@ export interface ConnectorOps {
    * Move the owner's existing connection to the settings `listing` projects,
    * for the plugin whose record now supplies it. Creates nothing and asks no
    * install permission: the server is connected and its plugin installed.
+   * `previous` is the server's listing as the outgoing record projects it.
    */
-  resupply(owner: PluginOwner, listing: CatalogListing): Promise<Resupplied>;
+  resupply(
+    owner: PluginOwner,
+    listing: CatalogListing,
+    previous: CatalogListing | null,
+  ): Promise<Resupplied>;
   /** Remove one connection, as the connector's own uninstall does. */
   disconnect(owner: PluginOwner, serverName: string): Promise<ToolResult>;
 }
 
 /** What moving a connection to another plugin's settings did. */
 export interface Resupplied {
-  /** Its settings changed, so its sign-in is gone. */
+  /** Its settings changed and its sign-in is gone, so a person signs in again. */
   reconnected: boolean;
   /** Why the settings could not be applied; the connection is as it was. */
   refused?: string;
   /**
-   * Start a connection nobody signs in to, returning a warning when it does
-   * not start. Run once the outgoing record is gone: until then the connector
-   * list still answers with that record.
+   * Start a connection nobody signs in to on its new settings, returning a
+   * warning when it does not start. Run once the outgoing record is gone: until
+   * then the connector list still answers with that record.
    */
   start?: () => Promise<string | undefined>;
 }
@@ -530,7 +535,7 @@ function installedResult(
 
 /** What handing connections over did, and what is left to do once the record is gone. */
 interface HandOver {
-  /** The connections that moved to new settings; each signs in again. */
+  /** The connections that moved to new settings and need a new sign-in. */
   reconnected: string[];
   /** Start what moved and needs no sign-in, and give every warning, joined. */
   finish: () => Promise<string>;
@@ -580,14 +585,15 @@ async function handOver(
   const reconnected: string[] = [];
   const warnings: string[] = [];
   const starts: Array<() => Promise<string | undefined>> = [];
-  for (const name of names) {
+  for (const { name, server } of record.connectors.filter((c) => names.includes(c.name))) {
     const serverName = connectionOf({ name });
     const createdBy = (await ctx.ops.existing(owner, serverName))?.installedBy;
     const next = nextSupplier(record, name, records, createdBy);
     if (!next) continue;
     const listing = projectServerDetailToCatalogListing(next.server);
+    const previous = projectServerDetailToCatalogListing(server);
     const moved: Resupplied = listing
-      ? await ctx.ops.resupply(owner, listing)
+      ? await ctx.ops.resupply(owner, listing, previous)
       : { reconnected: false, refused: "its server record is not installable." };
     if (moved.reconnected) reconnected.push(serverName);
     if (moved.start) starts.push(moved.start);

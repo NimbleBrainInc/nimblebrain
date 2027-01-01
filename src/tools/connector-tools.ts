@@ -1848,10 +1848,10 @@ export function kernelConnectorOps(runtime: Runtime): ConnectorOps {
       if (!ws) return errResult(`Workspace "${owner.wsId}" not found.`);
       return handleInstallRemoteOAuth(ctxFor(owner.wsId), owner.wsId, ws, listing, opts);
     },
-    resupply: async (owner, listing) =>
+    resupply: async (owner, listing, previous) =>
       owner.kind === "person"
         ? { reconnected: false }
-        : resupplyWorkspaceConnection(ctxFor(owner.wsId), owner.wsId, listing),
+        : resupplyWorkspaceConnection(ctxFor(owner.wsId), owner.wsId, listing, previous),
     disconnect: async (owner, serverName) => {
       if (owner.kind === "person") return personal();
       const ws = await workspace(owner.wsId);
@@ -1903,10 +1903,10 @@ function pluginConnectorOps(ctx: ManageConnectorsContext, identity: UserIdentity
       if (admission) return admission;
       return handleInstallRemoteOAuth(ctx, owner.wsId, ws, listing, opts);
     },
-    resupply: async (owner, listing) =>
+    resupply: async (owner, listing, previous) =>
       owner.kind === "person"
         ? resupplyIdentityConnection(ctx, owner.userId, listing)
-        : resupplyWorkspaceConnection(ctx, owner.wsId, listing),
+        : resupplyWorkspaceConnection(ctx, owner.wsId, listing, previous),
     disconnect: async (owner, serverName) =>
       owner.kind === "person"
         ? handleUninstallIdentity(ctx, identity, serverName)
@@ -3471,11 +3471,19 @@ async function resuppliedRef(
   return { action, next: reconnectedRef(existing, candidate) };
 }
 
-/** Move a workspace's connection to `listing`'s settings (`ConnectorOps.resupply`). */
+/**
+ * Move a workspace's connection to `listing`'s settings (`ConnectorOps.resupply`).
+ *
+ * A connection with no sign-in starts again when the two plugins' settings
+ * differ, whatever the stored ref says: a minted connection's audience and
+ * scope are in the plugin's record and never on the ref, and a retry of a
+ * stopped removal finds the ref moved already and its source gone.
+ */
 async function resupplyWorkspaceConnection(
   ctx: ManageConnectorsContext,
   wsId: string,
   listing: CatalogListing,
+  previous: CatalogListing | null,
 ): Promise<Resupplied> {
   const serverName = slugifyServerName(listing.id);
   const ws = await ctx.runtime.getWorkspaceStore().get(wsId);
@@ -3486,13 +3494,13 @@ async function resupplyWorkspaceConnection(
   );
   if ("refused" in resupplied) return { reconnected: false, refused: resupplied.refused };
   const { action, next } = resupplied;
-  if (!next) return { reconnected: false };
-  await storeMovedWorkspaceRef(ctx, wsId, action, next);
+  if (next) await storeMovedWorkspaceRef(ctx, wsId, action, next);
+  if (action.auth !== "provider") return { reconnected: next !== null };
+  const was = remoteInstallOf(previous ?? undefined);
+  if (!next && canonicalJson(was) === canonicalJson(action)) return { reconnected: false };
   return {
-    reconnected: true,
-    ...(action.auth === "provider"
-      ? { start: () => startMovedWorkspaceSource(ctx, wsId, listing, action, next) }
-      : {}),
+    reconnected: false,
+    start: () => startMovedWorkspaceSource(ctx, wsId, listing, action, next ?? existing),
   };
 }
 
@@ -3531,8 +3539,11 @@ async function storeMovedWorkspaceRef(
   }
 }
 
-/** Start a moved workspace connection that has no sign-in to wait for. */
-function startMovedWorkspaceSource(
+/**
+ * Start a moved workspace connection that has no sign-in to wait for. A source
+ * still running on the old settings goes first: a live one keeps its name.
+ */
+async function startMovedWorkspaceSource(
   ctx: ManageConnectorsContext,
   wsId: string,
   entry: CatalogListing,
@@ -3540,6 +3551,7 @@ function startMovedWorkspaceSource(
   next: ConnectorRef,
 ): Promise<string | undefined> {
   const registry = ctx.runtime.getRegistryForWorkspace(wsId);
+  await registry.removeSource(next.serverName);
   return eagerStartRemoteSource(ctx, next, registry, wsId, entry, action);
 }
 
