@@ -157,6 +157,17 @@ export interface ToolSource {
    * each to that server's views in that workspace.
    */
   subscribeServerNotifications?(listener: (notification: ServerNotification) => void): () => void;
+  /**
+   * `tools()` for a caller about to call one of them, recovering a lost
+   * connection or session as `execute` recovers one, so a read made before a
+   * call never fails where the call itself would have recovered. Throws when
+   * the source still cannot list. `signal` ends a wait for a source that is
+   * restarting.
+   *
+   * Optional: only a source with a connection to lose implements it; any
+   * other answers `tools()`.
+   */
+  toolsForCall?(signal?: AbortSignal): Promise<Tool[]>;
 }
 
 export type { ToolResult } from "../run/types.ts";

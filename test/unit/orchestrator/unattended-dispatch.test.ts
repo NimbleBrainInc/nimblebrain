@@ -17,6 +17,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Client } from "@modelcontextprotocol/client";
+import { InMemoryTransport, Server } from "@modelcontextprotocol/server";
+import { NoopEventSink } from "../../../src/adapters/noop-events.ts";
 import { IdentityContext } from "../../../src/identity/context.ts";
 import type { UnattendedDispatchRuntime } from "../../../src/orchestrator/unattended-dispatch.ts";
 import { dispatchUnattended } from "../../../src/orchestrator/unattended-dispatch.ts";
@@ -24,9 +27,13 @@ import { kernelToolDenial } from "../../../src/permissions/kernel-requirement.ts
 import { PermissionStore } from "../../../src/permissions/permission-store.ts";
 import type { EventSink, RunEvent, ToolResult } from "../../../src/run/types.ts";
 import { getRequestContext, type RequestContext } from "../../../src/runtime/request-context.ts";
+import { McpSource } from "../../../src/tools/mcp-source.ts";
+import { SharedSourceRef } from "../../../src/tools/registry.ts";
 import type { Tool, ToolSource } from "../../../src/tools/types.ts";
 import { WorkspaceContext } from "../../../src/workspace/context.ts";
+import { mcpSourceInternals, mockTryRestart } from "../../helpers/mcp-source-internals.ts";
 import { firstPayloadOf } from "../../helpers/run-events.ts";
+import { stub } from "../../helpers/stub.ts";
 import { seedWorkspaceRoot } from "../../helpers/test-workspace.ts";
 
 // ── Stubs ─────────────────────────────────────────────────────────
@@ -40,6 +47,19 @@ interface SpyCall {
 
 interface SpySource extends ToolSource {
   calls: SpyCall[];
+}
+
+/** What a spy source lists when a test names no tools: one of each name these tests call. */
+const SPY_TOOLS = ["search", "create", "list", "read", "send"];
+
+function spyTool(name: string, meta?: Record<string, unknown>): Tool {
+  return {
+    name,
+    description: "",
+    inputSchema: { type: "object", properties: {} },
+    source: "test",
+    ...(meta ? { meta } : {}),
+  };
 }
 
 function makeSpySource(
@@ -59,7 +79,7 @@ function makeSpySource(
     async start(): Promise<void> {},
     async stop(): Promise<void> {},
     async tools(): Promise<Tool[]> {
-      return opts.tools ?? [];
+      return opts.tools ?? SPY_TOOLS.map((tool) => spyTool(`${name}__${tool}`));
     },
     async execute(toolName: string, input: Record<string, unknown>): Promise<ToolResult> {
       calls.push({ toolName, input, context: getRequestContext() });
@@ -252,8 +272,10 @@ describe("dispatchUnattended — the unattended subtraction", () => {
     expect(skills.calls.map((c) => c.toolName)).toEqual(["read"]);
   });
 
-  test("denies nb__manage_connectors", async () => {
-    const nb = makeSpySource("nb");
+  test("denies nb__manage_connectors, which only the shell calls", async () => {
+    const nb = makeSpySource("nb", {
+      tools: [spyTool("nb__manage_connectors", { ui: { visibility: ["app"] } })],
+    });
     const runtime = makeStubRuntime({
       workDir,
       members: [PRINCIPAL],
@@ -604,20 +626,11 @@ describe("dispatchUnattended — a call that goes through", () => {
     expect(crm.calls[0]?.context?.identity?.id).toBe(PRINCIPAL);
   });
 
-  // The annotation hides a tool from every listing; it has never made one
-  // uncallable, and this door does not change that. Only the unattended policy
-  // decides what may be named.
-  test("an app-only tool is still callable by name", async () => {
+  // A run's calls are held to its listing before they reach the router. A
+  // dispatch has no listing, so the router asks the routed source itself.
+  test("refuses a tool only its app's view calls, and it never reaches the source", async () => {
     const hooks = makeSpySource("hooks", {
-      tools: [
-        {
-          name: "hooks__list_webhooks",
-          description: "",
-          inputSchema: { type: "object", properties: {} },
-          source: "test",
-          meta: { ui: { visibility: ["app"] } },
-        },
-      ],
+      tools: [spyTool("hooks__list_webhooks", { ui: { visibility: ["app"] } })],
     });
     const runtime = makeStubRuntime({
       workDir,
@@ -627,8 +640,307 @@ describe("dispatchUnattended — a call that goes through", () => {
 
     const res = await call(runtime, "hooks__list_webhooks");
 
+    expect(res.outcome).toBe("denied");
+    expect(res.classification).toBe("tool_not_allowed");
+    expect(hooks.calls).toHaveLength(0);
+  });
+
+  test("dispatches a tool that is callable by an agent and by its view", async () => {
+    const crm = makeSpySource("crm", {
+      tools: [spyTool("crm__search", { ui: { visibility: ["model", "app"] } })],
+    });
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [crm]]]),
+    });
+
+    const res = await call(runtime, "crm__search");
+
     expect(res.outcome).toBe("ok");
-    expect(hooks.calls).toHaveLength(1);
+    expect(crm.calls).toHaveLength(1);
+  });
+
+  // Not a denial: a source that is restarting lists nothing for a moment, and
+  // a delivery that was owed must be tried again.
+  test("reports a tool its source does not list as an error, and does not call it", async () => {
+    const crm = makeSpySource("crm", { tools: [] });
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [crm]]]),
+    });
+
+    const res = await call(runtime, "crm__search");
+
+    expect(res.outcome).toBe("error");
+    expect(res.classification).toBe("tool_error");
+    expect(crm.calls).toHaveLength(0);
+  });
+
+  test("reports a source that cannot list its tools as an error, and does not call it", async () => {
+    const crm = makeSpySource("crm");
+    crm.tools = async () => {
+      throw new Error("not connected");
+    };
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [crm]]]),
+    });
+
+    const res = await call(runtime, "crm__search");
+
+    expect(res.outcome).toBe("error");
+    expect(res.classification).toBe("tool_error");
+    expect(crm.calls).toHaveLength(0);
+  });
+});
+
+// ── A source whose connection is down ─────────────────────────────
+
+/**
+ * A real `McpSource` named `svc` with no connection and no memoized listing,
+ * as a failed restart leaves it. With `sessionLost` it holds a client instead,
+ * as a restart that succeeded leaves it, whose server has since forgotten the
+ * session and answers every request with `Session not found`. Its next restart
+ * connects a server that lists `do_thing` with `meta` and answers a call to it.
+ */
+function downSource(
+  opts: { meta?: Record<string, unknown>; comesBack?: boolean; sessionLost?: boolean } = {},
+) {
+  const source = new McpSource(
+    "svc",
+    { type: "remote", url: new URL("https://svc.example.com/mcp") },
+    new NoopEventSink(),
+  );
+  const called: string[] = [];
+  const server = stub<Client>({
+    getServerCapabilities: () => ({}),
+    listTools: async () => ({
+      tools: [
+        {
+          name: "do_thing",
+          inputSchema: { type: "object" as const },
+          ...(opts.meta ? { _meta: opts.meta } : {}),
+        },
+      ],
+    }),
+    callTool: async (params) => {
+      called.push(params.name);
+      return { content: [{ type: "text" as const, text: "done" }], isError: false };
+    },
+    close: () => Promise.resolve(),
+  });
+  const internal = mcpSourceInternals(source);
+  if (opts.sessionLost) {
+    const forgotten = async (): Promise<never> => {
+      throw new Error("HTTP 404: Session not found");
+    };
+    internal.client = stub<Client>({
+      getServerCapabilities: () => ({}),
+      listTools: forgotten,
+      callTool: forgotten,
+      close: () => Promise.resolve(),
+    });
+  }
+  const restart = mockTryRestart(source).mockImplementation(async () => {
+    if (opts.comesBack === false) return false;
+    internal.client = server;
+    return true;
+  });
+  return { source, called, restart };
+}
+
+describe("dispatchUnattended — a source whose connection is down", () => {
+  // A call reconnects such a source on its own. Reading the listing first must
+  // not skip that: nothing else reconnects a personal connector, so every
+  // attempt of a delivery would otherwise find it down.
+  test("reconnects a personal connector that cannot list, then calls the tool", async () => {
+    const permissions = new PermissionStore(workDir);
+    await permissions.grantConnector(PRINCIPAL, "svc", WS);
+    const { source, called, restart } = downSource();
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      identityConnectors: new Map([["svc", source]]),
+      permissions,
+    });
+
+    const res = await call(runtime, "my_svc__do_thing");
+
+    expect(res.outcome).toBe("ok");
+    expect(called).toEqual(["do_thing"]);
+    expect(restart).toHaveBeenCalledTimes(1);
+  });
+
+  test("reconnects a workspace's shared source through its reference", async () => {
+    const { source, called } = downSource();
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [new SharedSourceRef(source)]]]),
+    });
+
+    const res = await call(runtime, "svc__do_thing");
+
+    expect(res.outcome).toBe("ok");
+    expect(called).toEqual(["do_thing"]);
+  });
+
+  test("still refuses a tool only its app's view calls once the source is back", async () => {
+    const { source, called, restart } = downSource({ meta: { ui: { visibility: ["app"] } } });
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [source]]]),
+    });
+
+    const res = await call(runtime, "svc__do_thing");
+
+    expect(res.outcome).toBe("denied");
+    expect(res.classification).toBe("tool_not_allowed");
+    expect(called).toEqual([]);
+    expect(restart).toHaveBeenCalledTimes(1);
+  });
+
+  test("reports a source that does not come back as an error, to be tried again", async () => {
+    const { source, called } = downSource({ comesBack: false });
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [source]]]),
+    });
+
+    const res = await call(runtime, "svc__do_thing");
+
+    expect(res.outcome).toBe("error");
+    expect(res.classification).toBe("tool_error");
+    expect(called).toEqual([]);
+  });
+});
+
+// ── A source whose session or transport was lost ──────────────────
+
+describe("dispatchUnattended — a source that holds a client it cannot use", () => {
+  // The client object outlives its session and its transport, and with no
+  // memoized listing the read goes to the server. A call recovers from either
+  // loss by restarting the source; the listing read made before the call
+  // recovers the same way, or every attempt of a delivery would reuse the
+  // client that cannot answer.
+  test("restarts a personal connector whose server forgot the session, then calls the tool", async () => {
+    const permissions = new PermissionStore(workDir);
+    await permissions.grantConnector(PRINCIPAL, "svc", WS);
+    const { source, called, restart } = downSource({ sessionLost: true });
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      identityConnectors: new Map([["svc", source]]),
+      permissions,
+    });
+
+    const res = await call(runtime, "my_svc__do_thing");
+
+    expect(res.outcome).toBe("ok");
+    expect(called).toEqual(["do_thing"]);
+    expect(restart).toHaveBeenCalledTimes(1);
+  });
+
+  test("restarts a workspace's shared source whose server forgot the session", async () => {
+    const { source, called, restart } = downSource({ sessionLost: true });
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [new SharedSourceRef(source)]]]),
+    });
+
+    const res = await call(runtime, "svc__do_thing");
+
+    expect(res.outcome).toBe("ok");
+    expect(called).toEqual(["do_thing"]);
+    expect(restart).toHaveBeenCalledTimes(1);
+  });
+
+  test("still refuses a tool only its app's view calls once the session is back", async () => {
+    const { source, called, restart } = downSource({
+      sessionLost: true,
+      meta: { ui: { visibility: ["app"] } },
+    });
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [source]]]),
+    });
+
+    const res = await call(runtime, "svc__do_thing");
+
+    expect(res.outcome).toBe("denied");
+    expect(res.classification).toBe("tool_not_allowed");
+    expect(called).toEqual([]);
+    expect(restart).toHaveBeenCalledTimes(1);
+  });
+
+  test("reports a session that does not come back as an error, to be tried again", async () => {
+    const { source, called } = downSource({ sessionLost: true, comesBack: false });
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [source]]]),
+    });
+
+    const res = await call(runtime, "svc__do_thing");
+
+    expect(res.outcome).toBe("error");
+    expect(res.classification).toBe("tool_error");
+    expect(called).toEqual([]);
+  });
+
+  test("restarts a source whose transport closed under its client", async () => {
+    const called: string[] = [];
+    const serverSides: InMemoryTransport[] = [];
+    const source = new McpSource(
+      "svc",
+      {
+        type: "inProcess",
+        createServer: async () => {
+          const server = new Server(
+            { name: "svc", version: "0.0.1" },
+            { capabilities: { tools: {} } },
+          );
+          server.setRequestHandler("tools/list", async () => ({
+            tools: [{ name: "do_thing", inputSchema: { type: "object" as const, properties: {} } }],
+          }));
+          server.setRequestHandler("tools/call", async (request) => {
+            called.push(request.params.name);
+            return { content: [{ type: "text" as const, text: "done" }] };
+          });
+          const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+          await server.connect(serverTransport);
+          serverSides.push(serverTransport);
+          return { server, clientTransport };
+        },
+      },
+      new NoopEventSink(),
+    );
+    await source.start();
+    try {
+      await serverSides[0]?.close();
+      expect(source.isAlive()).toBe(false);
+      expect(mcpSourceInternals(source).client).not.toBeNull();
+      const runtime = makeStubRuntime({
+        workDir,
+        members: [PRINCIPAL],
+        registries: new Map([[WS, [source]]]),
+      });
+
+      const res = await call(runtime, "svc__do_thing");
+
+      expect(res.outcome).toBe("ok");
+      expect(called).toEqual(["do_thing"]);
+      expect(serverSides).toHaveLength(2);
+    } finally {
+      await source.stop();
+    }
   });
 });
 

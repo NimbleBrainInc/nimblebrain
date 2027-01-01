@@ -114,7 +114,9 @@ A name outside the workspace's installed tools is refused when you save.
 **Passing that check is not the same as being deliverable.** Some tools a route
 may name are still refused at delivery, because an unattended call may not widen
 its author's own reach — creating tasks, authoring skills, installing
-connectors. Those fail with `refused` and are never retried; see
+connectors. A tool that only its app's screen calls is refused too: it is
+installed, so it passes the check, but it is not one an agent may call. Those
+fail with `refused` and are never retried; see
 [the unattended door](/deploy/security).
 
 `input` is **not** checked against the target tool's schema. That schema belongs

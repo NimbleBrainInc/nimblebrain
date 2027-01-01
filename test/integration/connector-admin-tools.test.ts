@@ -351,6 +351,23 @@ describe("unattended runs", () => {
     expect(outcome.outcome).toBe("ok");
     expect(ran(ADMIN_WS)).toEqual(["configure"]);
   });
+
+  it("refuses an unattended dispatch of the tools only the shell calls", async () => {
+    for (const tool of ["nb__manage_connectors", "hooks__list_webhooks", "hooks__rotate_webhook"]) {
+      const outcome = await dispatchUnattended(runtime, {
+        principalId: DEV_IDENTITY.id,
+        workspaceId: ADMIN_WS,
+        tool,
+        input: {},
+        reason: "route:test",
+      });
+      expect([tool, outcome.outcome, outcome.classification]).toEqual([
+        tool,
+        "denied",
+        "tool_not_allowed",
+      ]);
+    }
+  });
 });
 
 describe("the /mcp/<wsId> door", () => {

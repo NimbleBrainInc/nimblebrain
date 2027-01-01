@@ -25,9 +25,12 @@
  *      grow the principal's future capability
  *      (`src/tools/unattended-policy.ts`).
  *   3. **The router**, built for `(principalId, workspaceId)` exactly as a
- *      session builds it, so the wall (ADR-0005), `assertToolAllowed`, the
- *      personal-connector grant (ADR-0006) and tool visibility
- *      semantics all apply by being the same code, not by being re-stated.
+ *      session builds it, so the wall (ADR-0005), `assertToolAllowed` and the
+ *      personal-connector grant (ADR-0006) apply by being the same code, not
+ *      by being re-stated. For this door the router also reads the tool's
+ *      visibility from the routed source's own listing, and refuses a tool
+ *      whose visibility lacks `"model"`: a run is held to its listing before
+ *      its calls reach the router, and a dispatch has no listing.
  *   4. **Bounds** — a wall-clock timeout that actually cancels the in-flight
  *      call, and a cap on how large a result may come back.
  *   5. **The audit line**, one `audit.unattended_dispatch` per call whatever
@@ -50,7 +53,7 @@ import type { UserIdentity } from "../identity/provider.ts";
 import type { UnattendedDispatchClassification } from "../run/event-fields.ts";
 import { isGateRefusal } from "../run/gate-refusal.ts";
 import type { EventSink, ToolResult } from "../run/types.ts";
-import { IdentityToolRouter } from "../runtime/identity-tool-router.ts";
+import { IdentityToolRouter, NOT_AGENT_CALLABLE } from "../runtime/identity-tool-router.ts";
 import { runWithRequestContext } from "../runtime/request-context.ts";
 import { isUnattendedForbiddenTool } from "../tools/unattended-policy.ts";
 import type { OrchestratorRuntime } from "./route.ts";
@@ -303,6 +306,9 @@ function classify(result: ToolResult): UnattendedDispatchResult {
     return { outcome: mapped.outcome, classification: mapped.as, error: resultText(result) };
   }
   const refusal = result.structuredContent?.error;
+  if (refusal === NOT_AGENT_CALLABLE) {
+    return { outcome: "denied", classification: "tool_not_allowed", error: resultText(result) };
+  }
   if (
     refusal === "tool_permission_denied" ||
     refusal === "workspace_admin_required" ||

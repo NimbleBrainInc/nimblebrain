@@ -2297,6 +2297,40 @@ export class McpSource implements ToolSource {
   }
 
   /**
+   * {@link tools} for a caller about to call one of them, recovered as the
+   * call would be. A caller that reads the listing before it calls would
+   * otherwise fail where {@link execute} recovers, so this takes the call
+   * path's own steps: a torn-down client is reconnected on demand and a
+   * restarting source waited for, as {@link dispatch} does, and a failed
+   * listing goes through {@link recover} with an inline call's policy: one
+   * restart and one retry, for an unrecognized failure too. Throws when the
+   * source still cannot list.
+   */
+  async toolsForCall(signal?: AbortSignal): Promise<Tool[]> {
+    if (
+      !this.client &&
+      !(await this.reconnectOnDemand()) &&
+      !(await this.awaitRestartingSource(signal))
+    ) {
+      throw new Error(`McpSource "${this.name}" not started`);
+    }
+    try {
+      return await this.tools();
+    } catch (err) {
+      const rethrow = (e: unknown): never => {
+        throw e;
+      };
+      return this.recover<Tool[]>(err, () => this.tools(), {
+        idempotent: true,
+        recoverUnknown: true,
+        delays: TOOL_CALL_RECOVERY_DELAYS,
+        surface: rethrow,
+        reauth: rethrow,
+      });
+    }
+  }
+
+  /**
    * Force a fresh `tools/list`, replacing the memo in place and re-stamping
    * `toolsFetchedAt`. Unlike {@link tools} this bypasses the memo, so it is the
    * seam for picking up a remote server whose tool surface changed WITHOUT a
