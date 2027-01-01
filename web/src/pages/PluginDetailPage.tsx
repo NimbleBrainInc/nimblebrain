@@ -621,7 +621,7 @@ function SkillsPlugin({
           pendingLabel="Removing…"
           destructive
           onConfirm={async () => {
-            await uninstallPlugin(address, plugin.owner.kind, wsId);
+            await uninstallPlugin(address, plugin.owner.kind, wsId, []);
             // No connector goes with it, so no lifecycle event refreshes the
             // sidebar's update count.
             refreshSidebarUpdates();
@@ -643,24 +643,6 @@ function PluginColophon({ plugin }: { plugin: Plugin }) {
       {statusLine && <span data-testid="plugin-catalog">{statusLine}</span>}
     </footer>
   );
-}
-
-/**
- * Stop a removal that would take a connection its confirmation does not say
- * goes. Removing the other plugin that used it emits no event, so a page open
- * in another tab can still say that it stays. `onStale` reads the new listing.
- */
-async function checkLeaving(
-  plugin: Plugin,
-  shown: readonly string[],
-  wsId: string,
-  onStale: () => void,
-): Promise<void> {
-  const { plugins } = await listPlugins(wsId);
-  const now = plugins.find((p) => p.id === plugin.id);
-  if (!now || leavingConnections(now, plugins).every((name) => shown.includes(name))) return;
-  onStale();
-  throw new Error("What this removes has changed. Read it again, then confirm.");
 }
 
 // ── A workspace's plugin ────────────────────────────────────────────
@@ -695,7 +677,7 @@ function WorkspacePlugin({
         wsId,
         leaving,
         kept: keptConnections(plugin, plugins),
-        check: () => checkLeaving(plugin, leaving, wsId, onChanged),
+        onFailed: onChanged,
       }
     : undefined;
   // An update reconfigures the connection, so each connector reads itself again.
@@ -1103,11 +1085,9 @@ async function removePersonalPlugin(
   plugin: Plugin,
   plugins: readonly Plugin[],
   wsId: string,
-  onStale: () => void,
 ): Promise<void> {
   if (plugin.address) {
-    await checkLeaving(plugin, leavingConnections(plugin, plugins), wsId, onStale);
-    await uninstallPlugin(plugin.address, "person", wsId);
+    await uninstallPlugin(plugin.address, "person", wsId, leavingConnections(plugin, plugins));
     return;
   }
   for (const { serverName } of plugin.servers) await removePersonalConnector(serverName);
@@ -1506,7 +1486,13 @@ function PersonalPlugin({
         pendingLabel="Removing…"
         destructive
         onConfirm={async () => {
-          await removePersonalPlugin(plugin, plugins, wsId, onChanged);
+          try {
+            await removePersonalPlugin(plugin, plugins, wsId);
+          } catch (err) {
+            // What it would take may have changed: read it again beside the reason.
+            onChanged();
+            throw err;
+          }
           setConfirmingRemove(false);
           // Removing an ungranted personal plugin emits no workspace grant or
           // lifecycle event, so refresh the sidebar update count before leaving.

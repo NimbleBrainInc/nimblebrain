@@ -1096,16 +1096,25 @@ export async function uninstallConnector(
  * installed plugin uses. The address says which of those plugins goes; the
  * connection's name cannot, and the server refuses it. A workspace plugin is
  * removed in `workspaceId`; a person's own plugin from their identity.
+ *
+ * `leaving` is the connections the person was told will go. The server removes
+ * nothing, and this throws, when the removal would take any other.
  */
 export async function uninstallPlugin(
   address: string,
   owner: "workspace" | "person",
   workspaceId: string,
+  leaving: readonly string[],
 ): Promise<{ ok: boolean } & RemovedSecrets> {
   const result = await callTool(
     "nb",
     "manage_connectors",
-    { action: "uninstall", address, ...(owner === "person" ? { scope: "identity" } : {}) },
+    {
+      action: "uninstall",
+      address,
+      confirmedConnectors: leaving,
+      ...(owner === "person" ? { scope: "identity" } : {}),
+    },
     { workspaceId },
   );
   return unwrapStructured(result, "uninstall");

@@ -412,6 +412,12 @@ export function createManageConnectorsTool(ctx: ManageConnectorsContext): Kernel
           description:
             "A catalog item's address, `name@catalog` (e.g. `notion@nimblebrain`), as Browse lists it. For `install` it may stand in for `entry`; for `uninstall` it removes that plugin and exactly what its install produced; for `update_plugin` (required) it replaces the plugin with what its catalog lists now; for `get_setup` (required) it names the Browse row whose full install action to read; for `set_oauth_client` it names the row whose OAuth client is set, when the client's server is not installed yet; for `grant_connector` and `revoke_connector` it stands in for `serverName` to turn one of the caller's own plugins that has no connection (it brings only skills) on or off in `wsId`. With `scope: \"identity\"` it is the caller's own plugin.",
         },
+        confirmedConnectors: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "For `uninstall` by `address`, optional: the server names of the connections the person was told will be removed. If the removal would take any other, it is refused (`REMOVAL_CHANGED`) and nothing is removed.",
+        },
         entry: {
           type: "object",
           description:
@@ -655,6 +661,8 @@ interface DispatchArgs {
   entry: unknown;
   /** A catalog item's `name@catalog`, for the plugin actions. */
   address: string;
+  /** For `uninstall` by address: the raw `confirmedConnectors` input (validated by the handler). */
+  confirmedConnectors: unknown;
   installWsId: string | undefined;
   /** Explicit grant/revoke target workspace (input `wsId`, no header fallback). */
   grantTargetWsId: string | null;
@@ -693,6 +701,7 @@ function resolveDispatchArgs(
     sources: input.sources,
     entry: input.entry as unknown,
     address: str(input.address).trim(),
+    confirmedConnectors: input.confirmedConnectors,
     // Default the install target to the request's workspace — the same
     // `ctx.getWorkspaceId()` (the workspace in the request URL) every other
     // action on this tool uses. The web shell installs into the
@@ -1991,9 +2000,13 @@ async function handlePluginAction(
     address = naming[0] as string;
   }
   const pctx = pluginInstallContext(ctx, args.identity);
-  return action === "update"
-    ? updatePlugin(pctx, owner, address)
-    : uninstallPlugin(pctx, owner, address);
+  if (action === "update") return updatePlugin(pctx, owner, address);
+  const confirmed = args.confirmedConnectors;
+  if (confirmed === undefined) return uninstallPlugin(pctx, owner, address);
+  if (!Array.isArray(confirmed) || !confirmed.every((name) => typeof name === "string")) {
+    return errResult("confirmedConnectors must be a list of server names.");
+  }
+  return uninstallPlugin(pctx, owner, address, { confirmed });
 }
 
 /**

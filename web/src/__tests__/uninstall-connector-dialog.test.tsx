@@ -336,7 +336,7 @@ describe("UninstallConnectorDialog — a plugin's connector", () => {
     wsId: "ws_1",
     leaving: ["com-acme-db-query"],
     kept: null,
-    check: async () => {},
+    onFailed: () => {},
   };
 
   test("it is removed by the plugin's address, and a stranded key is still reported", async () => {
@@ -350,7 +350,9 @@ describe("UninstallConnectorDialog — a plugin's connector", () => {
     mounted = await open(installed({ secretHeaders: DECLARED }), { plugin });
     expect(popup()?.textContent).toContain("acme.db_url");
     await click(dialogButton("Remove"));
-    expect(uninstallPlugin.mock.calls).toEqual([["db-query@acme", "workspace", "ws_1"]]);
+    expect(uninstallPlugin.mock.calls).toEqual([
+      ["db-query@acme", "workspace", "ws_1", ["com-acme-db-query"]],
+    ]);
     expect(uninstallConnector).not.toHaveBeenCalled();
     expect(uninstalledWith[0]?.text).toContain("acme.db_url is still stored");
   });

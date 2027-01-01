@@ -566,6 +566,85 @@ describe("plugin install", () => {
     ]);
   }, 30_000);
 
+  for (const owner of ["workspace", "identity"] as const) {
+    test(`${owner}: of two overlapping removals, the second takes no connection it said would stay`, async () => {
+      const LINEAR = { ...NOTION, name: "app.linear/mcp", url: "https://mcp.linear.test/mcp" };
+      writeListing([
+        publish("suite", pluginZip({ name: "suite", servers: { n: NOTION, l: LINEAR } })),
+        publish(
+          "wiki",
+          pluginZip({ name: "wiki", servers: { n: NOTION }, skills: { a: skillMd("a") } }),
+        ),
+      ]);
+      const { rt, wsId, call } = await boot();
+      const scope = owner === "identity" ? { scope: "identity" } : {};
+      for (const address of ["suite@test", "wiki@test"]) {
+        expect((await call({ action: "install", address, ...scope })).isError).toBe(false);
+      }
+      const tokens = new McpOAuthRecords({
+        owner:
+          owner === "workspace" ? { type: "workspace", wsId } : { type: "user", userId: ADMIN.id },
+        serverName: NOTION_SERVER,
+      });
+      await tokens.write("tokens", { access_token: "kept" });
+
+      // The first removal is held just before its record goes.
+      let reached!: () => void;
+      let release!: () => void;
+      const held = new Promise<void>((r) => {
+        reached = r;
+      });
+      const gate = new Promise<void>((r) => {
+        release = r;
+      });
+      const records = rt.getPluginRecords();
+      const original = records.remove;
+      records.remove = async (...args) => {
+        reached();
+        await gate;
+        return original(...args);
+      };
+      const remove = (address: string, confirmedConnectors: string[]) =>
+        call({ action: "uninstall", address, confirmedConnectors, ...scope });
+      const first = remove("suite@test", [LINEAR_SERVER]);
+      await held;
+      // Confirmed while both are installed, so it was told the connection stays.
+      const second = remove("wiki@test", []);
+      release();
+      expect((await first).structuredContent).toMatchObject({ keptConnectors: [NOTION_SERVER] });
+      records.remove = original;
+
+      const refused = await second;
+      expect(refused.isError).toBe(true);
+      expect(refused.structuredContent).toMatchObject({ error: "REMOVAL_CHANGED" });
+      const installed = async () =>
+        owner === "workspace"
+          ? await workspace(rt, wsId).then((ws) => [ws.connectors, ws.plugins ?? []] as const)
+          : await Promise.all([
+              new IdentityConnectorStore({ workDir }).list(ADMIN.id),
+              new IdentityConnectorStore({ workDir }).listPlugins(ADMIN.id),
+            ]);
+      const [connectors, plugins] = await installed();
+      expect(connectors.map((c) => c.serverName)).toEqual([NOTION_SERVER]);
+      expect(plugins.map((p) => [p.address, p.skills.length])).toEqual([["wiki@test", 1]]);
+      expect(await tokens.has("tokens")).toBe(true);
+
+      // Told that it goes, the removal takes it.
+      const again = await remove("wiki@test", [NOTION_SERVER]);
+      expect(again.structuredContent).toMatchObject({ removedConnectors: [NOTION_SERVER] });
+      expect(await tokens.has("tokens")).toBe(false);
+    }, 30_000);
+  }
+
+  test("confirmedConnectors that is not a list of names is refused", async () => {
+    writeListing([publish("notion", notionPlugin())]);
+    const { rt, wsId, call } = await boot();
+    await call({ action: "install", address: "notion@test" });
+    const bad = { action: "uninstall", address: "notion@test", confirmedConnectors: "notion" };
+    expect((await call(bad)).isError).toBe(true);
+    expect((await workspace(rt, wsId)).plugins).toHaveLength(1);
+  }, 30_000);
+
   test("two registry names that make one connection share it; uninstalling one plugin keeps it", async () => {
     const plugin = (name: string, server: string) =>
       publish(name, pluginZip({ name, servers: { main: { ...NOTION, name: server } } }));

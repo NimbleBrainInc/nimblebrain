@@ -841,7 +841,7 @@ describe("PluginDetailPage — skills bound to no server", () => {
     expect(dialog()?.textContent).toContain("Removes its skills for everyone in Helix.");
     expect(uninstallPlugin).not.toHaveBeenCalled();
     await click(button(dialog()!, "Remove"));
-    expect(uninstallPlugin).toHaveBeenCalledWith("notes@acme", "workspace", WS_ID);
+    expect(uninstallPlugin).toHaveBeenCalledWith("notes@acme", "workspace", WS_ID, []);
     expect(location).toBe(`/w/${SLUG}/plugins`);
   });
 
@@ -873,7 +873,7 @@ describe("PluginDetailPage — skills bound to no server", () => {
     ).toContain("@max-[40rem]/main:flex-wrap");
     await click(testId(mounted.container, "plugin-remove"));
     await click(button(dialog()!, "Remove"));
-    expect(uninstallPlugin).toHaveBeenCalledWith("notes@acme", "person", WS_ID);
+    expect(uninstallPlugin).toHaveBeenCalledWith("notes@acme", "person", WS_ID, []);
     expect(listPersonalConnectors).not.toHaveBeenCalled();
   });
 
@@ -1363,7 +1363,7 @@ describe("PluginDetailPage — a person's plugin", () => {
       );
       expect(dialog()?.textContent).not.toContain("Signs out");
       await click(button(dialog()!, "Remove"));
-      expect(uninstallPlugin).toHaveBeenCalledWith("granola-direct@acme", "person", WS_ID);
+      expect(uninstallPlugin).toHaveBeenCalledWith("granola-direct@acme", "person", WS_ID, []);
       expect(location).toBe(`/w/${SLUG}/plugins`);
     });
 
@@ -1394,7 +1394,7 @@ describe("PluginDetailPage — a person's plugin", () => {
         "Removes github-direct@acme for everyone in this workspace. Its connection stays, because github@acme uses it too.",
       );
       await click(button(dialog()!, "Remove"));
-      expect(uninstallPlugin).toHaveBeenCalledWith("github-direct@acme", "workspace", WS_ID);
+      expect(uninstallPlugin).toHaveBeenCalledWith("github-direct@acme", "workspace", WS_ID, []);
       expect(location).toBe(`/w/${SLUG}/plugins`);
       expect(sidebarUpdateCount).toBe(0);
     });
@@ -1419,7 +1419,7 @@ describe("PluginDetailPage — a person's plugin", () => {
         "Signs out and removes it from your account. granola stays, because granola@acme uses it too.",
       );
       await click(button(dialog()!, "Remove"));
-      expect(uninstallPlugin.mock.calls).toEqual([["suite@acme", "person", WS_ID]]);
+      expect(uninstallPlugin.mock.calls).toEqual([["suite@acme", "person", WS_ID, ["calendar"]]]);
       expect(removePersonalConnector).not.toHaveBeenCalled();
     });
 
@@ -1460,7 +1460,9 @@ describe("PluginDetailPage — a person's plugin", () => {
       );
       expect(text).toContain("acme.db_url");
       await click(button(dialog()!, "Remove"));
-      expect(uninstallPlugin.mock.calls).toEqual([["suite@acme", "workspace", WS_ID]]);
+      expect(uninstallPlugin.mock.calls).toEqual([
+        ["suite@acme", "workspace", WS_ID, ["db-query"]],
+      ]);
     });
 
     for (const owner of ["person", "workspace"] as const) {
@@ -1473,15 +1475,21 @@ describe("PluginDetailPage — a person's plugin", () => {
         await clickMenuItem(mounted.container, base.displayName, "Remove…");
         expect(dialog()?.textContent).toContain("Its connection stays");
 
-        // The other plugin is removed in another tab, which emits no event.
+        // The other plugin is removed in another tab, which emits no event, so
+        // the server refuses to take the connection this dialog said stays.
         plugins = [old];
+        uninstallPlugin.mockImplementationOnce(async () => {
+          throw new Error("Nothing was removed.");
+        });
         await click(button(dialog()!, "Remove"));
-        expect(uninstallPlugin).not.toHaveBeenCalled();
-        expect(dialog()?.textContent).toContain("What this removes has changed.");
+        await settle();
+        expect(uninstallPlugin.mock.calls).toEqual([["old@acme", owner, WS_ID, []]]);
+        expect(dialog()?.textContent).toContain("Nothing was removed.");
         expect(dialog()?.textContent).not.toContain("stays");
 
         await click(button(dialog()!, "Remove"));
-        expect(uninstallPlugin.mock.calls).toEqual([["old@acme", owner, WS_ID]]);
+        const goes = base.servers.map((s) => s.serverName);
+        expect(uninstallPlugin.mock.calls[1]).toEqual(["old@acme", owner, WS_ID, goes]);
       });
     }
 

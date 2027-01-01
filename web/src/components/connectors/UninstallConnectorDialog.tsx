@@ -79,8 +79,8 @@ export interface PluginRemoval {
   leaving: readonly string[];
   /** Its connections that stay, because another plugin uses them. */
   kept: KeptConnections | null;
-  /** Throws when a connection would go now that `leaving` does not list. */
-  check: () => Promise<void>;
+  /** The removal was refused or failed: read again what it would take. */
+  onFailed: () => void;
 }
 
 /**
@@ -209,9 +209,13 @@ export function UninstallConnectorDialog({
       pendingLabel="Removing…"
       destructive
       onConfirm={async () => {
-        await plugin?.check();
         const removed = plugin
-          ? await uninstallPlugin(plugin.address, "workspace", plugin.wsId)
+          ? await uninstallPlugin(plugin.address, "workspace", plugin.wsId, plugin.leaving).catch(
+              (err) => {
+                plugin.onFailed();
+                throw err;
+              },
+            )
           : await uninstallConnector(installed.serverName, "workspace");
         onUninstalled(uninstallNotice(displayName, removed));
       }}

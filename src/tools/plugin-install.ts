@@ -505,10 +505,28 @@ function installedResult(
   };
 }
 
-/**
- * Remove each connection this record lists unless `others` use it; reports what
- * happened. Compared by connection: two registry names can share one.
- */
+/** Whether one of `records` uses connection `serverName`. By connection: two registry names can share one. */
+function usesConnection(records: readonly InstalledPluginRecord[], serverName: string): boolean {
+  return records.some((r) => r.connectors.some((c) => connectionOf(c) === serverName));
+}
+
+/** Of the connections `names`, those removing them takes: installed by a plugin, and used by none of `others`. */
+async function departingConnections(
+  ctx: PluginInstallContext,
+  owner: PluginOwner,
+  names: readonly string[],
+  others: readonly InstalledPluginRecord[],
+): Promise<string[]> {
+  const departing: string[] = [];
+  for (const name of names) {
+    const serverName = connectionOf({ name });
+    if (usesConnection(others, serverName)) continue;
+    if ((await ctx.ops.existing(owner, serverName))?.installedBy) departing.push(serverName);
+  }
+  return departing;
+}
+
+/** Remove each connection this record lists unless `others` use it; reports what happened. */
 async function releaseConnections(
   ctx: PluginInstallContext,
   owner: PluginOwner,
@@ -520,7 +538,7 @@ async function releaseConnections(
   const reports: ToolResult[] = [];
   for (const name of names) {
     const serverName = connectionOf({ name });
-    if (others.some((r) => r.connectors.some((c) => connectionOf(c) === serverName))) {
+    if (usesConnection(others, serverName)) {
       kept.push(serverName);
       continue;
     }
@@ -566,6 +584,18 @@ function reportText(report: ToolResult): string {
     .join(" ");
 }
 
+export interface UninstallOptions {
+  /** The required reconcile's own removal, which a required item allows. */
+  asReconcile?: boolean;
+  /**
+   * The connections the caller was told would go. When the removal would take
+   * any other, it is refused with nothing removed. It is checked here, inside
+   * the owner's lifecycle lock, because another removal can end a sharing
+   * between any read a caller makes and this one. Absent, nothing is checked.
+   */
+  confirmed?: readonly string[];
+}
+
 /**
  * Uninstall the plugin at `address` from `owner`. A required item is removed
  * only by the required reconcile (`asReconcile`), never at a person's request.
@@ -574,7 +604,7 @@ export function uninstallPlugin(
   ctx: PluginInstallContext,
   owner: PluginOwner,
   address: string,
-  opts: { asReconcile?: boolean } = {},
+  opts: UninstallOptions = {},
 ): Promise<ToolResult> {
   return oneAtATime(owner, () => uninstallPluginNow(ctx, owner, address, opts));
 }
@@ -583,7 +613,7 @@ async function uninstallPluginNow(
   ctx: PluginInstallContext,
   owner: PluginOwner,
   address: string,
-  opts: { asReconcile?: boolean },
+  opts: UninstallOptions,
 ): Promise<ToolResult> {
   const refused = await ctx.ops.admit(owner, "uninstall");
   if (refused) return refused;
@@ -598,14 +628,22 @@ async function uninstallPluginNow(
     );
   }
   const others = records.filter((r) => r !== record);
+  const names = record.connectors.map((c) => c.name);
+
+  const { confirmed } = opts;
+  if (confirmed) {
+    const departing = await departingConnections(ctx, owner, names, others);
+    const unconfirmed = departing.filter((serverName) => !confirmed.includes(serverName));
+    if (unconfirmed.length > 0) {
+      return err(
+        "REMOVAL_CHANGED",
+        `Nothing was removed. Removing ${address} would now also remove ${unconfirmed.join(", ")}, which no other plugin uses any more. Check what it removes, then confirm again.`,
+      );
+    }
+  }
 
   removeSkills(ctx.runtime, owner, record);
-  const released = await releaseConnections(
-    ctx,
-    owner,
-    record.connectors.map((c) => c.name),
-    others,
-  );
+  const released = await releaseConnections(ctx, owner, names, others);
   if ("isError" in released) return released;
   await store.remove(owner, address);
   await reconcileWorkspaceUi(ctx.runtime, owner);
