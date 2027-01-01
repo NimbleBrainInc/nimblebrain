@@ -51,10 +51,16 @@ const uninstallConnector = mock(async (_serverName: string, _scope: "workspace")
   return uninstallResult();
 });
 
+const uninstallPlugin = mock<typeof ApiClient.uninstallPlugin>(async () => {
+  if (!uninstallResult) throw new Error("no stub set");
+  return uninstallResult();
+});
+
 mock.module("../api/client", () => ({
   ...realClient,
   listWorkspaceSecretKeys,
   uninstallConnector,
+  uninstallPlugin,
 }));
 
 const ReactDOMClient = await import("react-dom/client");
@@ -64,6 +70,7 @@ const { UninstallConnectorDialog } = await import(
   "../components/connectors/UninstallConnectorDialog"
 );
 
+import type * as ApiClient from "../api/client";
 import type { InstalledConnector } from "../api/client";
 
 const DECLARED: CatalogEntry["secretHeaders"] = {
@@ -131,6 +138,7 @@ beforeEach(() => {
   uninstalledWith = [];
   listWorkspaceSecretKeys.mockClear();
   uninstallConnector.mockClear();
+  uninstallPlugin.mockClear();
 });
 
 async function flush(): Promise<void> {
@@ -158,10 +166,14 @@ async function mount(element: React.ReactElement): Promise<Mounted> {
 }
 
 /** Mount the dialog already open, the way the Configure page's button leaves it. */
-async function open(connector: InstalledConnector): Promise<Mounted> {
+async function open(
+  connector: InstalledConnector,
+  owner: Pick<Parameters<typeof UninstallConnectorDialog>[0], "plugin" | "kept"> = {},
+): Promise<Mounted> {
   return mount(
     <UninstallConnectorDialog
       installed={connector}
+      {...owner}
       open
       onOpenChange={() => {}}
       onUninstalled={(notice) => uninstalledWith.push(notice)}
@@ -308,6 +320,37 @@ describe("UninstallConnectorDialog — deciding", () => {
     mounted = await open(installed({ secretHeaders: DECLARED }));
     await click(dialogButton("Remove"));
     expect(JSON.stringify(uninstallConnector.mock.calls)).not.toContain("acme.db_url");
+  });
+});
+
+describe("UninstallConnectorDialog — a plugin's connector", () => {
+  const plugin = { address: "db-query@acme", wsId: "ws_1" };
+
+  test("it is removed by the plugin's address, and a stranded key is still reported", async () => {
+    uninstallResult = async () => ({
+      ok: true,
+      scope: "workspace" as const,
+      serverName: "com-acme-db-query",
+      failedSecretKeys: ["acme.db_url"],
+      secretDeleteError: "EACCES",
+    });
+    mounted = await open(installed({ secretHeaders: DECLARED }), { plugin });
+    expect(popup()?.textContent).toContain("acme.db_url");
+    await click(dialogButton("Remove"));
+    expect(uninstallPlugin.mock.calls).toEqual([["db-query@acme", "workspace", "ws_1"]]);
+    expect(uninstallConnector).not.toHaveBeenCalled();
+    expect(uninstalledWith[0]?.text).toContain("acme.db_url is still stored");
+  });
+
+  test("a connection that stays names no credential as deleted", async () => {
+    const note = "Its connection stays, because db@acme uses it too.";
+    mounted = await open(installed({ secretHeaders: DECLARED }), {
+      plugin,
+      kept: { serverNames: ["com-acme-db-query"], all: true, note },
+    });
+    expect(popup()?.textContent).toContain(note);
+    expect(popup()?.textContent).not.toContain("acme.db_url");
+    expect(listWorkspaceSecretKeys).not.toHaveBeenCalled();
   });
 });
 

@@ -1054,6 +1054,14 @@ export async function disconnectConnector(
   return unwrapStructured(result, "disconnect");
 }
 
+/** What an uninstall did with the stored secrets its connections declare. */
+export interface RemovedSecrets {
+  deletedSecretKeys?: string[];
+  failedSecretKeys?: string[];
+  retainedSecretKeys?: string[];
+  secretDeleteError?: string;
+}
+
 /**
  * Remove a workspace connector (the `uninstall` action) — works for any
  * connector type. For OAuth connectors, revokes tokens upstream first; for local
@@ -1073,15 +1081,7 @@ export async function disconnectConnector(
 export async function uninstallConnector(
   serverName: string,
   scope: "workspace",
-): Promise<{
-  ok: boolean;
-  scope: "workspace";
-  serverName: string;
-  deletedSecretKeys?: string[];
-  failedSecretKeys?: string[];
-  retainedSecretKeys?: string[];
-  secretDeleteError?: string;
-}> {
+): Promise<{ ok: boolean; scope: "workspace"; serverName: string } & RemovedSecrets> {
   const result = await callTool("nb", "manage_connectors", {
     action: "uninstall",
     serverName,
@@ -1092,15 +1092,16 @@ export async function uninstallConnector(
 
 /**
  * Remove a catalog plugin by its address (`uninstall`): everything its record
- * lists goes, its connections and its skills. For a plugin with no server,
- * which no connector's uninstall reaches. A workspace plugin is removed in
- * `workspaceId`; a person's own plugin from their identity.
+ * lists goes, its connections and its skills, except a connection another
+ * installed plugin uses. The address says which of those plugins goes; the
+ * connection's name cannot, and the server refuses it. A workspace plugin is
+ * removed in `workspaceId`; a person's own plugin from their identity.
  */
 export async function uninstallPlugin(
   address: string,
   owner: "workspace" | "person",
   workspaceId: string,
-): Promise<{ ok: boolean }> {
+): Promise<{ ok: boolean } & RemovedSecrets> {
   const result = await callTool(
     "nb",
     "manage_connectors",

@@ -537,6 +537,35 @@ describe("plugin install", () => {
     expect(existsSync(wikiSkill)).toBe(false);
   }, 30_000);
 
+  test("a person's two plugins share one connection; uninstalling one by address keeps it signed in and on", async () => {
+    writeListing([
+      publish("notion", pluginZip({ name: "notion", servers: { notion: NOTION } })),
+      publish("wiki", pluginZip({ name: "wiki", servers: { docs: NOTION } })),
+    ]);
+    const { rt, wsId, call } = await boot();
+    const scope = "identity";
+    await call({ action: "install", address: "notion@test", scope, wsId });
+    await call({ action: "install", address: "wiki@test", scope, wsId });
+    const tokens = new McpOAuthRecords({
+      owner: { type: "user", userId: ADMIN.id },
+      serverName: NOTION_SERVER,
+    });
+    await tokens.write("tokens", { access_token: "kept" });
+
+    const byName = await call({ action: "uninstall", serverName: NOTION_SERVER, scope });
+    expect(byName.structuredContent).toMatchObject({ error: "SHARED_CONNECTOR" });
+    const removed = await call({ action: "uninstall", address: "notion@test", scope });
+    expect(removed.structuredContent).toMatchObject({ keptConnectors: [NOTION_SERVER] });
+
+    const store = new IdentityConnectorStore({ workDir });
+    expect((await store.list(ADMIN.id)).map((c) => c.serverName)).toEqual([NOTION_SERVER]);
+    expect((await store.listPlugins(ADMIN.id)).map((p) => p.address)).toEqual(["wiki@test"]);
+    expect(await tokens.has("tokens")).toBe(true);
+    expect(await rt.getPermissionStore().getConnectorGrants(ADMIN.id, NOTION_SERVER)).toEqual([
+      wsId,
+    ]);
+  }, 30_000);
+
   test("update replaces what the plugin owns when its digest moves, and only then", async () => {
     writeListing([publish("notion", notionPlugin())]);
     const { rt, wsId, call } = await boot();

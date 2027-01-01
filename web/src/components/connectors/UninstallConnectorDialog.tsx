@@ -2,8 +2,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   type InstalledConnector,
   listWorkspaceSecretKeys,
+  type RemovedSecrets,
   uninstallConnector,
+  uninstallPlugin,
 } from "../../api/client";
+import type { KeptConnections } from "../../lib/plugins";
 import { workspaceKeysDeclaredBy } from "../../lib/secret-headers";
 import { ConfirmDialog } from "../ui/confirm-dialog";
 
@@ -44,7 +47,7 @@ import { ConfirmDialog } from "../ui/confirm-dialog";
  */
 function uninstallNotice(
   displayName: string,
-  res: Awaited<ReturnType<typeof uninstallConnector>>,
+  res: RemovedSecrets,
 ): { text: string; tone: "error" | "info" } | undefined {
   if (res.secretDeleteError) {
     const stranded = res.failedSecretKeys ?? [];
@@ -68,11 +71,21 @@ function uninstallNotice(
 
 export function UninstallConnectorDialog({
   installed,
+  plugin,
+  kept = null,
   open,
   onOpenChange,
   onUninstalled,
 }: {
   installed: InstalledConnector;
+  /**
+   * The plugin that owns the connector, removed by its address in `wsId`.
+   * Without one (a connector no plugin installed) the connector is removed by
+   * its name.
+   */
+  plugin?: { address: string; wsId: string };
+  /** The plugin's connections that stay, because another plugin uses them. */
+  kept?: KeptConnections | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /**
@@ -99,7 +112,9 @@ export function UninstallConnectorDialog({
   // retained notice says so afterwards. No other auth kind names a key, and
   // naming one uninstall does not delete would make the dialog a worse lie than
   // the silence it replaces.
-  const keys = useMemo(() => (cat ? workspaceKeysDeclaredBy(cat) : []), [cat]);
+  // A connection that stays keeps its credentials, so none is named.
+  const stays = kept?.serverNames.includes(installed.serverName) ?? false;
+  const keys = useMemo(() => (cat && !stays ? workspaceKeysDeclaredBy(cat) : []), [cat, stays]);
 
   const [stored, setStored] = useState<Map<string, string> | null>(null);
   const [listFailed, setListFailed] = useState(false);
@@ -138,14 +153,19 @@ export function UninstallConnectorDialog({
       open={open}
       onOpenChange={onOpenChange}
       title={`Remove ${displayName}?`}
-      description="Removes it for everyone in this workspace, along with its tool permissions."
+      description={
+        plugin && kept?.all
+          ? `Removes ${plugin.address} for everyone in this workspace. ${kept.note}`
+          : `Removes it for everyone in this workspace, along with its tool permissions.${kept ? ` ${kept.note}` : ""}`
+      }
       confirmLabel="Remove"
       pendingLabel="Removing…"
       destructive
       onConfirm={async () => {
-        onUninstalled(
-          uninstallNotice(displayName, await uninstallConnector(installed.serverName, "workspace")),
-        );
+        const removed = plugin
+          ? await uninstallPlugin(plugin.address, "workspace", plugin.wsId)
+          : await uninstallConnector(installed.serverName, "workspace");
+        onUninstalled(uninstallNotice(displayName, removed));
       }}
     >
       {named.length > 0 && (

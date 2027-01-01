@@ -1339,13 +1339,109 @@ describe("PluginDetailPage — a person's plugin", () => {
     expect(location).toBe(`/w/${SLUG}/plugins`);
   });
 
+  describe("a plugin that shares its connection with another", () => {
+    const shared = (serverName: string) =>
+      new Error(`"${serverName}" is used by github-direct@acme and github@acme`);
+
+    test("a person's is removed by its address, and the dialog says the connection stays", async () => {
+      const old: Plugin = {
+        ...granola(true),
+        id: "person:plugin:granola-direct@acme",
+        address: "granola-direct@acme",
+      };
+      plugins = [old, { ...old, id: "person:plugin:granola@acme", address: "granola@acme" }];
+      personal = [granolaConnector([WS_ID])];
+      removePersonalConnector.mockImplementation(async (serverName) => {
+        throw shared(serverName);
+      });
+      mounted = await mount(pagePath(old.id));
+      await clickMenuItem(mounted.container, "Granola", "Remove…");
+      expect(dialog()?.textContent).toContain(
+        "Removes granola-direct@acme from your account. Its connection stays, because granola@acme uses it too.",
+      );
+      expect(dialog()?.textContent).not.toContain("Signs out");
+      await click(button(dialog()!, "Remove"));
+      expect(uninstallPlugin).toHaveBeenCalledWith("granola-direct@acme", "person", WS_ID);
+      expect(location).toBe(`/w/${SLUG}/plugins`);
+    });
+
+    test("a workspace's is removed by its address, and its update leaves the sidebar count", async () => {
+      const old: Plugin = {
+        ...GITHUB,
+        id: "workspace:plugin:github-direct@acme",
+        address: "github-direct@acme",
+        updateAvailable: true,
+      };
+      const next: Plugin = {
+        ...GITHUB,
+        id: "workspace:plugin:github@acme",
+        address: "github@acme",
+      };
+      plugins = [old, next];
+      uninstallConnector.mockImplementation(async (serverName) => {
+        throw shared(serverName);
+      });
+      uninstallPlugin.mockImplementation(async () => {
+        plugins = [next];
+        return { ok: true };
+      });
+      mounted = await mount(pagePath(old.id), "admin", { withUpdatesProvider: true });
+      expect(sidebarUpdateCount).toBe(1);
+      await clickMenuItem(mounted.container, "GitHub", "Remove…");
+      expect(dialog()?.textContent).toContain(
+        "Removes github-direct@acme for everyone in this workspace. Its connection stays, because github@acme uses it too.",
+      );
+      await click(button(dialog()!, "Remove"));
+      expect(uninstallPlugin).toHaveBeenCalledWith("github-direct@acme", "workspace", WS_ID);
+      expect(location).toBe(`/w/${SLUG}/plugins`);
+      expect(sidebarUpdateCount).toBe(0);
+    });
+
+    test("a plugin that shares one of two connections names the one that stays", async () => {
+      const old: Plugin = {
+        ...granola(true),
+        address: "suite@acme",
+        servers: [
+          { serverName: "granola", status: "ready", account: null },
+          { serverName: "calendar", status: "ready", account: null },
+        ],
+      };
+      plugins = [
+        old,
+        { ...granola(true), id: "person:plugin:granola@acme", address: "granola@acme" },
+      ];
+      personal = [granolaConnector([])];
+      mounted = await mount(pagePath(old.id));
+      await clickMenuItem(mounted.container, "Granola", "Remove…");
+      expect(dialog()?.textContent).toContain(
+        "Signs out and removes it from your account. granola stays, because granola@acme uses it too.",
+      );
+      await click(button(dialog()!, "Remove"));
+      expect(uninstallPlugin.mock.calls).toEqual([["suite@acme", "person", WS_ID]]);
+      expect(removePersonalConnector).not.toHaveBeenCalled();
+    });
+
+    test("another owner's plugin with the same server shares nothing", async () => {
+      const mine: Plugin = { ...granola(true), address: "granola@acme" };
+      plugins = [
+        { ...mine, id: "workspace:plugin:granola@acme", owner: { kind: "workspace" } },
+        mine,
+      ];
+      personal = [granolaConnector([WS_ID])];
+      mounted = await mount(pagePath(mine.id));
+      await clickMenuItem(mounted.container, "Granola", "Remove…");
+      expect(dialog()?.textContent).toContain("Signs out and removes it from your account.");
+      expect(dialog()?.textContent).not.toContain("stays");
+    });
+  });
+
   test("removing an ungranted personal plugin with a pending update clears the sidebar update count", async () => {
     plugins = [{ ...granola(false), address: "granola@acme", updateAvailable: true }];
     personal = [granolaConnector([])];
-    removePersonalConnector.mockImplementation(async (serverName) => {
+    uninstallPlugin.mockImplementation(async () => {
       plugins = [];
       personal = [];
-      return { ok: true, scope: "identity", serverName, revokedWorkspaces: 0 };
+      return { ok: true };
     });
     mounted = await mount(pagePath("person:granola"), "member", { withUpdatesProvider: true });
     expect(sidebarUpdateCount).toBe(1);
