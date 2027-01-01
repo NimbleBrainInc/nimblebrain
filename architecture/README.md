@@ -22,6 +22,7 @@ Each document has one job, organized by **load frequency × blast radius**:
 
 | File | Covers |
 |---|---|
+| [`plugin-connections.md`](./plugin-connections.md) | Connections several plugins name: which plugin's settings one runs on, and when an update or a removal moves it |
 | [`web-shell.md`](./web-shell.md) | First-party React web shell (`web/`): workspace write gating, autosave forms & notices, chat panel state ownership, workspace scope, draft-store decoupling, and main-area route reuse |
 
 ## Shrinking oversized nested `AGENTS.md` files

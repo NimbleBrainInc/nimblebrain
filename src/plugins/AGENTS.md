@@ -76,13 +76,12 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   the owner's record chain (`serializePerWorkspace`, `serializePerPerson` in
   `src/workspace/serialize.ts`), and `WorkspaceStore`'s own mutators hold an inner one, so a
   connector, record, hook or member write never loses another.
-- **Update moves only the connections this plugin supplies** (it is the first record naming the
-  server). When the new record changes the endpoint, transport, scopes, authorization params or
-  OAuth client, the connection's OAuth records go, then the ref is rewritten in place: it signs in
-  again (`reconnectedConnectors`). Credentials go first so an interruption never stores new settings
-  beside old credentials, and the move is judged against the plugin's current record as well as the
-  stored ref, so a retry of a stopped update repeats it until the new record lands. A brokered
-  connection is left alone (its endpoint is the broker's session). A connection another plugin supplies is not changed.
+- **A connection runs on one plugin's settings, its supplier's**
+  ([`architecture/plugin-connections.md`](../../architecture/plugin-connections.md)). An update moves
+  only the connections its plugin supplies. When a supplier is removed, or drops the server, the
+  connection moves to the next plugin naming it (`handOver` in `src/tools/plugin-install.ts`).
+  Either way credentials go before new settings are stored, and it signs in again
+  (`reconnectedConnectors`). A brokered connection is left alone.
 - **Existing installs are adopted at boot, before any connector starts** (`src/tools/plugin-adopt.ts`,
   called from `Runtime.start` through `adoptExistingInstalls`, under the owner's lifecycle lock). A
   connector qualifies only when it carries no `installedBy` and no `addedBy: "owner"`, carries
