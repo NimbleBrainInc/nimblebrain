@@ -1,10 +1,13 @@
+import { readFileSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { serverNameFromRef } from "../connectors/runtime/paths.ts";
 import type { ConnectorRef } from "../connectors/runtime/types.ts";
+import type { GrantCheck } from "../permissions/permission-store.ts";
 import type { InstalledPluginRecord } from "../plugins/installed/record.ts";
 import { writeJsonAtomic } from "../util/atomic-json.ts";
 import { serializePerPerson } from "../workspace/serialize.ts";
+import { WORKSPACE_ID_RE } from "../workspace/workspace-store.ts";
 import { IdentityContext } from "./context.ts";
 
 /**
@@ -48,6 +51,26 @@ interface IdentityConnectorRecord {
   plugins?: InstalledPluginRecord[];
 }
 
+/** What a person's record holds, each array present. */
+export interface IdentityConnectors {
+  connectors: ConnectorRef[];
+  plugins: InstalledPluginRecord[];
+}
+
+function parseRecord(content: string): IdentityConnectors {
+  const record = JSON.parse(content) as IdentityConnectorRecord;
+  return {
+    connectors: Array.isArray(record.connectors) ? record.connectors : [],
+    plugins: Array.isArray(record.plugins) ? record.plugins : [],
+  };
+}
+
+/** The record on in `grantedIn`, with no list when that is nowhere. */
+function withGrants(record: InstalledPluginRecord, grantedIn: string[]): InstalledPluginRecord {
+  const { grantedIn: _, ...rest } = record;
+  return grantedIn.length > 0 ? { ...rest, grantedIn } : rest;
+}
+
 export class IdentityConnectorStore {
   readonly #workDir: string;
 
@@ -86,17 +109,83 @@ export class IdentityConnectorStore {
   }
 
   /**
+   * The connectors and plugins together, read synchronously because the per-run
+   * skill pool (`Runtime.loadConversationSkills`) is.
+   */
+  readNow(userId: string): IdentityConnectors {
+    try {
+      return parseRecord(readFileSync(this.#recordPath(userId), "utf-8"));
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return { connectors: [], plugins: [] };
+      throw err;
+    }
+  }
+
+  /**
    * Write one plugin's record: replace the record of the same address in place
    * (an update keeps its install order), else append it.
    */
   putPlugin(userId: string, record: InstalledPluginRecord): Promise<void> {
     return serializePerPerson(userId, async () => {
-      const current = await this.#read(userId);
-      const i = current.plugins.findIndex((p) => p.address === record.address);
-      const plugins = [...current.plugins];
-      if (i >= 0) plugins[i] = record;
-      else plugins.push(record);
-      await this.#write(userId, current.connectors, plugins);
+      const { connectors, plugins } = await this.#read(userId);
+      const i = plugins.findIndex((p) => p.address === record.address);
+      // The stored grants, never the caller's copy: they may have changed since.
+      const { grantedIn: _, ...rest } = record;
+      const next = withGrants(rest, plugins[i]?.grantedIn ?? []);
+      if (i >= 0) plugins[i] = next;
+      else plugins.push(next);
+      await this.#write(userId, connectors, plugins);
+    });
+  }
+
+  /**
+   * Turn the plugin at `address` on or off in `wsId`, on its record
+   * (`InstalledPluginRecord.grantedIn`). Turning on asks `admits` as it writes.
+   * `refused` when `admits` says no or the plugin is not installed.
+   */
+  setPluginGrant(
+    userId: string,
+    address: string,
+    wsId: string,
+    on: boolean,
+    admits: GrantCheck = async () => true,
+  ): Promise<"changed" | "unchanged" | "refused"> {
+    if (!WORKSPACE_ID_RE.test(wsId)) throw new Error(`Invalid workspace id: ${wsId}`);
+    return serializePerPerson(userId, async () => {
+      const { connectors, plugins } = await this.#read(userId);
+      const i = plugins.findIndex((p) => p.address === address);
+      const record = plugins[i];
+      if (!record) return "refused";
+      const current = record.grantedIn ?? [];
+      if (current.includes(wsId) === on) return "unchanged";
+      if (on && !(await admits())) return "refused";
+      plugins[i] = withGrants(
+        record,
+        on ? [...current, wsId] : current.filter((id) => id !== wsId),
+      );
+      await this.#write(userId, connectors, plugins);
+      return "changed";
+    });
+  }
+
+  /**
+   * Turn every plugin off in `wsId`, then run `leave`, which removes the
+   * person's seat there, before another write of the record runs. As
+   * `PermissionStore.revokeWorkspace`, for the grants this record holds.
+   */
+  revokeWorkspace<T>(userId: string, wsId: string, leave: () => Promise<T>): Promise<T> {
+    return serializePerPerson(userId, async () => {
+      const { connectors, plugins } = await this.#read(userId);
+      if (plugins.some((p) => p.grantedIn?.includes(wsId))) {
+        const next = plugins.map((p) =>
+          withGrants(
+            p,
+            (p.grantedIn ?? []).filter((id) => id !== wsId),
+          ),
+        );
+        await this.#write(userId, connectors, next);
+      }
+      return leave();
     });
   }
 
@@ -117,9 +206,7 @@ export class IdentityConnectorStore {
    * (hand-edited, partial) reads that array as empty; a JSON *syntax* error
    * propagates, since a corrupt record is a real fault the caller must see.
    */
-  async #read(
-    userId: string,
-  ): Promise<{ connectors: ConnectorRef[]; plugins: InstalledPluginRecord[] }> {
+  async #read(userId: string): Promise<IdentityConnectors> {
     let content: string;
     try {
       content = await readFile(this.#recordPath(userId), "utf-8");
@@ -127,11 +214,7 @@ export class IdentityConnectorStore {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return { connectors: [], plugins: [] };
       throw err;
     }
-    const record = JSON.parse(content) as IdentityConnectorRecord;
-    return {
-      connectors: Array.isArray(record.connectors) ? record.connectors : [],
-      plugins: Array.isArray(record.plugins) ? record.plugins : [],
-    };
+    return parseRecord(content);
   }
 
   /**

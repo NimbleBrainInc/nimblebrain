@@ -1,6 +1,7 @@
 import { catalogEntryForRef } from "../connectors/catalog/catalog.ts";
 import { serverNameFromRef } from "../connectors/runtime/paths.ts";
 import type { ConnectorRef } from "../connectors/runtime/types.ts";
+import { IdentityConnectorStore } from "../identity/connector-store.ts";
 import type { UserIdentity } from "../identity/provider.ts";
 import { ORG_ADMIN_ROLES } from "../identity/types.ts";
 import type { UserStore } from "../identity/user.ts";
@@ -886,7 +887,17 @@ async function handleRemoveMember(
   }
 
   try {
-    const updated = await ctx.workspaceStore.removeMember(workspaceId, userId);
+    // First, so a failure leaves a member with nothing on rather than a former
+    // member whose grants come back when they do (ADR-0069).
+    const updated = await ctx.runtime
+      .getPermissionStore()
+      .revokeWorkspace(userId, workspaceId, () =>
+        new IdentityConnectorStore({ workDir: ctx.runtime.getWorkDir() }).revokeWorkspace(
+          userId,
+          workspaceId,
+          () => ctx.workspaceStore.removeMember(workspaceId, userId),
+        ),
+      );
     logMemberChange(ctx, "removed", workspaceId, userId);
     const data = {
       removed: { userId },

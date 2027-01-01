@@ -301,4 +301,40 @@ describe("PermissionStore — personal-connector grants", () => {
       cleanup();
     }
   });
+
+  test("overlapping writes of one record keep both: a policy save never restores a revoked grant", async () => {
+    const { store, cleanup } = freshStore();
+    const owner = { scope: "user", userId: "u1" } as const;
+    try {
+      await store.grantConnector("u1", "granola", WS);
+      await Promise.all([
+        store.revokeConnector("u1", "granola", WS),
+        store.setConnector(owner, "granola", { send: "disallow" }),
+      ]);
+      expect(await store.getConnectorGrants("u1", "granola")).toEqual([]);
+      expect(await store.getConnector(owner, "granola")).toEqual({ send: "disallow" });
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("a grant that races its owner leaving never outlives the seat, whichever is first", async () => {
+    for (const first of ["grant", "leave"]) {
+      const { store, cleanup } = freshStore();
+      let seated = true;
+      const grant = () => store.grantConnector("u1", "granola", WS, async () => seated);
+      const leave = () =>
+        store.revokeWorkspace("u1", WS, async () => {
+          // The seat goes some time after the grants do.
+          await new Promise((r) => setTimeout(r, 5));
+          seated = false;
+        });
+      try {
+        await Promise.all(first === "grant" ? [grant(), leave()] : [leave(), grant()]);
+        expect([first, await store.getConnectorGrants("u1", "granola")]).toEqual([first, []]);
+      } finally {
+        cleanup();
+      }
+    }
+  });
 });

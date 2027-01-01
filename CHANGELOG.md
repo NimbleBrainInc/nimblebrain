@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- A plugin of your own that brings only skills is off in every workspace until you turn it on there, ones installed before this release included: open its page under **Plugins** and choose **Use here** ([docs](https://docs.nimblebrain.ai/using/personal-connectors/#plugins-that-bring-only-skills)).
+
+### Fixed
+
+- The skills of a plugin of your own load only in workspaces where you turned the plugin on. Those bound to none of its servers loaded in every workspace you are in ([docs](https://docs.nimblebrain.ai/using/personal-connectors/#plugins-that-bring-only-skills)).
+- Leaving a workspace, or being removed from it, turns your own connectors and plugins off there, so coming back turns nothing on by itself.
+
 ## [0.106.0] - 2026-12-31
 
 ### Breaking

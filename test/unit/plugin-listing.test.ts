@@ -396,7 +396,7 @@ describe("projectPlugins", () => {
     ]);
   });
 
-  test("a person's plugin lists its unbound skills wherever its owner is, and a connection's bound skills where it is granted", () => {
+  test("a person's plugin says how an unbound skill loads only where the plugin is on, and lists a connection's bound skills where it is granted", () => {
     const suite: InstalledPluginRecord = {
       ...record("suite@test", ["com.notion/mcp", "app.linear/mcp"]),
       skills: [
@@ -409,14 +409,14 @@ describe("projectPlugins", () => {
       ...record("notes@test", []),
       skills: [{ name: "notes", sha: "0".repeat(64) }],
     };
-    const listed = (notionGrants: string[]): unknown => {
+    const listed = (notionGrants: string[], linearGrants = [OTHER_WS]): unknown => {
       const out = projectPlugins(
         facts({
           personal: [
             { ...ready("com-notion-mcp"), grantedWorkspaces: notionGrants },
-            { ...ready("app-linear-mcp"), grantedWorkspaces: [OTHER_WS] },
+            { ...ready("app-linear-mcp"), grantedWorkspaces: linearGrants },
           ],
-          personalRecords: [suite, notes],
+          personalRecords: [suite, { ...notes, grantedIn: notionGrants }],
           // The workspace's own bound skill for a connection of the same name
           // is the workspace's: the person's comes from their own store.
           overlays: [{ server: "com-notion-mcp", name: "notion", description: "The team's" }],
@@ -441,13 +441,19 @@ describe("projectPlugins", () => {
       description: "Write well",
       kind: "unbound",
       loadsAs: "plugin:suite@test:writing",
-      loading: { mechanism: "on_request" },
     };
-    // Nothing of it needs a grant, so it acts here.
-    const skillOnly = ["person:plugin:notes@test", true, [{ name: "notes", kind: "unbound" }]];
+    // With no connection, its own grant says where it acts.
+    const skillOnly = (on: boolean) => [
+      "person:plugin:notes@test",
+      on,
+      [{ name: "notes", kind: "unbound" }],
+    ];
 
     // Neither connection is granted here: no bound skill reaches this workspace.
-    expect(listed([OTHER_WS])).toEqual([["person:plugin:suite@test", false, [writing]], skillOnly]);
+    expect(listed([OTHER_WS])).toEqual([
+      ["person:plugin:suite@test", false, [writing]],
+      skillOnly(false),
+    ]);
 
     // One is: its bound skill does, as its owner's store holds it, and the other's does not.
     expect(listed([WS])).toEqual([
@@ -464,7 +470,14 @@ describe("projectPlugins", () => {
           writing,
         ],
       ],
-      skillOnly,
+      skillOnly(true),
+    ]);
+
+    // Both are, so the plugin is on here and its unbound skill loads.
+    const loading = { mechanism: "on_request" };
+    expect(listed([WS], [WS])).toMatchObject([
+      ["person:plugin:suite@test", true, [{}, {}, { ...writing, loading }]],
+      skillOnly(true),
     ]);
   });
 

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { UserIdentity } from "../../../src/identity/provider.ts";
 import type { User } from "../../../src/identity/user.ts";
 import { UserStore } from "../../../src/identity/user.ts";
+import { PermissionStore } from "../../../src/permissions/permission-store.ts";
 import type { Runtime } from "../../../src/runtime/runtime.ts";
 import type { InProcessTool } from "../../../src/tools/in-process-app.ts";
 import {
@@ -13,6 +14,7 @@ import {
 } from "../../../src/tools/workspace-mgmt-tools.ts";
 import { WorkspaceStore } from "../../../src/workspace/workspace-store.ts";
 import { makeIdentity } from "../../helpers/identity.ts";
+import { stub } from "../../helpers/stub.ts";
 import { parseResult, resultText } from "../../helpers/tool-result.ts";
 
 // ── Helpers ───────────────────────────────────────────────────────
@@ -33,10 +35,12 @@ function makeCtx(): ManageWorkspacesContext {
   return {
     getIdentity: () => currentIdentity,
     workspaceStore: wsStore,
-    // Member management never reaches the runtime — only `delete` does, and
-    // that is `manage_workspaces`' own test. A stub that would throw if a
-    // member handler ever grew a runtime read is the point.
-    runtime: {} as Runtime,
+    // Member management reaches the runtime for one thing, the grants a removed
+    // member made; the stub throws on any other read.
+    runtime: stub<Runtime>({
+      getPermissionStore: () => new PermissionStore(workDir),
+      getWorkDir: () => workDir,
+    }),
     userStore,
   };
 }

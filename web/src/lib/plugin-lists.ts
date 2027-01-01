@@ -167,9 +167,9 @@ export interface SkillsModel {
   rows: AuthoredSkill[];
   /**
    * Skills that came with the segment's plugins and match the search, by
-   * name. The listing gives a plugin only the skills that reach this
-   * workspace (a skill bound to a connection where that connection is on, one
-   * bound to none wherever its owner is), so none is filtered here.
+   * name. The listing gives a skill bound to a connection only where that
+   * connection is on, and one bound to none wherever its owner is, with no
+   * `loading` where its plugin is off, so none is filtered here.
    */
   fromPlugins: PluginSkillRow[];
 }

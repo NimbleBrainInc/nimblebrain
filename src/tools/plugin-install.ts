@@ -64,7 +64,9 @@ import type { ListedEntry } from "../catalogs/listing.ts";
 import type { CatalogPolicy } from "../config/catalogs.ts";
 import { projectServerDetailToCatalogListing } from "../connectors/catalog/projection.ts";
 import type { CatalogListing } from "../connectors/catalog/types.ts";
+import { serverNameFromRef } from "../connectors/runtime/paths.ts";
 import type { ConnectorRef } from "../connectors/runtime/types.ts";
+import { IdentityConnectorStore } from "../identity/connector-store.ts";
 import { log } from "../observability/log.ts";
 import {
   ArtifactError,
@@ -72,6 +74,7 @@ import {
   type PluginContents,
   readArtifact,
 } from "../plugins/installed/artifact.ts";
+import { recordGrantedIn } from "../plugins/installed/grants.ts";
 import {
   boundConnectorOf,
   connectionOf,
@@ -89,6 +92,7 @@ import {
   removeManagedSkill,
 } from "../skills/managed-skills.ts";
 import { keyedChain } from "../workspace/serialize.ts";
+import { setPersonalGrant } from "./personal-grants.ts";
 
 /** The acts on a plugin that are admitted one by one. */
 export type PluginAct = "install" | "update" | "uninstall";
@@ -317,6 +321,54 @@ export function materializeSkills(
     });
   }
   return out;
+}
+
+/** End every grant a person's plugin has by its address. */
+async function endPluginGrants(
+  runtime: Runtime,
+  owner: PluginOwner,
+  address: string,
+): Promise<void> {
+  if (owner.kind !== "person") return;
+  const store = new IdentityConnectorStore({ workDir: runtime.getWorkDir() });
+  const record = (await store.listPlugins(owner.userId)).find((p) => p.address === address);
+  for (const wsId of record?.grantedIn ?? []) {
+    await setPersonalGrant(runtime, owner.userId, { address }, wsId, false);
+  }
+}
+
+/**
+ * Before an update releases the last connections of a person's plugin, grant it
+ * by its address where they have it on, since the address alone says so once
+ * they are gone. While they are installed the address decides nothing, so this
+ * turns nothing on. A plugin that has no connection already is left as it is.
+ *
+ * Its owner may turn it off at any point: a connection revoked before a grant is
+ * written fails `stillOn`, and one revoked after takes the grant with it
+ * (`handleRevokeConnector`).
+ */
+async function carryGrantsToAddress(
+  runtime: Runtime,
+  owner: PluginOwner,
+  record: InstalledPluginRecord,
+): Promise<void> {
+  if (owner.kind !== "person") return;
+  const { userId } = owner;
+  const { address } = record;
+  const { connectors } = new IdentityConnectorStore({ workDir: runtime.getWorkDir() }).readNow(
+    userId,
+  );
+  const installed = new Set(connectors.map(serverNameFromRef));
+  if (!record.connectors.some((c) => installed.has(connectionOf(c)))) return;
+  const grantsNow = () => runtime.getPermissionStore().grantsNow(userId);
+  const stillOn = (wsId: string) =>
+    recordGrantedIn(record, { connectors, grants: grantsNow() }, wsId);
+
+  await endPluginGrants(runtime, owner, address);
+  for (const wsId of new Set(Object.values(grantsNow()).flat())) {
+    if (!stillOn(wsId)) continue;
+    await setPersonalGrant(runtime, userId, { address }, wsId, true, () => stillOn(wsId));
+  }
 }
 
 /** Remove the managed skills `record` lists. */
@@ -635,6 +687,8 @@ async function updatePluginNow(
   const dropped = record.connectors
     .map((c) => c.name)
     .filter((name) => !contents.servers.some((s) => s.name === name));
+  // An update ends no grant (ADR-0069), and the release ends a dropped connection's.
+  if (contents.servers.length === 0) await carryGrantsToAddress(ctx.runtime, owner, record);
   removeSkills(ctx.runtime, owner, record);
   const released = await releaseConnections(ctx, owner, dropped, others);
   if ("isError" in released) return released;
@@ -647,6 +701,8 @@ async function updatePluginNow(
       required: requiredFor(ctx.runtime, owner, entry),
     }),
   );
+  // With a connection, only its owner's grant of that turns the plugin on.
+  if (contents.servers.length > 0) await endPluginGrants(ctx.runtime, owner, address);
   await reconcileWorkspaceUi(ctx.runtime, owner);
   return {
     content: textContent(`Updated ${address} to ${digest}.${reconnectedNote(connected.connected)}`),

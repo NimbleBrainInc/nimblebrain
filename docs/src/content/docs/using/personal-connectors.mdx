@@ -62,7 +62,7 @@ You can also answer from **chat**. The agent knows which of your connectors are 
 
 In a workspace, **Plugins** → your connector opens its page. The header shows the account it is signed in as, that it uses your account, and a **⋮** menu holding **Sign out** (while signed in) and **Remove**. When the sign-in is not ready, a prompt under the header offers **Connect**, which brings you back to this workspace's **Plugins**. When the plugin's catalog has an update, an **Update available** notice sits above the tabs with **Update** (if connection settings changed, you may need to sign in again). Tabs below separate:
 
-- **Workspaces** — **In this workspace** (**Use here**, after a confirm naming the account and the workspace and signing you in when needed, or **In use here** with **Stop using here**, confirmed first), followed by every workspace you belong to, this one first and marked **This workspace**, each reading **On** or **Off** (see below).
+- **Workspaces** — **In this workspace** (**Use here**, after a confirm naming the account and the workspace and signing you in when needed, or **In use here** with **Stop using here**, confirmed first), followed by every workspace you belong to, this one first and marked **This workspace**, each reading **On** or **Off**, or **Partly on** where only some of the plugin's connections are (see below).
 - **Apps** — when the plugin places views, each view it declares.
 - **Permissions** — your own policy for its tools (see below).
 
@@ -75,6 +75,12 @@ Turning it on elsewhere needs no sign-in. When the connector is not signed in, t
 Once a personal connector is **granted into the workspace you're chatting in**, its tools are available to the agent there, namespaced to that workspace. Ask the agent to use the service ("summarize my last three Granola meetings") and it will call the connector's tools. In a workspace where you haven't granted it, those tools simply aren't present.
 
 When a tool returns an app view (a `ui://` resource), the view renders in the chat as a workspace connector's does. It reaches only your own connection: its calls run with your account, and it cannot call the workspace's connector of the same service, nor can that connector's view call yours. A granted personal plugin's page and its row on **Plugins** list the sidebar views its service declares; they open from the chat, not the sidebar.
+
+## Plugins that bring only skills
+
+A plugin of your own can bring skills and no service to sign in to. It follows the same rule: its skills load only in workspaces where you turn it on, and only for you. Its page, under **Plugins**, has **Use here** and **Stop using here** for the workspace you are in. They act at once, with no confirm, because the plugin uses no account of yours. Installing it from inside a workspace turns it on there. Where it is off, your agent cannot read its skills either, even one it has seen elsewhere; you can, on its page.
+
+When a plugin brings both a service and skills that belong to no service, those skills load where every connection it has is on. Two plugins that share their only connection are on and off together.
 
 ## Tool permissions
 
@@ -101,7 +107,7 @@ way it stops the agent — immediately, and visibly in the item's delivery ledge
 
 ## Signing out and removing
 
-A personal connector has the same three verbs as a [workspace one](/using/connectors#sign-out-and-remove): **Stop using here** ends a grant, **Sign out** ends the sign-in, and **Remove** ends the connector. Each asks you to confirm first.
+A personal connector has the same three verbs as a [workspace one](/using/connectors#sign-out-and-remove): **Stop using here** ends a grant (as does leaving the workspace, so coming back turns nothing on), **Sign out** ends the sign-in, and **Remove** ends the connector. Each asks you to confirm first.
 
 **Sign out**, in the **⋮** menu on the connector's plugin page, ends the sign-in and keeps everything else:
 

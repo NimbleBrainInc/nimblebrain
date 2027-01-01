@@ -56,7 +56,11 @@ import {
   resolveLoadingMechanism,
   type SkillLoadingMechanism,
 } from "../../skills/loading.ts";
-import { isManagedSkillPath, managedSkillPlugin } from "../../skills/managed-skills.ts";
+import {
+  isManagedSkillPath,
+  managedSkillPlugin,
+  managedSkillRoots,
+} from "../../skills/managed-skills.ts";
 import {
   DEFAULT_LOADING_STRATEGY,
   DEFAULT_SKILL_PRIORITY,
@@ -1699,7 +1703,8 @@ type SkillIdentity = NonNullable<ReturnType<Runtime["getCurrentIdentity"]>>;
 /**
  * A plugin's managed skill: read under its owner's wall (a member of the
  * workspace whose store holds it, or the person whose store does), never
- * written.
+ * written. A person's unbound one reaches an agent only where its plugin is on
+ * ({@link offHereForAgent}).
  */
 async function managedSkillAccess(
   runtime: Runtime,
@@ -1711,8 +1716,41 @@ async function managedSkillAccess(
   if (mode === "write") {
     return { allowed: false, reason: managedSkillMessage(path) };
   }
-  if (extractUserIdFromPath(path, workDir)) return userScopeAccess(path, workDir, identity);
+  if (extractUserIdFromPath(path, workDir)) {
+    const access = userScopeAccess(path, workDir, identity);
+    if (!access.allowed || !offHereForAgent(runtime, path, workDir, identity)) return access;
+    return {
+      allowed: false,
+      reason:
+        "This skill came with a plugin of the user's own that is off in this workspace. " +
+        "Only the user turns it on, from the plugin's page",
+    };
+  }
   return workspaceScopeAccess(runtime, path, workDir, identity, "read");
+}
+
+/**
+ * Whether `path` is an unbound skill of a person's plugin that is off in the
+ * call's workspace (ADR-0069), asked for by anyone but the shell (`shellCall`,
+ * as {@link autoLoadWriteRefusal} reads it): its owner reads it on its page
+ * wherever they are, and an agent that kept its id does not. The pool a run
+ * loads says what is on; `keepOffHere` leaves in a skill turned off on its own,
+ * which stays readable.
+ */
+function offHereForAgent(
+  runtime: Runtime,
+  path: string,
+  workDir: string,
+  identity: SkillIdentity,
+): boolean {
+  if (getRequestContext()?.shellCall) return false;
+  const target = resolve(path);
+  const { pluginSkills } = managedSkillRoots(workDir, { kind: "person", userId: identity.id });
+  if (!target.startsWith(`${resolve(pluginSkills)}${sep}`)) return false;
+  const { wsId } = resolveCallContext(runtime);
+  return !runtime
+    .loadConversationSkills(wsId, identity.id, { keepOffHere: true })
+    .some((s) => s.sourcePath !== undefined && resolve(s.sourcePath) === target);
 }
 
 /** Connector-tier access: Layer 1 vendored skills are world-readable, never mutable. */

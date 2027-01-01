@@ -37,10 +37,9 @@ export declare const PluginServer: import("@sinclair/typebox").TObject<{
 }>;
 export type PluginServer = Static<typeof PluginServer>;
 /**
- * A skill that comes with the plugin and reaches this workspace: one bound to
- * a connection of it, or an unbound one its installed-plugin record names
- * (ADR-0077). A bound skill is its connection's, so every plugin that has the
- * connection lists it.
+ * A skill that comes with the plugin: one bound to a connection of it, or an
+ * unbound one its installed-plugin record names (ADR-0077). A bound skill is its
+ * connection's, so every plugin that has the connection lists it.
  */
 export declare const PluginSkill: import("@sinclair/typebox").TObject<{
     name: import("@sinclair/typebox").TString;
@@ -95,7 +94,7 @@ export declare const Plugin: import("@sinclair/typebox").TObject<{
     /**
      * Whether the plugin acts in the requested workspace. Always true for a
      * workspace plugin; for a person's plugin, whether its owner granted every
-     * connection it has here, so one with no connection acts here.
+     * connection it has here, or the plugin itself when it has none.
      */
     granted: import("@sinclair/typebox").TBoolean;
     /** Its connections here. None for a plugin that brings only skills. */
@@ -112,8 +111,8 @@ export declare const Plugin: import("@sinclair/typebox").TObject<{
         }>, import("@sinclair/typebox").TNull]>;
     }>>;
     /**
-     * The skills that reach the requested workspace. For a person's plugin: an
-     * unbound one loads in every workspace its owner is in, granted here or not,
+     * The plugin's skills. For a person's plugin: an unbound one loads only where
+     * the plugin is granted, and is listed without `loading` where it is not,
      * and a bound (`overlay`) one is delivered by its connection's tools, so it
      * is listed only where that connection is granted. A person's skills reach
      * their owner's runs alone.
@@ -198,7 +197,7 @@ export declare const PluginsListOutput: import("@sinclair/typebox").TObject<{
         /**
          * Whether the plugin acts in the requested workspace. Always true for a
          * workspace plugin; for a person's plugin, whether its owner granted every
-         * connection it has here, so one with no connection acts here.
+         * connection it has here, or the plugin itself when it has none.
          */
         granted: import("@sinclair/typebox").TBoolean;
         /** Its connections here. None for a plugin that brings only skills. */
@@ -215,8 +214,8 @@ export declare const PluginsListOutput: import("@sinclair/typebox").TObject<{
             }>, import("@sinclair/typebox").TNull]>;
         }>>;
         /**
-         * The skills that reach the requested workspace. For a person's plugin: an
-         * unbound one loads in every workspace its owner is in, granted here or not,
+         * The plugin's skills. For a person's plugin: an unbound one loads only where
+         * the plugin is granted, and is listed without `loading` where it is not,
          * and a bound (`overlay`) one is delivered by its connection's tools, so it
          * is listed only where that connection is granted. A person's skills reach
          * their owner's runs alone.

@@ -49,10 +49,9 @@ export const PluginServer = Type.Object({
 export type PluginServer = Static<typeof PluginServer>;
 
 /**
- * A skill that comes with the plugin and reaches this workspace: one bound to
- * a connection of it, or an unbound one its installed-plugin record names
- * (ADR-0077). A bound skill is its connection's, so every plugin that has the
- * connection lists it.
+ * A skill that comes with the plugin: one bound to a connection of it, or an
+ * unbound one its installed-plugin record names (ADR-0077). A bound skill is its
+ * connection's, so every plugin that has the connection lists it.
  */
 export const PluginSkill = Type.Object({
   name: Type.String(),
@@ -70,6 +69,7 @@ export const PluginSkill = Type.Object({
   // The fields below are an `unbound` skill's, read from its file in its
   // owner's skill pool: what `skills__list` reports of it, so a client shows
   // when it loads and reads it without a second listing or a rule of its own.
+  // `loading` is absent for a person's skill whose plugin is off here.
   // All are absent for a bound skill (`list_bound_skills` and
   // `read_bound_skill` have those) and for one whose file is not in the pool.
   /** What `skills__read` takes to read it: the `id` `skills__list` gives it. */
@@ -108,14 +108,14 @@ export const Plugin = Type.Object({
   /**
    * Whether the plugin acts in the requested workspace. Always true for a
    * workspace plugin; for a person's plugin, whether its owner granted every
-   * connection it has here, so one with no connection acts here.
+   * connection it has here, or the plugin itself when it has none.
    */
   granted: Type.Boolean(),
   /** Its connections here. None for a plugin that brings only skills. */
   servers: Type.Array(PluginServer),
   /**
-   * The skills that reach the requested workspace. For a person's plugin: an
-   * unbound one loads in every workspace its owner is in, granted here or not,
+   * The plugin's skills. For a person's plugin: an unbound one loads only where
+   * the plugin is granted, and is listed without `loading` where it is not,
    * and a bound (`overlay`) one is delivered by its connection's tools, so it
    * is listed only where that connection is granted. A person's skills reach
    * their owner's runs alone.

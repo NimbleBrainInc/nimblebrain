@@ -54,6 +54,7 @@ const listPersonalConnectors = mock<typeof ApiClient.listPersonalConnectors>(asy
 }));
 const grantConnector = mock<typeof ApiClient.grantConnector>(async () => {});
 const revokeConnector = mock<typeof ApiClient.revokeConnector>(async () => {});
+const setPluginOn = mock<typeof ApiClient.setPluginOn>(async () => {});
 const readSkillBody = mock<typeof ApiClient.readSkillBody>(async (_wsId, id) => ({
   body: `Body of ${id}`,
 }));
@@ -115,6 +116,7 @@ mock.module("../api/client", () => ({
   listPersonalConnectors,
   grantConnector,
   revokeConnector,
+  setPluginOn,
   listConnectorSkills,
   readSkillBody,
   initiateIdentityConnect,
@@ -199,6 +201,7 @@ beforeEach(() => {
     listPersonalConnectors,
     grantConnector,
     revokeConnector,
+    setPluginOn,
     initiateIdentityConnect,
     initiateComposioIdentityConnect,
     signOutPersonalConnector,
@@ -861,7 +864,7 @@ describe("PluginDetailPage — skills bound to no server", () => {
     plugins = [mine];
     mounted = await mount(pagePath(mine.id), "member");
     expect(testId(mounted.container, "plugin-owner")?.textContent).toBe(
-      "Skills for you, in every workspace",
+      "Skills for you, where you turn them on",
     );
     expect(
       mounted.container.getElementsByTagName("h1")[0]?.parentElement?.parentElement?.className,
@@ -910,6 +913,38 @@ describe("PluginDetailPage — skills bound to no server", () => {
 
     mounted = await mount(pagePath("person:granola"));
     expect(ownSkills(mounted.container)).toEqual(["Meeting recaps"]);
+  });
+
+  test("a person turns their own on here and off again, and its skills say where they load", async () => {
+    const skill = { ...NOTES.skills[0]!, loading: undefined };
+    const mine: Plugin = { ...NOTES, id: "person:plugin:notes@acme", owner: { kind: "person" } };
+    plugins = [{ ...mine, granted: false, skills: [skill] }];
+    mounted = await mount(pagePath(mine.id), "member");
+    const here = () => testId(mounted!.container, "plugin-here")!;
+    expect(here().textContent).toContain("until you turn it on");
+    expect(ownSkills(mounted.container)[0]).toContain("Off here");
+
+    plugins = [mine];
+    await click(button(here(), "Use here"));
+    await settle();
+    expect(setPluginOn).toHaveBeenLastCalledWith("notes@acme", WS_ID, true);
+    expect(here().textContent).toContain("On here.");
+    expect(ownSkills(mounted.container)[0]).not.toContain("Off here");
+
+    // A failed change leaves it as it was.
+    setPluginOn.mockImplementationOnce(async () => {
+      throw new Error("no");
+    });
+    await click(button(here(), "Stop using here"));
+    await settle();
+    expect(setPluginOn).toHaveBeenLastCalledWith("notes@acme", WS_ID, false);
+    expect(here().textContent).toContain("On here.");
+  });
+
+  test("a workspace's skills-only plugin has nothing to turn on", async () => {
+    plugins = [NOTES];
+    mounted = await mount(pagePath(NOTES.id), "admin");
+    expect(testId(mounted.container, "plugin-here")).toBeNull();
   });
 });
 
@@ -981,6 +1016,44 @@ describe("PluginDetailPage — a person's plugin", () => {
     expect(
       row(mounted.container, "Quarry").querySelector('[aria-label="Stop using Granola in Quarry"]'),
     ).not.toBeNull();
+  });
+
+  test("a workspace where only some of its connections are granted reads Partly on, and can be turned on or off", async () => {
+    const both = granola(true);
+    plugins = [
+      { ...both, servers: [...both.servers, { ...both.servers[0]!, serverName: "calendar" }] },
+    ];
+    personal = [
+      granolaConnector([WS_ID, OTHER_WS_ID, THIRD_WS_ID]),
+      { ...granolaConnector([WS_ID, THIRD_WS_ID]), serverName: "calendar" },
+    ];
+    mounted = await mount(pagePath("person:granola"));
+    expect(workspaceRows(mounted.container)).toEqual([
+      { name: "Helix", current: true, state: "On" },
+      { name: "Orbit", current: false, state: "Partly on" },
+      { name: "Quarry", current: false, state: "On" },
+    ]);
+    const orbit = row(mounted.container, "Orbit");
+    expect(button(orbit, "Use in Orbit")).toBeDefined();
+    await click(button(orbit, "Stop using"));
+    await click(button(dialog()!, "Stop using"));
+    expect(revokeConnector.mock.calls).toEqual([
+      ["granola", OTHER_WS_ID],
+      ["calendar", OTHER_WS_ID],
+    ]);
+  });
+
+  test("partly on in this workspace, it says so and offers both", async () => {
+    const both = granola(false);
+    plugins = [
+      { ...both, servers: [...both.servers, { ...both.servers[0]!, serverName: "calendar" }] },
+    ];
+    personal = [granolaConnector([WS_ID]), { ...granolaConnector([]), serverName: "calendar" }];
+    mounted = await mount(pagePath("person:granola"));
+    const here = testId(mounted.container, "plugin-here")!;
+    expect(here.textContent).toContain("only some of Granola's connections in Helix");
+    expect(button(here, "Use here")).toBeDefined();
+    expect(button(here, "Stop using here")).toBeDefined();
   });
 
   test("the workspace the page is in comes first", async () => {

@@ -308,7 +308,7 @@ A view a plugin's server places (`ui://`, MCP Apps). A plugin is what is
 installed; an app is what is opened, and not every plugin has one (ADR-0068).
 Distinct from a *platform app*, which is one of the kernel's own sources.
 
-### Plugin grant *(decided, ADR-0069; not yet built)*
+### Plugin grant *(ADR-0069)*
 A personal plugin acts in a workspace only while its owner grants it there. A
 grant names one personal plugin and one workspace, and covers the plugin's
 connectors and its skills; without it, neither reaches the workspace. No
@@ -316,9 +316,11 @@ workspace is granted by default, the first one included; installing from inside
 a workspace grants it there. Only the owner grants, from a first-party client,
 and a model can only ask: its request returns at once, the person answers in
 the client, and the model learns the answer as their next message (ADR-0070). A grant never composes the
-plugin into the workspace's registry, so other members gain nothing. It
-replaces ADR-0006's per-connector grant, which is what the runtime enforces
-today.
+plugin into the workspace's registry, so other members gain nothing. It ends
+when its owner revokes it, leaves the workspace, or removes the plugin.
+It is stored per connection (ADR-0006): a plugin is granted where every
+connection it has is, so two plugins that share their only connection are
+granted together. A plugin with no connection is granted on its own install record.
 
 ### System plugin *(ADR-0076)*
 A plugin the operator lists as `system` in the instance's configuration: it holds
