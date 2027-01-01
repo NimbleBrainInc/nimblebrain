@@ -136,7 +136,35 @@ primitives it has **no owner sub-partition**: it is authored by a connector, not
 a user, so any member who can reach that connector's tools can read it. The
 runtime stamps `source`, `workspaceId`, `receivedAt` and a per-workspace
 monotonic `seq`; a server can set none of them. The runtime reads the envelope
-fields it defined and never the server's opaque `data`.
+fields it defined and never the server's opaque `data`. *(ADR-0089, proposed,
+lets an approved subscription select declared fields of it.)*
+
+### Event type *(proposed, ADR-0089)*
+An event name a connector declares with a payload schema, in the shape of MCP's
+Events extension (`events/list`), in its catalog entry's `notifications.events`.
+A declaration grants nothing. An event whose name has no declared schema is
+untyped: logged and matched by name, its `data` selected by nothing. The host
+validates a typed event's `data` against its schema as it logs it, for structure
+and types only, and an event that fails is delivered to nothing that reads data.
+
+### Subscription *(proposed, ADR-0089)*
+A route (ADR-0008) that may also hold equality conditions on an event's data and
+selections of single declared fields into a tool's input. Its own record on the
+workspace, with who approved it. Checked against the event type's schema and the
+tool's input schema when saved. A delivery is one tool call through the
+unattended dispatch door, queued on the work queue provider, at least once from
+when it is queued for as long as the inbox keeps its event, with a host-minted
+idempotency key. Its outcome is a delivery row on the event's inbox record; one
+that cannot complete is a dead letter there that an admin can re-drive. A
+subscription an admin wrote runs as its author.
+
+### Connector principal *(proposed, ADR-0089)*
+Who a subscription that a connector declared runs as: one principal per
+connector installed in a workspace, a kind of its own and not a user. It has
+standing while its connector is installed. The door derives its call from the
+approved subscription, so it reaches only what an admin approved, on workspace
+connectors, and never an identity source, a personal connector, a kernel source
+or an admin tool.
 
 ### Source
 Any tool/resource provider behind the MCP boundary. Every source is one
@@ -411,7 +439,7 @@ Foundational (secure RBAC):
 - [0005](adr/0005-no-cross-workspace-reach-tool-shape-is-scope.md) — no cross-workspace reach; a tool name's shape is its scope
 - [0006](adr/0006-personal-connector-use-requires-a-grant.md) — personal-connector use in a shared workspace requires a grant (amended by 0069)
 - [0007](adr/0007-offboarding-revokes-active-use.md) — offboarding revokes active use; ownership is necessary, not sufficient
-- [0008](adr/0008-notifications-are-pulled-and-routed-by-the-operator.md) — notifications are pulled into a workspace inbox and routed by the operator
+- [0008](adr/0008-notifications-are-pulled-and-routed-by-the-operator.md) — notifications are pulled into a workspace inbox and routed by the operator (amended by 0089)
 - [0036](adr/0036-an-mcp-connection-is-addressed-to-one-workspace-by-url.md) — an MCP connection is addressed to one workspace by URL; a token is valid only for its resource; membership authorizes (amended by 0048)
 - [0037](adr/0037-a-workspace-is-addressed-by-url-on-every-surface.md) — a workspace is addressed by URL on every surface; a route is workspace-scoped or identity-scoped, and its path says which (amended by 0044)
 - [0038](adr/0038-a-credential-is-first-party-by-the-client-it-was-issued-to.md) — a credential's audience says where it may be used; the client it was issued to says whose app holds it; only a configured first-party client gets first-party standing
@@ -452,7 +480,7 @@ Orchestrate over remote MCP:
 - [0022](adr/0022-one-source-type-over-one-transport-union.md) — every source is one `McpSource` over one transport union
 - [0023](adr/0023-client-capability-advertisement.md) — the client advertises `extensions` and nothing it does not serve; `tasks` only as the 2026 extension (amended by 0046, 0050)
 - [0024](adr/0024-private-extensions-live-under-one-reverse-dns-namespace.md) — private extensions live under `ai.nimblebrain/*`, and reuse the spec's schemas (amended by 0055)
-- [0025](adr/0025-hook-declarations-come-from-the-operator-trusted-catalog.md) — hook declarations come from operator-trusted catalog metadata
+- [0025](adr/0025-hook-declarations-come-from-the-operator-trusted-catalog.md) — hook declarations come from operator-trusted catalog metadata (amended by 0089)
 - [0026](adr/0026-a-brokered-provider-owns-auth-and-session-only.md) — a brokered provider owns auth-and-session only, never invocation
 - [0027](adr/0027-persisted-state-names-the-credential-not-the-value.md) — persisted state names *what* credential it needs, never *where* the value lives
 - [0028](adr/0028-two-disjoint-health-loops.md) — two disjoint health loops: process liveness and credential liveness
@@ -480,3 +508,4 @@ Orchestrate over remote MCP:
 - [0086](adr/0086-the-native-engine-is-removed-once-every-installation-runs-a-worker-and-the-ledger-keeps-the-agents-report.md) — the native engine is removed once every installation runs a worker; the ledger keeps the agent's report of each call; a budgeted run is held by its gateway or refused (amends 0082; amended by 0088)
 - [0087](adr/0087-a-tool-names-a-declarative-view-and-the-host-draws-it-with-a-renderer-it-owns.md) — a tool names a declarative view (the A2UI MCP extension) and a renderer the host owns draws it in a sandboxed frame; the model gets the result's text and nothing the view is drawn from
 - [0088](adr/0088-the-runtime-never-calls-a-model-and-its-own-model-work-runs-on-the-worker.md) — the runtime never calls a model: the door's own model work (titles, folds between turns) is an internal run on the default runtime for every runtime, and the native engine is removed in four steps (amends 0082, 0086; proposed)
+- [0089](adr/0089-events-reach-a-workspace-at-addresses-an-admin-created-and-a-tool-under-subscriptions-an-admin-approved.md) — an event arrives at an address a workspace admin created and reaches a tool under a subscription a workspace admin approved: event types declare a payload schema the host validates on logging; a subscription holds equality conditions and scalar selections into a tool's input, delivered as a queued call with a host-minted idempotency key and dead letters; a hook whose catalog route carries `{label}` gets up to ten admin-created registrations, and every tool a hook names is host-only; a connector declares the subscriptions it needs, and an approved one runs as the connector's principal (amends 0008, 0025; proposed)
