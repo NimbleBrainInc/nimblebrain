@@ -42,8 +42,6 @@
     },
   },
   "overrides": {
-    "@modelcontextprotocol/sdk": "^1.32.0",
-    "body-parser": "^2.4.0",
     "dompurify": "^3.4.17",
     "source-map-js": "^1.2.2",
     "systeminformation": "^5.33.16",
