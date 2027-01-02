@@ -231,9 +231,11 @@ import {
   connectionOf,
   createPluginRecordStore,
   type InstalledPluginRecord,
+  type OwnerInstalls,
   type PluginOwner,
   type PluginRecordStore,
   sameOwner,
+  serverRecordsOf,
 } from "../plugins/installed/record.ts";
 import { withoutUnloadable } from "../plugins/loads.ts";
 import type {
@@ -5505,6 +5507,7 @@ export class Runtime {
     }
     const registry = this._workspaceRegistries.get(wsId);
     this._workspaceRegistries.delete(wsId);
+    registry?.supersedeStarts();
     for (const name of registry?.sourceNames() ?? []) {
       await registry?.removeSource(name).catch((err: unknown) => {
         log.warn("[workspace] a connector did not stop", {
@@ -6228,10 +6231,7 @@ export class Runtime {
       () =>
         plainConnectorRecords({
           workDir: this.getWorkDir(),
-          refs: async () =>
-            owner.kind === "workspace"
-              ? ((await this.getWorkspaceStore().get(owner.wsId))?.connectors ?? [])
-              : new IdentityConnectorStore({ workDir: this.getWorkDir() }).list(owner.userId),
+          refs: async () => (await this.ownerInstalls(owner)).connectors,
           snapshots: () => this._catalogListings.snapshots(),
           ...(opts.onArtifactRetryAt ? { onArtifactRetryAt: opts.onArtifactRetryAt } : {}),
         }),
@@ -6400,33 +6400,39 @@ export class Runtime {
     return this._pluginRecords;
   }
 
+  /** The connectors and installed plugins stored for `owner`, from one read. */
+  private async ownerInstalls(owner: PluginOwner): Promise<OwnerInstalls> {
+    if (owner.kind === "person") {
+      return new IdentityConnectorStore({ workDir: this.getWorkDir() }).readNow(owner.userId);
+    }
+    const ws = await this.getWorkspaceStore().get(owner.wsId);
+    return { connectors: ws?.connectors ?? [], plugins: ws?.plugins ?? [] };
+  }
+
   /**
-   * The server records `owner`'s installed plugins supplied, in its install
-   * order, then those an install for it is connecting with: what the
-   * connector list reads ahead of its own for that owner.
+   * The server records `owner`'s installed plugins carry, then those an install
+   * for it is connecting with: what the connector list reads ahead of its own
+   * for that owner. The list takes the first record of a server, so the
+   * supplier's comes before another plugin's (`supplierOf`). An update's pending
+   * record stands in for the stored one it replaces.
    */
   async installedServerRecords(
     owner: PluginOwner,
   ): Promise<Array<{ address: string; detail: ServerDetail }>> {
-    let records: InstalledPluginRecord[] = [];
+    const pending = this._pendingServerRecords.filter((p) => sameOwner(p.owner, owner));
+    let installs: OwnerInstalls = { connectors: [], plugins: [] };
     try {
-      records = await this.getPluginRecords().list(owner);
+      installs = await this.ownerInstalls(owner);
     } catch (err) {
       log.warn(`[plugins] installed-plugin records cannot be read: ${String(err)}`);
     }
-    return [
-      ...records.flatMap((r) =>
-        r.connectors.map((c) => ({ address: r.address, detail: c.server })),
-      ),
-      ...this._pendingServerRecords
-        .filter((p) => sameOwner(p.owner, owner))
-        .map(({ address, detail }) => ({ address, detail })),
-    ];
+    return serverRecordsOf(installs, pending);
   }
 
   /**
-   * Run `fn` with `records` visible to `owner`'s connector list, behind its
-   * installed plugins': an install connects its servers before it writes its
+   * Run `fn` with `records` visible to `owner`'s connector list, in place of
+   * the stored record of the same plugin, else behind the installed ones: an
+   * install connects its servers before it writes its
    * record (the record comes last), and the connect path reads each server's
    * placements and declarations from the connector list.
    */
@@ -7775,6 +7781,7 @@ export class Runtime {
     // system source, the platform apps) is not stopped by a registry; the
     // runtime created them, so it stops them here, each once.
     for (const [_wsId, reg] of this._workspaceRegistries) {
+      reg.supersedeStarts();
       for (const name of reg.sourceNames()) {
         await reg.removeSource(name);
       }

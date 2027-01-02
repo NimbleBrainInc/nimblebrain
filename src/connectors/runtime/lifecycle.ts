@@ -34,7 +34,7 @@ import {
   OAuthFlowRefusedError,
   peekFlowOwner,
 } from "../../tools/oauth-flow-registry.ts";
-import { SharedSourceRef, ToolRegistry } from "../../tools/registry.ts";
+import { SharedSourceRef, type SourceStart, ToolRegistry } from "../../tools/registry.ts";
 import type { ToolSource } from "../../tools/types.ts";
 import { WorkspaceOAuthProvider } from "../../tools/workspace-oauth-provider.ts";
 import { validateAdditionalAuthorizationParams } from "../../util/oauth-params.ts";
@@ -59,6 +59,7 @@ import {
   type ConnectorMcpDeps,
   composeConnectorMcpContext,
   resolveRefTransport,
+  SourceStartSupersededError,
   startConnectorSource,
 } from "./startup.ts";
 import type { BrokeredRef, ConnectorInstance, ConnectorRef, ConnectorUiMeta } from "./types.ts";
@@ -516,9 +517,7 @@ export class ConnectorLifecycleManager {
 
     // Stop server, remove from registry. Every connector is user-removable
     // (no `protected` guard — install/uninstall is symmetric for all classes).
-    if (registry.hasSource(serverName)) {
-      await registry.removeSource(serverName);
-    }
+    await registry.removeSource(serverName);
 
     // Step 3b — Unregister placements for this workspace only
     if (this.placementRegistry) {
@@ -1001,10 +1000,32 @@ export class ConnectorLifecycleManager {
     // a fresh provider+source below regardless of prior state.
     await this.teardownConnectionSource(serverName, wsId);
 
+    // Taken after that removal, which supersedes the starts before it.
+    const registry = this.workspaceRegistries().get(wsId);
+    const start = registry?.beginStart(serverName);
+    try {
+      return await this.startSignIn(serverName, wsId, principalId, opts, instance, start);
+    } finally {
+      if (start) registry?.endStart(start);
+    }
+  }
+
+  /** `startAuth`'s source: built from the instance's ref, registered, and started for a person's sign-in. */
+  private async startSignIn(
+    serverName: string,
+    wsId: string,
+    principalId: string,
+    opts: StartAuthOptions,
+    instance: ConnectorInstance,
+    start: SourceStart | undefined,
+  ): Promise<{ authorizationUrl: string | null }> {
     // Resolve pre-registered OAuth client config (Track A: oauthClient
     // + scopes + additionalAuthorizationParams). Dereferences the client
     // secret from the workspace credential store when present.
     const ref = instance.ref;
+    if (!ref) {
+      throw new Error(`[lifecycle] missing URL ref for "${serverName}" — cannot construct source`);
+    }
     const staticClient = await resolveStaticOAuthClient({
       ref,
       wsId,
@@ -1104,10 +1125,13 @@ export class ConnectorLifecycleManager {
     // `finalizeUrlSourceStart` uses — stop the loser, don't bind it, don't fail
     // the caller — which needs `adoptSource` to own the behaviour rather than
     // three call sites hand-rolling it.
-    if (registry && !(await registry.adoptSource(source))) {
+    //
+    // A start superseded since it read the ref gives `false` too, and a retry
+    // signs in with the settings that replaced them.
+    if (registry && !(await registry.adoptSource(source, start))) {
       await source.stop();
       throw new Error(
-        `[lifecycle] startAuth: "${serverName}" in ${wsId} was registered by a concurrent start; ` +
+        `[lifecycle] startAuth: "${serverName}" in ${wsId} was changed or started by something else; ` +
           "retry the connection",
       );
     }
@@ -1491,7 +1515,9 @@ export class ConnectorLifecycleManager {
    * OAuth record goes. Nothing is revoked upstream: revocation authenticates as
    * the client that minted the tokens, which may already be replaced. The
    * connection lands in `not_authenticated`, so the next Connect runs
-   * `startAuth` with `ref`.
+   * `startAuth` with `ref`. One that carries its own credential has no sign-in
+   * to wait for: it lands in `dead`, its source gone, until the caller's start
+   * or a recovery brings it up.
    *
    * The caller persists `ref` to the workspace record; run before that write,
    * an interruption never leaves the new settings stored beside the old
@@ -1511,6 +1537,12 @@ export class ConnectorLifecycleManager {
       throw err;
     }
     if (!instance) return;
+    if (connectorHasStaticAuth(ref)) {
+      this.recordConnectionStateChange(serverName, wsId, WORKSPACE_PRINCIPAL_ID, "dead", {
+        lastError: "Its connection settings changed, and it has not started on them yet.",
+      });
+      return;
+    }
     this.recordConnectionStateChange(
       serverName,
       wsId,
@@ -1532,6 +1564,70 @@ export class ConnectorLifecycleManager {
   }
 
   /**
+   * Take `ref` as the live instance's copy of what is stored, and read again
+   * which catalog entry it is the server of. For a connection whose supplying
+   * plugin or that plugin's record changed: its sign-in, state and source stay.
+   * An unreadable catalog keeps the last id.
+   */
+  async adoptStoredRef(serverName: string, wsId: string, ref: ConnectorRef): Promise<void> {
+    this.restoreConnectionRef(serverName, wsId, ref);
+    const catalogId = await catalogIdFor(ref, { kind: "workspace", wsId });
+    const instance = this.instances.get(`${serverName}|${wsId}`);
+    if (instance && catalogId) instance.catalogId = catalogId;
+  }
+
+  /**
+   * Build a running workspace connection's source again, with the credentials
+   * it has, so it takes what its catalog entry says now. Nothing to do when no
+   * source is registered or starting: the next start reads the entry. One in
+   * `reauth_required` is only stopped: nothing but the user's Reconnect leaves
+   * that state, and it builds its own source. Returns why it did not start; the
+   * source is then kept and retried like any failed start.
+   */
+  async rebuildConnectionSource(
+    serverName: string,
+    wsId: string,
+    workDir: string,
+  ): Promise<string | undefined> {
+    const registry = this.workspaceRegistries().get(wsId);
+    if (!registry?.hasSource(serverName) && !registry?.isStarting(serverName)) return undefined;
+    await this.teardownConnectionSource(serverName, wsId);
+    const connections = this.instances.get(`${serverName}|${wsId}`)?.connections;
+    if (connections?.get(WORKSPACE_PRINCIPAL_ID)?.state === "reauth_required") return undefined;
+    try {
+      await this.ensureSourceRegistered(serverName, wsId, workDir);
+      return undefined;
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      this.recordInstallStartFailure(serverName, wsId, error);
+      return error;
+    }
+  }
+
+  /**
+   * Stop a personal connection's source and keep its credentials, so its next
+   * use builds it again from what its catalog entry says now. Returns whether
+   * one was running or starting.
+   */
+  async dropIdentityConnectorSource(userId: string, serverName: string): Promise<boolean> {
+    const registry = this.registriesByUser.get(userId);
+    if (!registry) return false;
+    const ran = registry.hasSource(serverName) || registry.isStarting(serverName);
+    try {
+      await registry.removeSource(serverName);
+    } catch (err) {
+      log.warn(
+        `[lifecycle] identity source.stop() failed for ${userId}|${serverName}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      const source = registry.getSource(serverName);
+      if (source) await registry.discardSource(source);
+    }
+    return ran;
+  }
+
+  /**
    * Stop and unwire the McpSource for one (connector, workspace-principal)
    * tuple. Stops `source.stop()` and removes the source from the
    * workspace registry.
@@ -1547,10 +1643,8 @@ export class ConnectorLifecycleManager {
   private async teardownConnectionSource(serverName: string, wsId: string): Promise<void> {
     // `removeSource` calls `stop()` on the way out, so the registry entry is
     // both the handle and the teardown. There is no second reference to stop.
-    const registry = this.workspaceRegistries().get(wsId);
-    if (registry?.hasSource(serverName)) {
-      await registry.removeSource(serverName);
-    }
+    // Removed even when none is registered: a start under way is superseded.
+    await this.workspaceRegistries().get(wsId)?.removeSource(serverName);
   }
 
   /**
@@ -1897,15 +1991,26 @@ export class ConnectorLifecycleManager {
     workDir: string,
     registry: ToolRegistry,
   ): Promise<ToolSource | undefined> {
-    const ref = await new IdentityConnectorStore({ workDir }).get(userId, serverName);
-    if (!ref) return undefined;
-
-    await startConnectorSource(ref, registry, this.eventSink, {
-      allowInsecureRemotes: this.allowInsecureRemotes,
-      identityOwner: { userId, workDir },
-      readCatalog: this.catalogReader(),
-    });
-    return registry.getSource(serverName);
+    // A start superseded by a change to the connector is made again from what is
+    // stored now: the call that asked for it is still waiting.
+    for (;;) {
+      const start = registry.beginStart(serverName);
+      try {
+        const ref = await new IdentityConnectorStore({ workDir }).get(userId, serverName);
+        if (!ref) return undefined;
+        await startConnectorSource(ref, registry, this.eventSink, {
+          allowInsecureRemotes: this.allowInsecureRemotes,
+          identityOwner: { userId, workDir },
+          readCatalog: this.catalogReader(),
+          start,
+        });
+        return registry.getSource(serverName);
+      } catch (err) {
+        if (!(err instanceof SourceStartSupersededError)) throw err;
+      } finally {
+        registry.endStart(start);
+      }
+    }
   }
 
   /**
@@ -1988,19 +2093,7 @@ export class ConnectorLifecycleManager {
     workDir: string,
     ref: ConnectorRef | undefined,
   ): Promise<void> {
-    const registry = this.registriesByUser.get(userId);
-    if (registry?.hasSource(serverName)) {
-      try {
-        await registry.getSource(serverName)?.stop();
-      } catch (err) {
-        log.warn(
-          `[lifecycle] identity source.stop() failed for ${userId}|${serverName}: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-      await registry.removeSource(serverName);
-    }
+    await this.dropIdentityConnectorSource(userId, serverName);
     await clearIdentityConnectorCredentials(workDir, userId, serverName, brokeredRef(ref));
   }
 
@@ -2089,6 +2182,7 @@ export class ConnectorLifecycleManager {
     };
 
     let backgroundStarted = false;
+    const start = registry.beginStart(serverName);
     try {
       const ref = await new IdentityConnectorStore({ workDir: opts.workDir }).get(
         userId,
@@ -2168,6 +2262,9 @@ export class ConnectorLifecycleManager {
       );
       // We hold the start gate and `hasSource` was false at claim time, so this
       // source is OURS to own — add it, start it, and tear it down on failure.
+      // Unless the connector changed since its record was read: a retry then
+      // signs in with what is stored now.
+      if (start.superseded) throw new ConnectorBusyError(serverName, userId);
       registry.addSource(source);
       settleSource(source); // a coalescing dispatch now joins THIS (pending) source
 
@@ -2204,7 +2301,7 @@ export class ConnectorLifecycleManager {
               `[lifecycle] startIdentityAuth: ${serverName} start failed for ${userId}: ${msg}`,
             );
           }
-          void registry.removeSource(serverName).catch(() => {}); // ours to remove
+          void registry.discardSource(source).catch(() => {});
           rejectAuthUrl(err instanceof Error ? err : new Error(msg));
         })
         .finally(() => {
@@ -2243,6 +2340,8 @@ export class ConnectorLifecycleManager {
         clearConnectorGate();
       }
       throw err;
+    } finally {
+      registry.endStart(start);
     }
   }
 
@@ -2335,7 +2434,8 @@ export class ConnectorLifecycleManager {
    * undefined when it is custom or not here. A workspace connector's comes
    * from its instance, which exists from install, before any source starts; a
    * personal connector's from its running source. Synchronous: both were
-   * decided when the connector was seeded or its source built.
+   * decided before the call, when the connector was seeded, its workspace's
+   * plugin records last changed, or its source was built.
    */
   connectorCatalogId(owner: ConnectorRecordsOwner, serverName: string): string | undefined {
     if ("workspaceId" in owner) {
@@ -2507,15 +2607,16 @@ export class ConnectorLifecycleManager {
   }
 
   /**
-   * Record that a start made after seeding failed: an install's eager start.
+   * Record that a start made after seeding failed: an install's eager start,
+   * or the start of a connection moved to new settings.
    *
    * The seed records `running` for a connector whose auth is present on the
    * premise that its start succeeded or was never attempted
    * (`seedUrlConnectionState`). An install seeds first and starts after, so a
    * failed start disproves that premise, and the connection becomes `dead` with
-   * the reason, the state a failed boot start is seeded in. Only `running` is
-   * corrected: a connection in any other state (awaiting a sign-in, a
-   * reconnect) is not expected to start, and its own state already says so.
+   * the reason, the state a failed boot start is seeded in. A connection already
+   * `dead` takes the newer reason. One in any other state (awaiting a sign-in,
+   * a reconnect) is not expected to start, and its own state already says so.
    * A source the registry holds established means a later start succeeded, so
    * the connection is left as it is.
    */
@@ -2523,7 +2624,7 @@ export class ConnectorLifecycleManager {
     const connection = this.instances
       .get(`${serverName}|${wsId}`)
       ?.connections?.get(WORKSPACE_PRINCIPAL_ID);
-    if (connection?.state !== "running") return;
+    if (connection?.state !== "running" && connection?.state !== "dead") return;
     if (this.workspaceRegistries().get(wsId)?.hasEstablishedSource(serverName)) return;
     this.recordConnectionStateChange(serverName, wsId, WORKSPACE_PRINCIPAL_ID, "dead", {
       lastError: error,

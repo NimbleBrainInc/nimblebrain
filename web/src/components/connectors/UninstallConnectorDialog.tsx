@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   getInstalledConnector,
   type InstalledConnector,
+  type KeptConnectionChanges,
   listWorkspaceSecretKeys,
   type RemovedSecrets,
   uninstallConnector,
@@ -79,6 +80,8 @@ export interface PluginRemoval {
   leaving: readonly string[];
   /** Its connections that stay, because another plugin uses them. */
   kept: KeptConnections | null;
+  /** It is gone: say what the connections it left in place need. */
+  onRemoved: (changes: KeptConnectionChanges) => void;
   /** The removal was refused or failed: read again what it would take. */
   onFailed: () => void;
 }
@@ -209,14 +212,17 @@ export function UninstallConnectorDialog({
       pendingLabel="Removing…"
       destructive
       onConfirm={async () => {
-        const removed = plugin
-          ? await uninstallPlugin(plugin.address, "workspace", plugin.wsId, plugin.leaving).catch(
-              (err) => {
-                plugin.onFailed();
-                throw err;
-              },
-            )
-          : await uninstallConnector(installed.serverName, "workspace");
+        if (!plugin) {
+          const removed = await uninstallConnector(installed.serverName, "workspace");
+          onUninstalled(uninstallNotice(displayName, removed));
+          return;
+        }
+        const { address, wsId, leaving } = plugin;
+        const removed = await uninstallPlugin(address, "workspace", wsId, leaving).catch((err) => {
+          plugin.onFailed();
+          throw err;
+        });
+        plugin.onRemoved(removed);
         onUninstalled(uninstallNotice(displayName, removed));
       }}
     >

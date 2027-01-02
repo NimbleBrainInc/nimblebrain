@@ -13,6 +13,7 @@ import {
   getInstalledConnector,
   grantConnector,
   type InstalledConnector,
+  type KeptConnectionChanges,
   listPersonalConnectors,
   listPlugins,
   type PersonalConnector,
@@ -72,6 +73,7 @@ import {
   pluginConnected,
   pluginPath,
   reconnectedSignInNote,
+  removalNotice,
   unboundSkills,
   workspacePluginForServer,
 } from "../lib/plugins";
@@ -667,6 +669,7 @@ function WorkspacePlugin({
   // Edit gates ride on workspace-admin *membership*, matching the server's
   // `canWriteWorkspaceScoped`.
   const canManage = useCanWriteActiveWorkspace();
+  const notify = useNotice();
   const { workspaces } = useWorkspaceContext();
   const workspaceName = workspaces.find((w) => w.id === wsId)?.name ?? "this workspace";
   const leaving = leavingConnections(plugin, plugins);
@@ -677,6 +680,10 @@ function WorkspacePlugin({
         wsId,
         leaving,
         kept: keptConnections(plugin, plugins),
+        onRemoved: (changes) => {
+          const notice = removalNotice(plugin.displayName, changes);
+          if (notice) notify(notice);
+        },
         onFailed: onChanged,
       }
     : undefined;
@@ -1085,12 +1092,12 @@ async function removePersonalPlugin(
   plugin: Plugin,
   plugins: readonly Plugin[],
   wsId: string,
-): Promise<void> {
+): Promise<KeptConnectionChanges> {
   if (plugin.address) {
-    await uninstallPlugin(plugin.address, "person", wsId, leavingConnections(plugin, plugins));
-    return;
+    return uninstallPlugin(plugin.address, "person", wsId, leavingConnections(plugin, plugins));
   }
   for (const { serverName } of plugin.servers) await removePersonalConnector(serverName);
+  return {};
 }
 
 function PersonalPlugin({
@@ -1491,13 +1498,13 @@ function PersonalPlugin({
         pendingLabel="Removing…"
         destructive
         onConfirm={async () => {
-          try {
-            await removePersonalPlugin(plugin, plugins, wsId);
-          } catch (err) {
+          const changes = await removePersonalPlugin(plugin, plugins, wsId).catch((err) => {
             // What it would take may have changed: read it again beside the reason.
             onChanged();
             throw err;
-          }
+          });
+          const notice = removalNotice(name, changes);
+          if (notice) notify(notice);
           setConfirmingRemove(false);
           // Removing an ungranted personal plugin emits no workspace grant or
           // lifecycle event, so refresh the sidebar update count before leaving.

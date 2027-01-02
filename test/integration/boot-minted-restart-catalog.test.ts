@@ -147,6 +147,8 @@ describe("a boot-started minted connector restarts from the current catalog", ()
       });
       const updated = await tool.handler({ action: "update_plugin", address });
       expect(updated.isError).toBe(false);
+      // The address did not change, and the connection still starts on the new audience.
+      expect(new Set(audiences.slice(2))).toEqual(new Set(["catalog-v2"]));
       const audience = async () => {
         const { servers } = await runtime
           .getConnectorCatalog({ kind: "workspace", wsId: ws.id })

@@ -9,12 +9,13 @@
  * Both are read-modify-write with an atomic rename under the owner's record
  * chain (`serializePerWorkspace`, `serializePerPerson`), the one every
  * connector write to that file takes, and both keep install order, which
- * decides whose server record a shared connection reads.
+ * decides who supplies a shared connection next (`supplierOf`).
  */
 
 import type { CatalogOwner } from "../../connectors/catalog/binding.ts";
 import type { ServerDetail } from "../../connectors/catalog/server-detail.ts";
 import { slugifyServerName } from "../../connectors/runtime/paths.ts";
+import type { ConnectorRef } from "../../connectors/runtime/types.ts";
 import { IdentityConnectorStore } from "../../identity/connector-store.ts";
 import { serializePerWorkspace } from "../../workspace/serialize.ts";
 import type { WorkspaceStore } from "../../workspace/workspace-store.ts";
@@ -37,7 +38,7 @@ export interface InstalledPluginConnector {
   name: string;
   /**
    * The server's record as the verified artifact carried it. A connection two
-   * plugins name reads the record of the first of them in install order.
+   * plugins name reads the record of its supplier (`supplierOf`).
    */
   server: ServerDetail;
 }
@@ -91,6 +92,75 @@ export function pluginNameOf(address: string): string {
 /** A connector's lifecycle key, from its registry name. */
 export function connectionOf(connector: Pick<InstalledPluginConnector, "name">): string {
   return slugifyServerName(connector.name);
+}
+
+/**
+ * `record`'s connector for connection `serverName`. By connection, as every
+ * comparison between records is: two registry names can share one.
+ */
+export function connectorFor<R extends Pick<InstalledPluginRecord, "connectors">>(
+  record: R,
+  serverName: string,
+): R["connectors"][number] | undefined {
+  return record.connectors.find((c) => connectionOf(c) === serverName);
+}
+
+/**
+ * The plugin whose server record a connection runs on (ADR-0077, *Several
+ * catalogs side by side*), of `records` in install order: the one the
+ * connection says supplies it. A connection that names none, or one that is
+ * gone, is supplied by the plugin that created it, else by the first that
+ * names its server. Undefined when none names it.
+ */
+export function supplierOf<
+  R extends Pick<InstalledPluginRecord, "address"> & {
+    connectors: ReadonlyArray<Pick<InstalledPluginConnector, "name">>;
+  },
+>(
+  ref: Pick<ConnectorRef, "serverName" | "suppliedBy" | "installedBy">,
+  records: readonly R[],
+): R | undefined {
+  const naming = records.filter((r) =>
+    r.connectors.some((c) => connectionOf(c) === ref.serverName),
+  );
+  return (
+    naming.find((r) => r.address === ref.suppliedBy) ??
+    naming.find((r) => r.address === ref.installedBy) ??
+    naming[0]
+  );
+}
+
+/** What one owner has stored: its connectors, and the plugins that name them. */
+export interface OwnerInstalls {
+  connectors: ConnectorRef[];
+  plugins: readonly InstalledPluginRecord[];
+}
+
+/**
+ * Every server record an owner's plugins carry, with each connection's
+ * supplier before the other plugins that name it (`supplierOf`), since the
+ * connector list takes the first record of a server. `pending` are the records
+ * an install or update is connecting with: an update's stand in for the stored
+ * ones of the same plugin, and an install's follow them all.
+ */
+export function serverRecordsOf(
+  { connectors, plugins }: OwnerInstalls,
+  pending: ReadonlyArray<{ address: string; detail: ServerDetail }>,
+): Array<{ address: string; detail: ServerDetail }> {
+  const details = new Map<string, ServerDetail[]>(
+    plugins.map((p) => [p.address, p.connectors.map((c) => c.server)]),
+  );
+  for (const { address } of pending) details.set(address, []);
+  for (const { address, detail } of pending) details.get(address)?.push(detail);
+  const records = [...details].map(([address, servers]) => ({ address, connectors: servers }));
+  const suppliers = new Map(
+    connectors.map((ref) => [ref.serverName, supplierOf(ref, records)?.address]),
+  );
+  const all = records.flatMap((r) =>
+    r.connectors.map((detail) => ({ address: r.address, detail })),
+  );
+  const supplies = (e: (typeof all)[number]) => suppliers.get(connectionOf(e.detail)) === e.address;
+  return [...all.filter(supplies), ...all.filter((e) => !supplies(e))];
 }
 
 /**

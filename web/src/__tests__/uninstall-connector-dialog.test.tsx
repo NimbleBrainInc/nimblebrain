@@ -336,6 +336,7 @@ describe("UninstallConnectorDialog — a plugin's connector", () => {
     wsId: "ws_1",
     leaving: ["com-acme-db-query"],
     kept: null,
+    onRemoved: () => {},
     onFailed: () => {},
   };
 

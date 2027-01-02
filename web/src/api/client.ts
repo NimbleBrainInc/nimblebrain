@@ -1062,6 +1062,14 @@ export interface RemovedSecrets {
   secretDeleteError?: string;
 }
 
+/** What removing a plugin did to the connections it left in place. */
+export interface KeptConnectionChanges {
+  /** Moved to the remaining plugin's settings, so each has to be signed in to again. */
+  reconnectedConnectors?: string[];
+  /** Why one could not move to them, or did not start on them, and what to do. */
+  warning?: string;
+}
+
 /**
  * Remove a workspace connector (the `uninstall` action) — works for any
  * connector type. For OAuth connectors, revokes tokens upstream first; for local
@@ -1105,7 +1113,7 @@ export async function uninstallPlugin(
   owner: "workspace" | "person",
   workspaceId: string,
   leaving: readonly string[],
-): Promise<{ ok: boolean } & RemovedSecrets> {
+): Promise<{ ok: boolean } & RemovedSecrets & KeptConnectionChanges> {
   const result = await callTool(
     "nb",
     "manage_connectors",

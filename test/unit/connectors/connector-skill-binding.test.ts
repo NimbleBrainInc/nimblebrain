@@ -95,6 +95,7 @@ describe("ConnectorLifecycleManager connector-skill cleanup", () => {
     // runs regardless and uses the wired workDir).
     const registry = stub<ToolRegistry>({
       hasSource: () => false,
+      removeSource: async () => {},
       hasEstablishedSource: () => false,
     });
     await m.uninstall("gmail", registry, WS_ID);

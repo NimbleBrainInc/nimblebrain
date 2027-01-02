@@ -1526,6 +1526,35 @@ describe("PluginDetailPage — a person's plugin", () => {
       });
     }
 
+    for (const owner of ["person", "workspace"] as const) {
+      test(`a ${owner}'s says what the connection that stayed needs, and says nothing when it needs nothing`, async () => {
+        const base = owner === "person" ? granola(true) : GITHUB;
+        const old: Plugin = { ...base, id: `${owner}:plugin:old@acme`, address: "old@acme" };
+        const next: Plugin = { ...base, id: `${owner}:plugin:new@acme`, address: "new@acme" };
+        const serverName = base.servers[0]!.serverName;
+        const remove = async (changes: ApiClient.KeptConnectionChanges) => {
+          plugins = [old, next];
+          personal = [granolaConnector([])];
+          uninstallPlugin.mockImplementationOnce(async () => ({ ok: true, ...changes }));
+          const page = await mount(pagePath(old.id));
+          mounted = page;
+          await clickMenuItem(page.container, base.displayName, "Remove…");
+          await click(button(dialog()!, "Remove"));
+          await settle();
+          const text = document.body.textContent ?? "";
+          page.unmount();
+          mounted = null;
+          return text;
+        };
+        expect(await remove({ reconnectedConnectors: [] })).not.toContain("was removed");
+        const moved = await remove({ reconnectedConnectors: [serverName] });
+        expect(moved).toContain(`${base.displayName} was removed`);
+        expect(moved).toContain(`${serverName} uses updated connection settings — sign in again`);
+        const kept = await remove({ reconnectedConnectors: [], warning: "It keeps its settings." });
+        expect(kept).toContain("It keeps its settings.");
+      });
+    }
+
     test("another owner's plugin with the same server shares nothing", async () => {
       const mine: Plugin = { ...granola(true), address: "granola@acme" };
       plugins = [

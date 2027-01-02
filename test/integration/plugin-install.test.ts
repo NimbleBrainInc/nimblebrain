@@ -11,17 +11,31 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Server, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import type { CatalogListing } from "../../src/connectors/catalog/types.ts";
 import type { ConnectorsConfig } from "../../src/connectors/providers/config.ts";
+import { setInBandAuthErrorsCatalog } from "../../src/connectors/runtime/in-band-auth-errors.ts";
+import {
+  ConnectorAlreadyConnectedError,
+  ConnectorBusyError,
+} from "../../src/connectors/runtime/lifecycle.ts";
 import { resolveStaticOAuthClient } from "../../src/connectors/runtime/oauth-static-client.ts";
+import type { ConnectorRef } from "../../src/connectors/runtime/types.ts";
 import { IdentityConnectorStore } from "../../src/identity/connector-store.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
+import {
+  MINTED_PROVIDER,
+  registerBuiltinCredentialProviders,
+} from "../../src/oauth/minted-credential-provider.ts";
+import { log } from "../../src/observability/log.ts";
 import type { PluginsListOutput } from "../../src/platform/schemas/plugins.ts";
 import type { ToolResult } from "../../src/run/types.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { readConnectorSkillCandidates } from "../../src/skills/connector-skill-store.ts";
 import { createManageConnectorsTool } from "../../src/tools/connector-tools.ts";
-import { McpOAuthRecords } from "../../src/tools/mcp-oauth-records.ts";
+import { registerCredentialProvider } from "../../src/tools/credential-provider.ts";
+import { McpOAuthRecords, setMcpOAuthAuthLost } from "../../src/tools/mcp-oauth-records.ts";
+import type { McpSource } from "../../src/tools/mcp-source.ts";
 import * as authz from "../../src/workspace/authz.ts";
 import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { listingBytes } from "../helpers/ai-catalog.ts";
@@ -76,7 +90,10 @@ beforeEach(() => {
   listingPath = join(workDir, "ai-catalog.json");
   objects = new Map();
   requests = [];
+  // Bound to the address the tests call: on all addresses, another process could
+  // hold 127.0.0.1 on the same port and answer instead.
   server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch: (req) => {
       const path = new URL(req.url).pathname;
@@ -119,6 +136,7 @@ async function boot(
     { source: listingPath, policy: "available", name: "test" },
   ],
   connectors?: ConnectorsConfig,
+  opts: { allowInsecureRemotes?: boolean } = {},
 ): Promise<{
   rt: Runtime;
   wsId: string;
@@ -128,6 +146,7 @@ async function boot(
     identityProvider: devProvider,
     ...onScriptedAgent(),
     logging: { disabled: true },
+    ...(opts.allowInsecureRemotes ? { allowInsecureRemotes: true } : {}),
     workDir,
     catalogs,
     ...(connectors ? { connectors } : {}),
@@ -1344,6 +1363,1055 @@ describe("plugin install", () => {
     expect(updated.structuredContent).toMatchObject({ updated: true, reconnectedConnectors: [] });
     expect((await workspace(rt, wsId)).connectors.map((c) => c.url)).toEqual([NOTION.url]);
   }, 30_000);
+
+  describe("removing the plugin that supplies a shared connection", () => {
+    const NEXT_URL = "https://mcp.notion-next.test/mcp";
+    const WIKI = { ...NOTION, url: NEXT_URL };
+    const notion = (server: FixtureServer = NOTION) =>
+      pluginZip({ name: "notion", servers: { notion: server } });
+    const wiki = (server: FixtureServer = WIKI) =>
+      pluginZip({ name: "wiki", servers: { docs: server } });
+
+    /** Both plugins installed for `owner`, notion first, its connection signed in. */
+    async function installBoth(
+      owner: "workspace" | "identity",
+      first = notion(),
+      second = wiki(),
+      opts: { allowInsecureRemotes?: boolean; booted?: () => void } = {},
+    ) {
+      writeListing([publish("notion", first), publish("wiki", second)]);
+      const booted = await boot(undefined, undefined, opts);
+      opts.booted?.();
+      const { rt, wsId, call } = booted;
+      const scope = owner === "identity" ? { scope: "identity" } : {};
+      for (const address of ["notion@test", "wiki@test"]) {
+        expect((await call({ action: "install", address, ...scope })).isError).toBe(false);
+      }
+      const tokens = new McpOAuthRecords({
+        owner:
+          owner === "workspace" ? { type: "workspace", wsId } : { type: "user", userId: ADMIN.id },
+        serverName: NOTION_SERVER,
+      });
+      await tokens.write("tokens", { access_token: "first-origin" });
+      const ref = async () =>
+        owner === "workspace"
+          ? (await workspace(rt, wsId)).connectors[0]
+          : await new IdentityConnectorStore({ workDir }).get(ADMIN.id, NOTION_SERVER);
+      const uninstall = (address: string) => call({ action: "uninstall", address, ...scope });
+      const listed = async () => {
+        const out = await call({ action: "list_plugins" });
+        return (out.structuredContent as { plugins: Array<Record<string, unknown>> }).plugins;
+      };
+      return { ...booted, scope, tokens, ref, uninstall, listed };
+    }
+
+    for (const owner of ["workspace", "identity"] as const) {
+      test(`${owner}: the connection moves to the next plugin's address and asks for sign-in`, async () => {
+        const { rt, wsId, tokens, ref, uninstall, listed } = await installBoth(owner);
+        expect((await ref())?.url).toBe(NOTION.url);
+
+        const removed = await uninstall("notion@test");
+        expect(removed.structuredContent).toMatchObject({
+          ok: true,
+          keptConnectors: [NOTION_SERVER],
+          reconnectedConnectors: [NOTION_SERVER],
+        });
+        expect(JSON.stringify(removed.content)).toContain("connect again to sign in");
+        expect((await ref())?.url).toBe(NEXT_URL);
+        // A sign-in for the old address is never sent to the new one.
+        expect(await tokens.has("tokens")).toBe(false);
+        if (owner === "workspace") {
+          expect(rt.getLifecycle().getInstance(NOTION_SERVER, wsId)?.ref?.url).toBe(NEXT_URL);
+        }
+        // What the Plugins page reads: the plugin that is left is not signed in.
+        expect(await listed()).toMatchObject([
+          {
+            address: "wiki@test",
+            servers: [{ serverName: NOTION_SERVER, status: "not_connected" }],
+          },
+        ]);
+      }, 30_000);
+
+      test(`${owner}: a next plugin with the same settings keeps the sign-in`, async () => {
+        const { tokens, ref, uninstall } = await installBoth(owner, notion(), wiki(NOTION));
+        const removed = await uninstall("notion@test");
+        expect(removed.structuredContent).toMatchObject({ reconnectedConnectors: [] });
+        expect((await ref())?.url).toBe(NOTION.url);
+        expect(await tokens.has("tokens")).toBe(true);
+      }, 30_000);
+
+      test(`${owner}: removing the plugin that does not supply it changes nothing`, async () => {
+        const { tokens, ref, uninstall } = await installBoth(owner);
+        const removed = await uninstall("wiki@test");
+        expect(removed.structuredContent).toMatchObject({ reconnectedConnectors: [] });
+        expect((await ref())?.url).toBe(NOTION.url);
+        expect(await tokens.has("tokens")).toBe(true);
+      }, 30_000);
+
+      test(`${owner}: a removal stopped before its record goes finishes when run again`, async () => {
+        const { rt, tokens, ref, uninstall, listed } = await installBoth(owner);
+        const records = rt.getPluginRecords();
+        const original = records.remove;
+        records.remove = async () => {
+          throw new Error("injected: before record removal");
+        };
+        const stopped = await uninstall("notion@test").then(
+          (r) => r.isError === true,
+          () => true,
+        );
+        records.remove = original;
+        expect(stopped).toBe(true);
+        expect(await tokens.has("tokens")).toBe(false);
+
+        // A sign-in made since is for the new address, so the retry keeps it.
+        await tokens.write("tokens", { access_token: "next-origin" });
+        expect((await uninstall("notion@test")).isError).toBe(false);
+        expect((await ref())?.url).toBe(NEXT_URL);
+        expect(await tokens.has("tokens")).toBe(true);
+        expect((await listed()).map((p) => p.address)).toEqual(["wiki@test"]);
+      }, 30_000);
+    }
+
+    test("an update that drops the server hands it over too", async () => {
+      const { rt, call, tokens, ref } = await installBoth("workspace");
+      writeListing([
+        publish("notion", pluginZip({ name: "notion", servers: {}, skills: { a: skillMd("a") } })),
+        publish("wiki", wiki()),
+      ]);
+      await rt.getCatalogListings().refresh();
+      const updated = await call({ action: "update_plugin", address: "notion@test" });
+      expect(updated.structuredContent).toMatchObject({
+        updated: true,
+        reconnectedConnectors: [NOTION_SERVER],
+      });
+      expect((await ref())?.url).toBe(NEXT_URL);
+      expect(await tokens.has("tokens")).toBe(false);
+    }, 30_000);
+
+    test("a plugin that created the connection hands it over, wherever its record sits", async () => {
+      const skillsOnly = pluginZip({ name: "notion", servers: {}, skills: { a: skillMd("a") } });
+      const { rt, wsId, call, uninstall, ref } = await installBoth("workspace", skillsOnly);
+      expect((await ref())?.installedBy).toBe("wiki@test");
+      // The plugin installed first now names the server too; the connection stays wiki's.
+      writeListing([publish("notion", notion()), publish("wiki", wiki())]);
+      await rt.getCatalogListings().refresh();
+      await call({ action: "update_plugin", address: "notion@test" });
+      expect((await ref())?.url).toBe(NEXT_URL);
+
+      const removed = await uninstall("wiki@test");
+      expect(removed.structuredContent).toMatchObject({ reconnectedConnectors: [NOTION_SERVER] });
+      expect((await workspace(rt, wsId)).connectors.map((c) => c.url)).toEqual([NOTION.url]);
+    }, 30_000);
+
+    for (const owner of ["workspace", "identity"] as const) {
+      test(`${owner}: a connection on the instance's OAuth client moves, and signs in once its catalog lists one address`, async () => {
+        const at = (url: string): FixtureServer => ({ ...staticLedger(url), name: NOTION.name });
+        const listedAs = { servers: { s: { name: NOTION.name, auth: "static" } } };
+        const first = pluginZip({ name: "notion", servers: { s: at(NOTION.url) } });
+        const second = pluginZip({ name: "wiki", servers: { s: at(NEXT_URL) } });
+        writeListing([publish("notion", first, listedAs)]);
+        const { rt, wsId, call } = await boot(undefined, {
+          oauthClients: { [NOTION.name]: { clientId: "inst-cid", clientSecret: "inst-sec" } },
+        });
+        const scope = owner === "identity" ? { scope: "identity" } : {};
+        await call({ action: "install", address: "notion@test", ...scope });
+        // The catalog renames the plugin, and the person installs the new one beside it.
+        writeListing([publish("wiki", second, listedAs)]);
+        await rt.getCatalogListings().refresh();
+        const both = await call({ action: "install", address: "wiki@test", ...scope });
+        expect(both.isError).toBe(false);
+        // For a while the catalog lists both, at two addresses.
+        writeListing([publish("notion", first, listedAs), publish("wiki", second, listedAs)]);
+        await rt.getCatalogListings().refresh();
+
+        const removed = await call({ action: "uninstall", address: "notion@test", ...scope });
+        expect(removed.structuredContent).toMatchObject({
+          reconnectedConnectors: [NOTION_SERVER],
+        });
+        const ref =
+          owner === "workspace"
+            ? (await workspace(rt, wsId)).connectors[0]
+            : await new IdentityConnectorStore({ workDir }).get(ADMIN.id, NOTION_SERVER);
+        if (!ref) throw new Error("no ref");
+        expect(ref).toMatchObject({
+          url: NEXT_URL,
+          oauthClient: { instanceClient: NOTION.name },
+        });
+        await expect(resolveStaticOAuthClient({ ref })).rejects.toThrow("different URLs");
+
+        writeListing([publish("wiki", second, listedAs)]);
+        await rt.getCatalogListings().refresh();
+        expect(await resolveStaticOAuthClient({ ref })).toMatchObject({ clientId: "inst-cid" });
+      }, 30_000);
+    }
+
+    /** A server reached with a minted credential, on a local port; a closed one unless served. */
+    const minted = (port: number, audience: string): FixtureServer => ({
+      name: NOTION.name,
+      url: `http://127.0.0.1:${port}/mcp`,
+      meta: {
+        auth: "provider",
+        providerAuth: { provider: MINTED_PROVIDER, config: { audience, scope: "mcp:invoke" } },
+      },
+    });
+
+    const NEXT_MINTED = "http://127.0.0.1:2/mcp";
+
+    /** Both plugins installed on minted servers, and what reads the connection's live state. */
+    async function installMinted(first: FixtureServer, second: FixtureServer) {
+      const both = await installBoth("workspace", notion(first), wiki(second), {
+        allowInsecureRemotes: true,
+      });
+      const instance = () => both.rt.getLifecycle().getInstance(NOTION_SERVER, both.wsId);
+      return { ...both, connection: () => instance()?.connections?.get("_workspace") };
+    }
+
+    /** Remove notion while every minted start fails, and give the audiences it asked for. */
+    async function removeWithFailingStarts(uninstall: (address: string) => Promise<ToolResult>) {
+      const audiences: unknown[] = [];
+      registerCredentialProvider(MINTED_PROVIDER, {
+        credentialFor(_ws, config) {
+          audiences.push(config.audience);
+          throw new Error("spy: no network");
+        },
+      });
+      try {
+        return { removed: await uninstall("notion@test"), audiences: new Set(audiences) };
+      } finally {
+        registerBuiltinCredentialProviders();
+      }
+    }
+
+    test("a connection with no sign-in starts on the next plugin's settings", async () => {
+      const { rt, wsId, ref, uninstall, connection } = await installMinted(
+        minted(1, "first"),
+        minted(2, "next"),
+      );
+      const { removed, audiences } = await removeWithFailingStarts(uninstall);
+      expect(removed.isError).toBe(false);
+      expect(removed.structuredContent?.warning).toContain("spy: no network");
+      // Nobody signs in to it, so nobody is asked to.
+      expect(removed.structuredContent).toMatchObject({ reconnectedConnectors: [] });
+      expect(JSON.stringify(removed.content)).not.toContain("connect again to sign in");
+      expect((await ref())?.url).toBe("http://127.0.0.1:2/mcp");
+      // Started while the removed plugin's record still answered, it would ask for nothing.
+      expect(audiences).toEqual(new Set(["next"]));
+      // The failed start is a failure, which a recovery clears, not a missing sign-in.
+      expect(connection()?.state).toBe("dead");
+      expect(connection()?.lastError).toContain("spy: no network");
+      rt.getLifecycle().recordSourceRecovered(NOTION_SERVER, wsId);
+      expect(connection()?.state).toBe("running");
+    }, 30_000);
+
+    test("a connection with no sign-in starts again when only its credential settings differ", async () => {
+      const { ref, uninstall } = await installMinted(minted(1, "first"), minted(1, "next"));
+      const before = await ref();
+      const { removed, audiences } = await removeWithFailingStarts(uninstall);
+      expect(removed.isError).toBe(false);
+      expect(await ref()).toEqual({ ...before, suppliedBy: "wiki@test" } as ConnectorRef);
+      expect(audiences).toEqual(new Set(["next"]));
+    }, 30_000);
+
+    test("a connection with no sign-in and the same settings is not started again", async () => {
+      const { uninstall } = await installMinted(minted(1, "same"), minted(1, "same"));
+      const { removed, audiences } = await removeWithFailingStarts(uninstall);
+      expect(removed.isError).toBe(false);
+      expect(audiences).toEqual(new Set());
+    }, 30_000);
+
+    test("a removal stopped after the connection moved leaves it on the next plugin's settings", async () => {
+      const { rt, wsId, ref, uninstall } = await installMinted(
+        minted(1, "first"),
+        minted(2, "next"),
+      );
+      const records = rt.getPluginRecords();
+      const original = records.remove;
+      records.remove = async () => {
+        throw new Error("injected: before record removal");
+      };
+      await uninstall("notion@test").catch(() => undefined);
+      records.remove = original;
+      expect(await ref()).toMatchObject({ url: NEXT_MINTED, suppliedBy: "wiki@test" });
+      // Registered, so the health monitor retries it.
+      expect(rt.getRegistryForWorkspace(wsId).hasSource(NOTION_SERVER)).toBe(true);
+
+      // It is handed over already, so the retry only finishes the removal.
+      const { removed, audiences } = await removeWithFailingStarts(uninstall);
+      expect(removed.isError).toBe(false);
+      expect(audiences).toEqual(new Set());
+      expect((await workspace(rt, wsId)).plugins?.map((r) => r.address)).toEqual(["wiki@test"]);
+    }, 30_000);
+
+    /** A local MCP server with one tool. */
+    const serveMcp = () =>
+      Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch(req) {
+          const next = new Server({ name: "n", version: "1.0.0" }, { capabilities: { tools: {} } });
+          next.setRequestHandler("tools/list", async () => ({
+            tools: [{ name: "ping", inputSchema: { type: "object" as const } }],
+          }));
+          const transport = new WebStandardStreamableHTTPServerTransport({
+            sessionIdGenerator: undefined,
+          });
+          await next.connect(transport);
+          return transport.handleRequest(req);
+        },
+      });
+
+    test("a running connection is stopped and replaced when only its credential settings differ", async () => {
+      const mcp = serveMcp();
+      const audiences: unknown[] = [];
+      try {
+        const port = mcp.port ?? 0;
+        const { rt, wsId, uninstall } = await installBoth(
+          "workspace",
+          notion(minted(port, "first")),
+          wiki(minted(port, "next")),
+          {
+            allowInsecureRemotes: true,
+            // After boot, which registers the real provider.
+            booted: () =>
+              registerCredentialProvider(MINTED_PROVIDER, {
+                credentialFor(_ws, config) {
+                  audiences.push(config.audience);
+                  return {};
+                },
+              }),
+          },
+        );
+        const registry = rt.getRegistryForWorkspace(wsId);
+        const running = registry.getSource(NOTION_SERVER) as McpSource;
+        expect(running.isAlive()).toBe(true);
+        expect(new Set(audiences)).toEqual(new Set(["first"]));
+
+        audiences.length = 0;
+        expect((await uninstall("notion@test")).isError).toBe(false);
+        expect(running.isAlive()).toBe(false);
+        const replaced = registry.getSource(NOTION_SERVER) as McpSource;
+        expect(replaced).not.toBe(running);
+        expect(replaced.isAlive()).toBe(true);
+        expect(new Set(audiences)).toEqual(new Set(["next"]));
+      } finally {
+        registerBuiltinCredentialProviders();
+        await mcp.stop(true);
+      }
+    }, 30_000);
+
+    /** A local MCP server, each request's `Authorization` noted, and a record of it with `meta`. */
+    function watched() {
+      const seen: Array<string | null> = [];
+      /** While set, a request is noted and not answered until it resolves. */
+      const hold: { until?: Promise<void>; reached?: () => void } = {};
+      const inner = serveMcp();
+      const mcp = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: async (req) => {
+          // Sign-in discovery asks other paths, and may without a token.
+          if (new URL(req.url).pathname !== "/mcp") return new Response("", { status: 404 });
+          seen.push(req.headers.get("authorization"));
+          if (hold.until) {
+            hold.reached?.();
+            await hold.until;
+          }
+          return fetch(`http://127.0.0.1:${inner.port}/mcp`, {
+            method: req.method,
+            headers: req.headers,
+            body: req.method === "POST" ? await req.text() : undefined,
+          });
+        },
+      });
+      const record = (meta?: Record<string, unknown>): FixtureServer => ({
+        name: NOTION.name,
+        url: `http://127.0.0.1:${mcp.port}/mcp`,
+        ...(meta ? { meta } : {}),
+      });
+      const stop = () => Promise.all([mcp.stop(true), inner.stop(true)]);
+      /** Hold answers until `release`; `reached` resolves at the first one held. */
+      const pause = () => {
+        const held = Promise.withResolvers<void>();
+        const reached = Promise.withResolvers<void>();
+        hold.until = held.promise;
+        hold.reached = () => reached.resolve();
+        const release = () => {
+          hold.until = undefined;
+          held.resolve();
+        };
+        return { reached: reached.promise, release };
+      };
+      return { seen, record, stop, pause };
+    }
+
+    // Each stops a handover that named the new supplier and has not replaced the source.
+    const midway: typeof interruptions = [
+      ...interruptions.filter(({ at }) => at === "the new settings were stored"),
+      {
+        at: "the sign-in could not be read",
+        arm: () => {
+          const original = McpOAuthRecords.prototype.has;
+          McpOAuthRecords.prototype.has = async () => {
+            throw new Error("injected: credential read failed");
+          };
+          return () => {
+            McpOAuthRecords.prototype.has = original;
+          };
+        },
+      },
+    ];
+
+    // The ref is the same on both records; only what the record says of sign-in
+    // differs, which a running source read when it was built.
+    for (const owner of ["workspace", "identity"] as const) {
+      for (const how of ["removal", "update"] as const) {
+        const change = async (
+          both: Awaited<ReturnType<typeof installBoth>>,
+          next: FixtureServer,
+        ): Promise<ToolResult> => {
+          if (how === "removal") return both.uninstall("notion@test");
+          writeListing([publish("notion", notion(next)), publish("wiki", wiki(next))]);
+          await both.rt.getCatalogListings().refresh();
+          return both.call({ action: "update_plugin", address: "notion@test", ...both.scope });
+        };
+        const start = (both: Awaited<ReturnType<typeof installBoth>>) =>
+          owner === "workspace"
+            ? both.rt
+                .getLifecycle()
+                .ensureSourceRegistered(NOTION_SERVER, both.wsId, workDir)
+                .catch(() => undefined)
+            : both.rt.getIdentityConnectorSource(ADMIN.id, NOTION_SERVER).catch(() => undefined);
+
+        test(`${owner} ${how}: a running connection that now needs a sign-in sends nothing without one`, async () => {
+          const { seen, record, stop } = watched();
+          const next = record({ auth: "dcr" });
+          try {
+            const both = await installBoth(owner, notion(record()), wiki(next), {
+              allowInsecureRemotes: true,
+            });
+            await both.tokens.deleteAll();
+            await start(both);
+            expect(seen.length).toBeGreaterThan(0);
+            expect(seen.every((auth) => auth === null)).toBe(true);
+
+            const changed = await change(both, next);
+            expect(changed.structuredContent).toMatchObject({
+              ok: true,
+              reconnectedConnectors: [NOTION_SERVER],
+            });
+            seen.length = 0;
+            await start(both);
+            expect(seen).toEqual([]);
+          } finally {
+            await stop();
+          }
+        }, 30_000);
+
+        test(`${owner} ${how}: a change only its source reads rebuilds it and keeps the sign-in`, async () => {
+          const { seen, record, stop } = watched();
+          const next = record({ auth: "dcr", inBandAuthErrors: ["token has been revoked"] });
+          try {
+            const both = await installBoth(owner, notion(record({ auth: "dcr" })), wiki(next), {
+              allowInsecureRemotes: true,
+            });
+            await both.tokens.write("tokens", { access_token: "kept", token_type: "Bearer" });
+            await start(both);
+            const live = () =>
+              owner === "workspace"
+                ? Promise.resolve(
+                    both.rt.getRegistryForWorkspace(both.wsId).getSource(NOTION_SERVER),
+                  )
+                : both.rt.getIdentityConnectorSource(ADMIN.id, NOTION_SERVER);
+            const before = (await live()) as McpSource;
+            expect(before.isAlive()).toBe(true);
+
+            seen.length = 0;
+            const changed = await change(both, next);
+            expect(changed.structuredContent).toMatchObject({
+              ok: true,
+              reconnectedConnectors: [],
+            });
+            const after = (await live()) as McpSource;
+            expect(before.isAlive()).toBe(false);
+            expect(after).not.toBe(before);
+            expect(after.isAlive()).toBe(true);
+            expect(new Set(seen)).toEqual(new Set(["Bearer kept"]));
+            expect(await both.tokens.has("tokens")).toBe(true);
+          } finally {
+            await stop();
+          }
+        }, 30_000);
+
+        for (const { at, arm } of how === "removal" ? midway : []) {
+          test(`${owner}: a removal stopped after ${at} replaces the running source when run again`, async () => {
+            const { seen, record, stop } = watched();
+            const next = record({ auth: "dcr" });
+            try {
+              const both = await installBoth(owner, notion(record()), wiki(next), {
+                allowInsecureRemotes: true,
+              });
+              await both.tokens.deleteAll();
+              await start(both);
+              expect(seen.length).toBeGreaterThan(0);
+
+              const disarm = arm(both.rt, owner);
+              const stopped = await both.uninstall("notion@test").then(
+                (r) => r.isError === true,
+                () => true,
+              );
+              disarm();
+              expect(stopped).toBe(true);
+              // Not handed over, so the retry does all of it.
+              expect((await both.ref())?.suppliedBy).toBe("notion@test");
+
+              const again = await both.uninstall("notion@test");
+              expect(again.structuredContent).toMatchObject({
+                ok: true,
+                reconnectedConnectors: [NOTION_SERVER],
+              });
+              expect((await both.ref())?.suppliedBy).toBe("wiki@test");
+              seen.length = 0;
+              await start(both);
+              expect(seen).toEqual([]);
+            } finally {
+              await stop();
+            }
+          }, 30_000);
+        }
+
+        // The vendor rejected its credential; the SDK may or may not have deleted the tokens.
+        for (const left of owner === "workspace" ? ["no tokens", "its tokens"] : []) {
+          test(`${how}: a connection that lost its credential, with ${left} left, waits for its Reconnect`, async () => {
+            const { record, stop } = watched();
+            const next = record({ auth: "dcr", inBandAuthErrors: ["token has been revoked"] });
+            try {
+              const both = await installBoth(owner, notion(record({ auth: "dcr" })), wiki(next), {
+                allowInsecureRemotes: true,
+              });
+              await both.tokens.write("tokens", { access_token: "kept", token_type: "Bearer" });
+              await start(both);
+              const lifecycle = both.rt.getLifecycle();
+              const registry = both.rt.getRegistryForWorkspace(both.wsId);
+              expect(registry.hasSource(NOTION_SERVER)).toBe(true);
+              await setMcpOAuthAuthLost({ type: "workspace", wsId: both.wsId }, NOTION_SERVER);
+              if (left === "no tokens") await both.tokens.delete("tokens");
+              lifecycle.recordConnectionStateChange(
+                NOTION_SERVER,
+                both.wsId,
+                "_workspace",
+                "reauth_required",
+              );
+
+              expect((await change(both, next)).isError).toBe(false);
+              const instance = lifecycle.getInstance(NOTION_SERVER, both.wsId);
+              expect(instance?.connections?.get("_workspace")?.state).toBe("reauth_required");
+              expect(await both.tokens.has("auth_lost")).toBe(true);
+              // The old source is gone, and nothing but the Reconnect builds the next.
+              expect(registry.hasSource(NOTION_SERVER)).toBe(false);
+            } finally {
+              await stop();
+            }
+          }, 30_000);
+        }
+      }
+    }
+
+    for (const owner of ["workspace", "identity"] as const) {
+      const begin = (both: Awaited<ReturnType<typeof installBoth>>) =>
+        (owner === "workspace"
+          ? both.rt.getLifecycle().ensureSourceRegistered(NOTION_SERVER, both.wsId, workDir)
+          : both.rt.getIdentityConnectorSource(ADMIN.id, NOTION_SERVER)
+        ).then(
+          () => undefined,
+          () => undefined,
+        );
+      // A workspace start that fails stays registered, down, for its next retry.
+      const running = (both: Awaited<ReturnType<typeof installBoth>>) =>
+        owner === "workspace"
+          ? both.rt.getRegistryForWorkspace(both.wsId).hasEstablishedSource(NOTION_SERVER)
+          : both.rt.getLifecycle().isIdentityConnectorRunning(ADMIN.id, NOTION_SERVER);
+
+      for (const how of ["removal", "update"] as const) {
+        test(`${owner} ${how}: a start under way on the old settings never comes back`, async () => {
+          const { seen, record, stop, pause } = watched();
+          const next = record({ auth: "dcr" });
+          try {
+            const both = await installBoth(owner, notion(record()), wiki(next), {
+              allowInsecureRemotes: true,
+            });
+            await both.tokens.deleteAll();
+            const { reached, release } = pause();
+            const starting = begin(both);
+            await reached;
+
+            if (how === "update") {
+              writeListing([publish("notion", notion(next)), publish("wiki", wiki(next))]);
+              await both.rt.getCatalogListings().refresh();
+            }
+            const changed =
+              how === "removal"
+                ? await both.uninstall("notion@test")
+                : await both.call({
+                    action: "update_plugin",
+                    address: "notion@test",
+                    ...both.scope,
+                  });
+            expect(changed.structuredContent).toMatchObject({
+              ok: true,
+              reconnectedConnectors: [NOTION_SERVER],
+            });
+            seen.length = 0;
+            release();
+            await starting;
+            expect(running(both)).toBe(false);
+            await begin(both);
+            // What is left of the old start may close its session; nothing new is asked.
+            expect(running(both)).toBe(false);
+            const settled = seen.length;
+            await begin(both);
+            expect(seen).toHaveLength(settled);
+          } finally {
+            await stop();
+          }
+        }, 30_000);
+      }
+
+      for (const action of ["disconnect", "uninstall"] as const) {
+        test(`${owner}: a start under way when its connection is ${action === "disconnect" ? "signed out" : "removed"} never comes back`, async () => {
+          const { record, stop, pause } = watched();
+          const server = record({ auth: "dcr" });
+          try {
+            const both = await installBoth(owner, notion(server), wiki(server), {
+              allowInsecureRemotes: true,
+            });
+            await both.uninstall("wiki@test");
+            await both.tokens.write("tokens", { access_token: "live", token_type: "Bearer" });
+            const { reached, release } = pause();
+            const starting = begin(both);
+            await reached;
+            const done = await both.call({ action, serverName: NOTION_SERVER, ...both.scope });
+            expect(done.isError).toBe(false);
+            release();
+            await starting;
+            expect(running(both)).toBe(false);
+          } finally {
+            await stop();
+          }
+        }, 30_000);
+      }
+
+      test(`${owner}: a start made while the old sign-in is deleted does not outlive the move`, async () => {
+        const old = watched();
+        const moved = watched();
+        const original = McpOAuthRecords.prototype.deleteAll;
+        try {
+          const both = await installBoth(
+            owner,
+            notion(old.record()),
+            wiki(moved.record({ auth: "dcr" })),
+            { allowInsecureRemotes: true },
+          );
+          await both.tokens.deleteAll();
+          const { reached, release } = old.pause();
+          const starting = begin(both);
+          await reached;
+
+          const ranMeanwhile: boolean[] = [];
+          McpOAuthRecords.prototype.deleteAll = async function (this: McpOAuthRecords) {
+            McpOAuthRecords.prototype.deleteAll = original;
+            await original.call(this);
+            // The start under way is superseded, and the next reads what is stored until now.
+            release();
+            await starting;
+            await begin(both);
+            ranMeanwhile.push(running(both));
+            // A start the old address refuses registers a client there.
+            if (owner === "identity") await both.tokens.write("client", { client_id: "old" });
+          };
+          const removed = await both.uninstall("notion@test");
+          expect(removed.structuredContent).toMatchObject({
+            ok: true,
+            reconnectedConnectors: [NOTION_SERVER],
+          });
+          expect(ranMeanwhile).toEqual([true]);
+          expect((await both.ref())?.url).toBe(moved.record().url);
+          expect(running(both)).toBe(false);
+          expect(await both.tokens.has("client")).toBe(false);
+
+          // What is left of the old source may close its session; nothing new is asked.
+          const settled = [old.seen.length, moved.seen.length];
+          await begin(both);
+          expect(running(both)).toBe(false);
+          expect([old.seen.length, moved.seen.length]).toEqual(settled);
+        } finally {
+          McpOAuthRecords.prototype.deleteAll = original;
+          await Promise.all([old.stop(), moved.stop()]);
+        }
+      }, 30_000);
+
+      test(`${owner}: a start made before an update's record is written runs on the new record`, async () => {
+        const { seen, record, stop } = watched();
+        const next = record({ auth: "dcr" });
+        try {
+          const both = await installBoth(owner, notion(record()), wiki(next), {
+            allowInsecureRemotes: true,
+          });
+          await both.tokens.deleteAll();
+          await begin(both);
+          expect(running(both)).toBe(true);
+
+          writeListing([publish("notion", notion(next)), publish("wiki", wiki(next))]);
+          await both.rt.getCatalogListings().refresh();
+          const records = both.rt.getPluginRecords();
+          const put = records.put;
+          const asked: Array<typeof seen> = [];
+          records.put = async (...args) => {
+            const before = seen.length;
+            await begin(both);
+            asked.push(seen.slice(before));
+            return put(...args);
+          };
+          const updated = await both.call({
+            action: "update_plugin",
+            address: "notion@test",
+            ...both.scope,
+          });
+          records.put = put;
+          expect(updated.structuredContent).toMatchObject({
+            updated: true,
+            reconnectedConnectors: [NOTION_SERVER],
+          });
+          // It needs a sign-in now and has none, so the start sent nothing.
+          expect(asked).toEqual([[]]);
+          expect(running(both)).toBe(false);
+        } finally {
+          await stop();
+        }
+      }, 30_000);
+
+      test(`${owner}: a Connect under way when its connection is signed out registers nothing`, async () => {
+        const { record, stop } = watched();
+        const server = record({ auth: "dcr" });
+        try {
+          const both = await installBoth(owner, notion(server), wiki(server), {
+            allowInsecureRemotes: true,
+          });
+          const lifecycle = both.rt.getLifecycle();
+          const connect = () =>
+            (owner === "workspace"
+              ? lifecycle.startAuth(NOTION_SERVER, both.wsId, "_workspace", {
+                  workDir,
+                  callbackUrl: `${base}/callback`,
+                  allowInsecureRemotes: true,
+                })
+              : lifecycle.startIdentityAuth(NOTION_SERVER, ADMIN.id, {
+                  workDir,
+                  allowInsecureRemotes: true,
+                })
+            ).then(
+              () => undefined,
+              (err: unknown) => err,
+            );
+          // Held at the catalog read: after its ref was read, before it registers.
+          const reached = Promise.withResolvers<void>();
+          const held = Promise.withResolvers<void>();
+          let first = true;
+          setInBandAuthErrorsCatalog(async (of) => {
+            if (first) {
+              first = false;
+              reached.resolve();
+              await held.promise;
+            }
+            return both.rt.getConnectorCatalog(of).catalogEntries();
+          });
+          const connecting = connect();
+          await reached.promise;
+          const out = await both.call({
+            action: "disconnect",
+            serverName: NOTION_SERVER,
+            ...both.scope,
+          });
+          expect(out.isError).toBe(false);
+          held.resolve();
+
+          const refused = await connecting;
+          if (owner === "workspace") {
+            expect(String(refused)).toContain("was changed or started by something else");
+            const registry = both.rt.getRegistryForWorkspace(both.wsId);
+            expect(registry.hasSource(NOTION_SERVER)).toBe(false);
+          } else {
+            expect(refused).toBeInstanceOf(ConnectorBusyError);
+            expect(running(both)).toBe(false);
+            // The refused one let go of the start gate: the next gets past it.
+            expect(await connect()).not.toBeInstanceOf(ConnectorBusyError);
+          }
+        } finally {
+          await stop();
+        }
+      }, 30_000);
+    }
+
+    test("a recovery that finishes while the new settings are written leaves the connection signed out", async () => {
+      const old = watched();
+      const moved = watched();
+      try {
+        const both = await installBoth(
+          "workspace",
+          notion(old.record()),
+          wiki(moved.record({ auth: "dcr" })),
+          { allowInsecureRemotes: true },
+        );
+        const { rt, wsId } = both;
+        const lifecycle = rt.getLifecycle();
+        const state = () =>
+          lifecycle.getInstance(NOTION_SERVER, wsId)?.connections?.get("_workspace")?.state;
+
+        const store = rt.getWorkspaceStore();
+        const update = store.update;
+        const meanwhile: unknown[] = [];
+        store.update = async (...args: Parameters<typeof store.update>) => {
+          if (args[1].connectors && meanwhile.length === 0) {
+            const recovered = await lifecycle.tryRecoverSource(NOTION_SERVER, wsId, workDir);
+            meanwhile.push(recovered, state());
+          }
+          return update.apply(store, args);
+        };
+        const removed = await both.uninstall("notion@test");
+        store.update = update;
+        expect(removed.structuredContent).toMatchObject({
+          ok: true,
+          reconnectedConnectors: [NOTION_SERVER],
+        });
+        expect(meanwhile).toEqual([true, "running"]);
+
+        expect(rt.getRegistryForWorkspace(wsId).hasSource(NOTION_SERVER)).toBe(false);
+        expect(state()).toBe("not_authenticated");
+        expect(await both.listed()).toMatchObject([
+          {
+            address: "wiki@test",
+            servers: [{ serverName: NOTION_SERVER, status: "not_connected" }],
+          },
+        ]);
+        // Connect is not refused as already connected.
+        const connected = await lifecycle
+          .startAuth(NOTION_SERVER, wsId, "_workspace", {
+            workDir,
+            callbackUrl: `${base}/callback`,
+            allowInsecureRemotes: true,
+          })
+          .catch((err: unknown) => err);
+        expect(connected).not.toBeInstanceOf(ConnectorAlreadyConnectedError);
+      } finally {
+        await Promise.all([old.stop(), moved.stop()]);
+      }
+    }, 30_000);
+
+    test("a plugin installed again beside the one that took its connection over supplies nothing", async () => {
+      const { rt, wsId, call, tokens, ref, uninstall } = await installBoth("workspace");
+      await uninstall("notion@test");
+      await tokens.write("tokens", { access_token: "next-origin" });
+      expect((await call({ action: "install", address: "notion@test" })).isError).toBe(false);
+      expect(await ref()).toMatchObject({ url: NEXT_URL, suppliedBy: "wiki@test" });
+
+      const removed = await uninstall("notion@test");
+      expect(removed.structuredContent).toMatchObject({ reconnectedConnectors: [] });
+      expect(await ref()).toMatchObject({ url: NEXT_URL, suppliedBy: "wiki@test" });
+      expect(await tokens.has("tokens")).toBe(true);
+      const own = { kind: "workspace" as const, wsId };
+      expect((await rt.installedServerRecords(own)).map((r) => r.address)).toEqual(["wiki@test"]);
+    }, 30_000);
+
+    test("a connection stored before it named its supplier is handed over the same way", async () => {
+      const { rt, wsId, ref, uninstall } = await installBoth("workspace");
+      const { connectors } = await workspace(rt, wsId);
+      await rt.getWorkspaceStore().update(wsId, {
+        connectors: connectors.map(({ suppliedBy: _, ...c }) => c),
+      });
+      expect((await ref())?.suppliedBy).toBeUndefined();
+      const removed = await uninstall("notion@test");
+      expect(removed.structuredContent).toMatchObject({ reconnectedConnectors: [NOTION_SERVER] });
+      expect(await ref()).toMatchObject({ url: NEXT_URL, suppliedBy: "wiki@test" });
+    }, 30_000);
+
+    test("a connection with no sign-in that starts reads running", async () => {
+      const mcp = serveMcp();
+      try {
+        const { uninstall, connection } = await installMinted(
+          minted(1, "first"),
+          minted(mcp.port ?? 0, "next"),
+        );
+        registerCredentialProvider(MINTED_PROVIDER, { credentialFor: () => ({}) });
+        const removed = await uninstall("notion@test");
+        expect(removed.structuredContent).toMatchObject({ reconnectedConnectors: [] });
+        expect(removed.structuredContent?.warning).toBeUndefined();
+        expect(connection()?.state).toBe("running");
+      } finally {
+        registerBuiltinCredentialProviders();
+        await mcp.stop(true);
+      }
+    }, 30_000);
+
+    // A broker's session is never rewritten into a direct connection, or the reverse.
+    const BROKERED: FixtureServer = {
+      ...WIKI,
+      meta: { auth: "composio", composio: { toolkit: "notion" } },
+    };
+    for (const { what, stamped, next, warns } of [
+      { what: "the same broker", stamped: true, next: BROKERED, warns: false },
+      { what: "a direct connection and a broker", stamped: false, next: BROKERED, warns: true },
+      { what: "a broker and a direct connection", stamped: true, next: WIKI, warns: true },
+    ]) {
+      test(`${what}: the connection and its sign-in stay${warns ? ", with a warning" : ""}`, async () => {
+        const { rt, wsId, tokens, ref, uninstall } = await installBoth(
+          "workspace",
+          notion(),
+          wiki(next),
+        );
+        if (stamped) {
+          const brokered = { provider: "composio", connectorId: NOTION.name };
+          const { connectors } = await workspace(rt, wsId);
+          const store = rt.getWorkspaceStore();
+          await store.update(wsId, { connectors: connectors.map((c) => ({ ...c, brokered })) });
+        }
+        const before = await ref();
+        const removed = await uninstall("notion@test");
+        expect(removed.isError).toBe(false);
+        expect(removed.structuredContent).toMatchObject({
+          keptConnectors: [NOTION_SERVER],
+          reconnectedConnectors: [],
+        });
+        if (warns) {
+          expect(removed.structuredContent?.warning).toContain("through a different service");
+        } else {
+          expect(removed.structuredContent?.warning).toBeUndefined();
+        }
+        // Refused, it is still on the removed plugin's settings, and says so.
+        const suppliedBy = warns ? "notion@test" : "wiki@test";
+        expect(await ref()).toEqual({ ...before, suppliedBy } as ConnectorRef);
+        expect(await tokens.has("tokens")).toBe(true);
+        const left = (await workspace(rt, wsId)).plugins?.map((p) => p.address);
+        expect(left).toEqual(["wiki@test"]);
+      }, 30_000);
+    }
+
+    test("settings that need an OAuth client nobody set up leave the connection, and say so", async () => {
+      const needsClient: FixtureServer = {
+        ...staticLedger(NEXT_URL),
+        name: NOTION.name,
+      };
+      const { tokens, ref, uninstall } = await installBoth(
+        "workspace",
+        notion(),
+        wiki(needsClient),
+      );
+      const warn = spyOn(log, "warn");
+      const removed = await uninstall("notion@test");
+      const logged = warn.mock.calls.filter(([message]) => message.includes("shared connection"));
+      warn.mockRestore();
+      expect(logged.map(([, fields]) => fields)).toMatchObject([
+        { serverName: NOTION_SERVER, from: "notion@test", to: "wiki@test" },
+      ]);
+      expect(removed.isError).toBe(false);
+      expect(removed.structuredContent).toMatchObject({
+        keptConnectors: [NOTION_SERVER],
+        reconnectedConnectors: [],
+      });
+      expect(removed.structuredContent?.warning).toContain("Remove wiki@test and install it again");
+      expect((await ref())?.url).toBe(NOTION.url);
+      expect(await tokens.has("tokens")).toBe(true);
+    }, 30_000);
+
+    // `com.acme/git-hub` and `com.acme/git_hub` make one connection.
+    const spelled = (name: string, server: string, url: string) =>
+      publish(name, pluginZip({ name, servers: { main: { ...NOTION, name: server, url } } }));
+
+    test("a next plugin that spells the server's name differently takes the connection over", async () => {
+      writeListing([spelled("old", "com.acme/git-hub", NOTION.url)]);
+      const { rt, wsId, call } = await boot();
+      await call({ action: "install", address: "old@test" });
+      // One listing can't hold both names, so the second replaces the first.
+      writeListing([spelled("new", "com.acme/git_hub", NEXT_URL)]);
+      await rt.getCatalogListings().refresh();
+      expect((await call({ action: "install", address: "new@test" })).isError).toBe(false);
+      // What usage is recorded under.
+      const catalogId = () =>
+        rt.getLifecycle().connectorCatalogId({ workspaceId: wsId }, "com-acme-git-hub");
+      expect(catalogId()).toBe("com.acme/git-hub");
+
+      const removed = await call({ action: "uninstall", address: "old@test" });
+      expect(removed.structuredContent).toMatchObject({
+        removedConnectors: [],
+        keptConnectors: ["com-acme-git-hub"],
+        reconnectedConnectors: ["com-acme-git-hub"],
+      });
+      expect((await workspace(rt, wsId)).connectors.map((c) => c.url)).toEqual([NEXT_URL]);
+      expect(catalogId()).toBe("com.acme/git_hub");
+    }, 30_000);
+
+    test("an update that only respells its server's name keeps the connection and its sign-in", async () => {
+      writeListing([spelled("old", "com.acme/git-hub", NOTION.url)]);
+      const { rt, wsId, call } = await boot();
+      await call({ action: "install", address: "old@test" });
+      const tokens = new McpOAuthRecords({
+        owner: { type: "workspace", wsId },
+        serverName: "com-acme-git-hub",
+      });
+      await tokens.write("tokens", { access_token: "kept" });
+      writeListing([spelled("old", "com.acme/git_hub", NOTION.url)]);
+      await rt.getCatalogListings().refresh();
+      const updated = await call({ action: "update_plugin", address: "old@test" });
+      expect(updated.structuredContent).toMatchObject({
+        updated: true,
+        removedConnectors: [],
+        reconnectedConnectors: [],
+      });
+      expect((await workspace(rt, wsId)).connectors).toHaveLength(1);
+      expect(await tokens.has("tokens")).toBe(true);
+      const lifecycle = rt.getLifecycle();
+      const catalogId = lifecycle.connectorCatalogId({ workspaceId: wsId }, "com-acme-git-hub");
+      expect(catalogId).toBe("com.acme/git_hub");
+    }, 30_000);
+
+    for (const how of ["removal", "update"] as const) {
+      test(`${how}: a running personal connection records usage under its server's new spelling`, async () => {
+        const mcp = serveMcp();
+        const serverName = "com-acme-git-hub";
+        try {
+          const url = `http://127.0.0.1:${mcp.port}/mcp`;
+          writeListing([spelled("old", "com.acme/git-hub", url)]);
+          const { rt, call } = await boot(undefined, undefined, { allowInsecureRemotes: true });
+          const act = async (action: string, address: string) => {
+            const result = await call({ action, address, scope: "identity" });
+            expect(result.isError).toBe(false);
+            return result;
+          };
+          await act("install", "old@test");
+          const tokens = new McpOAuthRecords({
+            owner: { type: "user", userId: ADMIN.id },
+            serverName,
+          });
+          await tokens.write("tokens", { access_token: "kept", token_type: "Bearer" });
+          // What the next call is recorded under, once its source is up.
+          const catalogId = async () => {
+            await rt.getIdentityConnectorSource(ADMIN.id, serverName);
+            return rt.getLifecycle().connectorCatalogId({ userId: ADMIN.id }, serverName);
+          };
+          expect(await catalogId()).toBe("com.acme/git-hub");
+
+          const name = how === "removal" ? "new" : "old";
+          writeListing([spelled(name, "com.acme/git_hub", url)]);
+          await rt.getCatalogListings().refresh();
+          if (how === "removal") await act("install", "new@test");
+          const changed = await act(how === "removal" ? "uninstall" : "update_plugin", "old@test");
+          expect(changed.structuredContent).toMatchObject({ reconnectedConnectors: [] });
+          expect(await catalogId()).toBe("com.acme/git_hub");
+          expect(await tokens.has("tokens")).toBe(true);
+        } finally {
+          await mcp.stop(true);
+        }
+      }, 30_000);
+    }
+  });
 
   test("an item its available catalog drops stays installed and shows as no longer offered", async () => {
     writeListing([bareConnectorEntry("linear", LINEAR), bareConnectorEntry("notion", NOTION)]);
