@@ -1555,8 +1555,10 @@ export class ConnectorLifecycleManager {
   /**
    * Build a running workspace connection's source again, with the credentials
    * it has, so it takes what its catalog entry says now. Nothing to do when no
-   * source is registered: the next start reads the entry. Returns why it did not
-   * start; the source is then kept and retried like any failed start.
+   * source is registered: the next start reads the entry. One in
+   * `reauth_required` is only stopped: nothing but the user's Reconnect leaves
+   * that state, and it builds its own source. Returns why it did not start; the
+   * source is then kept and retried like any failed start.
    */
   async rebuildConnectionSource(
     serverName: string,
@@ -1565,6 +1567,8 @@ export class ConnectorLifecycleManager {
   ): Promise<string | undefined> {
     if (!this.workspaceRegistries().get(wsId)?.hasSource(serverName)) return undefined;
     await this.teardownConnectionSource(serverName, wsId);
+    const connections = this.instances.get(`${serverName}|${wsId}`)?.connections;
+    if (connections?.get(WORKSPACE_PRINCIPAL_ID)?.state === "reauth_required") return undefined;
     try {
       await this.ensureSourceRegistered(serverName, wsId, workDir);
       return undefined;

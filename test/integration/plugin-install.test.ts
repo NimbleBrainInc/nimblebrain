@@ -28,7 +28,7 @@ import type { ToolResult } from "../../src/run/types.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { createManageConnectorsTool } from "../../src/tools/connector-tools.ts";
 import { registerCredentialProvider } from "../../src/tools/credential-provider.ts";
-import { McpOAuthRecords } from "../../src/tools/mcp-oauth-records.ts";
+import { McpOAuthRecords, setMcpOAuthAuthLost } from "../../src/tools/mcp-oauth-records.ts";
 import type { McpSource } from "../../src/tools/mcp-source.ts";
 import * as authz from "../../src/workspace/authz.ts";
 import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
@@ -1508,6 +1508,23 @@ describe("plugin install", () => {
       return { seen, record, stop };
     }
 
+    // Each stops a handover that named the new supplier and has not replaced the source.
+    const midway: typeof interruptions = [
+      ...interruptions.filter(({ at }) => at === "the new settings were stored"),
+      {
+        at: "the sign-in could not be read",
+        arm: () => {
+          const original = McpOAuthRecords.prototype.has;
+          McpOAuthRecords.prototype.has = async () => {
+            throw new Error("injected: credential read failed");
+          };
+          return () => {
+            McpOAuthRecords.prototype.has = original;
+          };
+        },
+      },
+    ];
+
     // The ref is the same on both records; only what the record says of sign-in
     // differs, which a running source read when it was built.
     for (const owner of ["workspace", "identity"] as const) {
@@ -1588,6 +1605,78 @@ describe("plugin install", () => {
             await stop();
           }
         }, 30_000);
+
+        for (const { at, arm } of how === "removal" ? midway : []) {
+          test(`${owner}: a removal stopped after ${at} replaces the running source when run again`, async () => {
+            const { seen, record, stop } = watched();
+            const next = record({ auth: "dcr" });
+            try {
+              const both = await installBoth(owner, notion(record()), wiki(next), {
+                allowInsecureRemotes: true,
+              });
+              await both.tokens.deleteAll();
+              await start(both);
+              expect(seen.length).toBeGreaterThan(0);
+
+              const disarm = arm(both.rt, owner);
+              const stopped = await both.uninstall("notion@test").then(
+                (r) => r.isError === true,
+                () => true,
+              );
+              disarm();
+              expect(stopped).toBe(true);
+              // Not handed over, so the retry does all of it.
+              expect((await both.ref())?.suppliedBy).toBe("notion@test");
+
+              const again = await both.uninstall("notion@test");
+              expect(again.structuredContent).toMatchObject({
+                ok: true,
+                reconnectedConnectors: [NOTION_SERVER],
+              });
+              expect((await both.ref())?.suppliedBy).toBe("wiki@test");
+              seen.length = 0;
+              await start(both);
+              expect(seen).toEqual([]);
+            } finally {
+              await stop();
+            }
+          }, 30_000);
+        }
+
+        // The vendor rejected its credential; the SDK may or may not have deleted the tokens.
+        for (const left of owner === "workspace" ? ["no tokens", "its tokens"] : []) {
+          test(`${how}: a connection that lost its credential, with ${left} left, waits for its Reconnect`, async () => {
+            const { record, stop } = watched();
+            const next = record({ auth: "dcr", inBandAuthErrors: ["token has been revoked"] });
+            try {
+              const both = await installBoth(owner, notion(record({ auth: "dcr" })), wiki(next), {
+                allowInsecureRemotes: true,
+              });
+              await both.tokens.write("tokens", { access_token: "kept", token_type: "Bearer" });
+              await start(both);
+              const lifecycle = both.rt.getLifecycle();
+              const registry = both.rt.getRegistryForWorkspace(both.wsId);
+              expect(registry.hasSource(NOTION_SERVER)).toBe(true);
+              await setMcpOAuthAuthLost({ type: "workspace", wsId: both.wsId }, NOTION_SERVER);
+              if (left === "no tokens") await both.tokens.delete("tokens");
+              lifecycle.recordConnectionStateChange(
+                NOTION_SERVER,
+                both.wsId,
+                "_workspace",
+                "reauth_required",
+              );
+
+              expect((await change(both, next)).isError).toBe(false);
+              const instance = lifecycle.getInstance(NOTION_SERVER, both.wsId);
+              expect(instance?.connections?.get("_workspace")?.state).toBe("reauth_required");
+              expect(await both.tokens.has("auth_lost")).toBe(true);
+              // The old source is gone, and nothing but the Reconnect builds the next.
+              expect(registry.hasSource(NOTION_SERVER)).toBe(false);
+            } finally {
+              await stop();
+            }
+          }, 30_000);
+        }
       }
     }
 
@@ -1756,6 +1845,46 @@ describe("plugin install", () => {
       const catalogId = lifecycle.connectorCatalogId({ workspaceId: wsId }, "com-acme-git-hub");
       expect(catalogId).toBe("com.acme/git_hub");
     }, 30_000);
+
+    for (const how of ["removal", "update"] as const) {
+      test(`${how}: a running personal connection records usage under its server's new spelling`, async () => {
+        const mcp = serveMcp();
+        const serverName = "com-acme-git-hub";
+        try {
+          const url = `http://127.0.0.1:${mcp.port}/mcp`;
+          writeListing([spelled("old", "com.acme/git-hub", url)]);
+          const { rt, call } = await boot(undefined, undefined, { allowInsecureRemotes: true });
+          const act = async (action: string, address: string) => {
+            const result = await call({ action, address, scope: "identity" });
+            expect(result.isError).toBe(false);
+            return result;
+          };
+          await act("install", "old@test");
+          const tokens = new McpOAuthRecords({
+            owner: { type: "user", userId: ADMIN.id },
+            serverName,
+          });
+          await tokens.write("tokens", { access_token: "kept", token_type: "Bearer" });
+          // What the next call is recorded under, once its source is up.
+          const catalogId = async () => {
+            await rt.getIdentityConnectorSource(ADMIN.id, serverName);
+            return rt.getLifecycle().connectorCatalogId({ userId: ADMIN.id }, serverName);
+          };
+          expect(await catalogId()).toBe("com.acme/git-hub");
+
+          const name = how === "removal" ? "new" : "old";
+          writeListing([spelled(name, "com.acme/git_hub", url)]);
+          await rt.getCatalogListings().refresh();
+          if (how === "removal") await act("install", "new@test");
+          const changed = await act(how === "removal" ? "uninstall" : "update_plugin", "old@test");
+          expect(changed.structuredContent).toMatchObject({ reconnectedConnectors: [] });
+          expect(await catalogId()).toBe("com.acme/git_hub");
+          expect(await tokens.has("tokens")).toBe(true);
+        } finally {
+          await mcp.stop(true);
+        }
+      }, 30_000);
+    }
   });
 
   test("an item its available catalog drops stays installed and shows as no longer offered", async () => {

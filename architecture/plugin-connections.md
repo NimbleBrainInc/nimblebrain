@@ -30,8 +30,11 @@ It compares everything a connection takes from a record, in two halves:
 | What changed | What happens |
 |---|---|
 | What its sign-in depends on, stored on the ref: endpoint, transport, scopes, authorization params, OAuth client (`signInDiffers`) | The OAuth records go, then the new ref is stored. It signs in again (`reconnectedConnectors`) |
-| Only what its source reads from the record when it is built: a minted credential's audience and scope, the rejection text, whether it may send a request without a token (`sourceSettings`) | The source is built again and the sign-in stays. If the record now requires a sign-in and there is none, it asks for one |
+| Only what its source reads from the record when it is built: a minted credential's audience and scope, the rejection text, whether it may send a request without a token (`sourceSettings`) | The source is built again and the sign-in stays. If the record now requires a sign-in and there is none, it asks for one. One in `reauth_required` stays there with its source stopped, until the user's Reconnect |
 | Nothing | Only the supplier is stored |
+
+A server name spelled differently also replaces a personal connection's source, which carries the
+name its usage is recorded under.
 
 A new setting that reaches a connection from its record belongs in one of those two functions.
 
@@ -40,7 +43,8 @@ A new setting that reaches a connection from its record belongs in one of those 
 - **A connection with no sign-in starts at once** and is not in `reconnectedConnectors`. A start that
   fails reads `dead`, which a recovery clears.
 - **The supplier changes before the old record goes**, so a stopped removal that is run again finds
-  the connection handed over and only finishes.
+  the connection handed over and only finishes. If replacing the source is what stopped, the
+  connection names its old supplier again, so the retry replaces it.
 - **A handover never stops a removal.** A record that cannot be applied (no OAuth client set up, a
   broker on one side) leaves the connection as it was, still naming the removed plugin. The result
   carries a `warning`, and it is logged. An update is refused when its OAuth client is missing.

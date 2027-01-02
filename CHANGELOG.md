@@ -8,7 +8,7 @@
 
 ### Fixed
 
-- Removing a plugin that shares its connection moves the connection to the remaining plugin's settings. It kept the removed plugin's address. If the settings differ, sign in again; a connection that needs no sign-in restarts on its own ([docs](https://docs.nimblebrain.ai/config/connectors-catalog/)).
+- Removing a plugin that shares its connection moves the connection to the remaining plugin's settings. It kept the removed plugin's address. If the address or how it signs in differs, sign in again; any other difference keeps the sign-in, and a connection that needs no sign-in restarts on its own ([docs](https://docs.nimblebrain.ai/config/connectors-catalog/)).
 - Updating a plugin applies a change to how its connector signs in without a restart: whether it needs a sign-in, which errors mean the sign-in is gone, and the credential of a connector that needs none.
 - The skills of a plugin of your own load only in workspaces where you turned the plugin on. Those bound to none of its servers loaded in every workspace you are in ([docs](https://docs.nimblebrain.ai/using/personal-connectors/#plugins-that-bring-only-skills)).
 - Leaving a workspace, or being removed from it, turns your own connectors and plugins off there, so coming back turns nothing on by itself.

@@ -3375,7 +3375,8 @@ async function supplyClient(
  *   new settings beside the old credentials.
  * - Only what its source reads from the record changed (`sourceSettings`): the
  *   source is built again and the sign-in stays, unless the record now requires
- *   one and there is none.
+ *   one and there is none. Stopped partway, the connection names its old
+ *   supplier again, so a retry does all of it.
  *
  * Either way a connection nobody signs in to starts again at once. The
  * connector list must already answer with `server`: the ref names its supplier,
@@ -3401,12 +3402,22 @@ async function supplyConnection(
     await signOutOnto(ctx, owner, next);
     return startWithoutSignIn(ctx, owner, next, listing, action);
   }
-  if (existing.suppliedBy !== address) await storeConnector(ctx, owner, next);
-  if (owner.kind === "workspace") {
-    await ctx.runtime.getLifecycle().adoptStoredRef(serverName, owner.wsId, next);
+  const store = async (ref: ConnectorRef) => {
+    if (existing.suppliedBy !== address) await storeConnector(ctx, owner, ref);
+    if (owner.kind === "workspace") {
+      await ctx.runtime.getLifecycle().adoptStoredRef(serverName, owner.wsId, ref);
+    }
+  };
+  try {
+    await store(next);
+    if (!on.ref || !previous) return { reconnected: false };
+    return await supplyInPlace(ctx, owner, next, supply, previous);
+  } catch (err) {
+    // Naming the new supplier says this is done, and a retry would skip it
+    // while the old source may still run on the old settings.
+    await store(existing);
+    throw err;
   }
-  if (!on.ref || !previous) return { reconnected: false };
-  return supplyInPlace(ctx, owner, next, supply, previous);
 }
 
 /**
@@ -3426,7 +3437,10 @@ async function supplyInPlace(
   const before = await refOnRecord(ctx, owner, ref, was, remoteInstallOf(was));
   // A stopped run of this already signed it out and stored these settings.
   const moved = "ref" in before && !!before.ref && signInDiffers(before.ref, ref);
-  const restart = sourceSettings(ref, previous) !== sourceSettings(ref, server);
+  // A personal source also carries the catalog id its usage is recorded under;
+  // a workspace connection's is on its instance (`adoptStoredRef`).
+  const renamed = owner.kind === "person" && previous.name !== server.name;
+  const restart = renamed || sourceSettings(ref, previous) !== sourceSettings(ref, server);
   if (!moved && !restart) return { reconnected: false };
   if (action?.auth === "provider") return startWithoutSignIn(ctx, owner, ref, listing, action);
   const signedIn = await hasMcpOAuthTokens(recordsOwnerOf(owner), ref.serverName);
@@ -3453,8 +3467,12 @@ async function rebuildSource(
     const ran = await lifecycle.dropIdentityConnectorSource(owner.userId, serverName);
     return { reconnected: ran && needsSignIn };
   }
-  if (needsSignIn) {
-    const ran = ctx.runtime.getRegistryForWorkspace(owner.wsId).hasSource(serverName);
+  const ran = ctx.runtime.getRegistryForWorkspace(owner.wsId).hasSource(serverName);
+  const connections = lifecycle.getInstance(serverName, owner.wsId)?.connections;
+  // One whose credential was rejected already waits for a Reconnect, and keeps
+  // saying so: signing it out would make it read as never connected.
+  const lost = connections?.get(WORKSPACE_PRINCIPAL_ID)?.state === "reauth_required";
+  if (needsSignIn && !lost) {
     if (ran) await lifecycle.replaceConnectionRef(serverName, owner.wsId, ref);
     return { reconnected: ran };
   }
@@ -3463,7 +3481,7 @@ async function rebuildSource(
     owner.wsId,
     ctx.runtime.getWorkDir(),
   );
-  return { reconnected: false, ...(warning ? { warning } : {}) };
+  return { reconnected: ran && needsSignIn, ...(warning ? { warning } : {}) };
 }
 
 /**
