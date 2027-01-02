@@ -204,6 +204,7 @@ beforeAll(async () => {
   });
   const objects = new Map<string, Uint8Array>();
   artifacts = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch: (req) => {
       const body = objects.get(new URL(req.url).pathname);

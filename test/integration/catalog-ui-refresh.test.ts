@@ -498,6 +498,7 @@ ${lines}`;
     let entryV1Path = "";
     let entryV2Path = "";
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch(req) {
         const path = new URL(req.url).pathname;
@@ -737,6 +738,7 @@ ${lines}`;
     let pathB = "";
     let currentListing: Uint8Array = new Uint8Array();
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch(req) {
         const path = new URL(req.url).pathname;
@@ -874,6 +876,7 @@ ${lines}`;
     let pathV2 = "";
     let currentListing: Uint8Array = new Uint8Array();
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch(req) {
         const path = new URL(req.url).pathname;
@@ -1032,6 +1035,7 @@ ${lines}`;
     let plainFetches = 0;
     let currentListing: Uint8Array = new Uint8Array();
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch(req) {
         const path = new URL(req.url).pathname;

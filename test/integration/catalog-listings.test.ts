@@ -34,6 +34,7 @@ afterEach(async () => {
 /** Serve listings by path, 404 for everything else (a plugin archive included), recording each path. */
 function serve(listings: Record<string, Uint8Array>): string {
   server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch: (req) => {
       const path = new URL(req.url).pathname;
