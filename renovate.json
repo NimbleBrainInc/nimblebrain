@@ -140,7 +140,7 @@
       "groupName": "frontend toolchain"
     },
     {
-      "description": "`latest` tracks whatever bun is installed and is not a version to pin.",
+      "description": "`latest` is not a version to pin. A lock file refresh moves it, to the newest release outside the window each bunfig.toml sets.",
       "matchPackageNames": [
         "@types/bun"
       ],

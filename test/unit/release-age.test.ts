@@ -15,6 +15,10 @@ const read = (path: string) => readFileSync(join(root, path), "utf8");
 
 const DAY_SECONDS = 24 * 60 * 60;
 
+interface BunConfig {
+  install?: { minimumReleaseAge?: number; minimumReleaseAgeExcludes?: string[] };
+}
+
 const renovateDays = Number(
   /^(\d+) days$/.exec(JSON.parse(read("renovate.json")).minimumReleaseAge)?.[1],
 );
@@ -39,8 +43,15 @@ describe("every lock file is resolved under Renovate's release-age window", () =
     test(`${dir}/bunfig.toml holds new versions for the window`, () => {
       const path = join(dir, "bunfig.toml");
       expect(existsSync(join(root, path))).toBe(true);
-      const config = Bun.TOML.parse(read(path)) as { install?: { minimumReleaseAge?: number } };
+      const config = Bun.TOML.parse(read(path)) as BunConfig;
       expect(config.install?.minimumReleaseAge).toBe(renovateDays * DAY_SECONDS);
+    });
+
+    // `@types/bun` pins `bun-types` to its own exact version. Exempt alone, it
+    // resolves to a release whose `bun-types` is still held, and the install fails.
+    test(`${dir}/bunfig.toml does not exempt @types/bun`, () => {
+      const config = Bun.TOML.parse(read(join(dir, "bunfig.toml"))) as BunConfig;
+      expect(config.install?.minimumReleaseAgeExcludes ?? []).not.toContain("@types/bun");
     });
   }
 
