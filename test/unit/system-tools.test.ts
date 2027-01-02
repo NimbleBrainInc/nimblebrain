@@ -446,18 +446,27 @@ describe("ConfirmationGate", () => {
   });
 
   it("privilege hook gates privileged tools — deny", async () => {
+    const prompts: string[] = [];
     const gate: ConfirmationGate = {
       supportsInteraction: true,
-      confirm: async () => false,
+      confirm: async (description) => {
+        prompts.push(description);
+        return false;
+      },
     };
     const hook = createPrivilegeHook(gate, noopSink);
     const call = {
       id: "1",
       name: "skills__create",
-      input: { scope: "workspace", name: "test-skill" },
+      input: {
+        scope: "workspace",
+        manifest: { name: "test-skill", description: "A skill" },
+        body: "Do the thing.",
+      },
     };
     const result = await hook(call);
     expect(result).toBeNull();
+    expect(prompts).toEqual(['Create workspace skill "test-skill"?']);
   });
 
   it("privilege hook allows approved privileged tools", async () => {
@@ -469,7 +478,11 @@ describe("ConfirmationGate", () => {
     const call = {
       id: "1",
       name: "skills__create",
-      input: { scope: "workspace", name: "test-skill" },
+      input: {
+        scope: "workspace",
+        manifest: { name: "test-skill", description: "A skill" },
+        body: "Do the thing.",
+      },
     };
     const result = await hook(call);
     expect(result).toEqual(call);

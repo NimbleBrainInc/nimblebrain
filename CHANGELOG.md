@@ -10,6 +10,7 @@
 
 - The skills of a plugin of your own load only in workspaces where you turned the plugin on. Those bound to none of its servers loaded in every workspace you are in ([docs](https://docs.nimblebrain.ai/using/personal-connectors/#plugins-that-bring-only-skills)).
 - Leaving a workspace, or being removed from it, turns your own connectors and plugins off there, so coming back turns nothing on by itself.
+- The prompt to confirm a new skill names the skill, and the audit log records that name when it is refused. The prompt said `"undefined"`.
 
 ## [0.106.0] - 2026-12-31
 

@@ -30,6 +30,12 @@ interface PrivilegeEntry {
   describe: (input: Record<string, unknown>) => string;
 }
 
+/** The name a call's input gives its target. `skills__create` nests it in `manifest`. */
+function inputName(input: Record<string, unknown>): unknown {
+  const manifest = input.manifest as { name?: unknown } | undefined;
+  return manifest?.name ?? input.name;
+}
+
 const PRIVILEGE_CANDIDATES: PrivilegeEntry[] = [
   {
     // Creates land in the prompt as soon as they're written (always-load
@@ -40,7 +46,7 @@ const PRIVILEGE_CANDIDATES: PrivilegeEntry[] = [
     // hook (trusted same-origin), so this only fires for agent calls.
     tool: "skills__create",
     feature: "skillManagement",
-    describe: (input) => `Create ${input.scope} skill "${input.name}"?`,
+    describe: (input) => `Create ${input.scope} skill "${inputName(input)}"?`,
   },
   {
     tool: "skills__delete",
@@ -89,7 +95,7 @@ export function createPrivilegeHook(
       // Audit label: the unprefixed tool name (`create`, `delete`)
       // so consumers always see a non-empty action.
       const action = call.name.split("__").pop() ?? call.name;
-      const target = call.input.name ?? call.input.id ?? null;
+      const target = inputName(call.input) ?? call.input.id ?? null;
       eventSink.emit({
         type: "audit.permission_denied",
         data: { tool: call.name, action, target },

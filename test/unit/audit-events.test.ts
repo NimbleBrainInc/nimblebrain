@@ -141,7 +141,11 @@ describe("createPrivilegeHook audit emission", () => {
     const result = await hook({
       id: "call_1",
       name: "skills__create",
-      input: { scope: "workspace", name: "my-skill" },
+      input: {
+        scope: "workspace",
+        manifest: { name: "my-skill", description: "A skill" },
+        body: "Do the thing.",
+      },
     });
 
     expect(result).toBeNull();
@@ -161,7 +165,11 @@ describe("createPrivilegeHook audit emission", () => {
     const result = await hook({
       id: "call_1",
       name: "skills__create",
-      input: { scope: "workspace", name: "my-skill" },
+      input: {
+        scope: "workspace",
+        manifest: { name: "my-skill", description: "A skill" },
+        body: "Do the thing.",
+      },
     });
 
     expect(result).not.toBeNull();
