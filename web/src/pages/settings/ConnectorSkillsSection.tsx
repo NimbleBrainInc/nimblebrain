@@ -102,9 +102,7 @@ export interface SkillBody {
 }
 
 type BodyState =
-  | { status: "loading" }
-  | ({ status: "ok" } & SkillBody)
-  | { status: "error"; message: string };
+  { status: "loading" } | ({ status: "ok" } & SkillBody) | { status: "error"; message: string };
 
 const rowKey = (row: { server: string; name: string }) => `${row.server}\u0000${row.name}`;
 

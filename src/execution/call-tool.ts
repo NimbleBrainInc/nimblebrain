@@ -105,8 +105,7 @@ export function unwrapCall(name: string, input: unknown): UnwrappedCall {
 
 /** A call-tool call, checked: the tool it names, and its arguments when it sent any. */
 export type ParsedCallTool =
-  | { name: string; arguments: Record<string, unknown> | undefined }
-  | { refusal: ToolResult };
+  { name: string; arguments: Record<string, unknown> | undefined } | { refusal: ToolResult };
 
 /** Check a call to the call tool and take it apart. The named tool is not looked up here. */
 export function parseCallTool(input: Record<string, unknown>): ParsedCallTool {

@@ -80,10 +80,7 @@ export function parseSkillEntry(raw: unknown): SkillEntry | null {
 
 /** Why a fetched `SKILL.md` failed verification against its entry. */
 export type SkillVerificationFailure =
-  | "unlisted"
-  | "size_mismatch"
-  | "digest_mismatch"
-  | "frontmatter_mismatch";
+  "unlisted" | "size_mismatch" | "digest_mismatch" | "frontmatter_mismatch";
 
 /**
  * Check a fetched `SKILL.md` against the entry it was listed under.

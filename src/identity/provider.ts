@@ -32,8 +32,7 @@ export interface UserIdentity {
  *   Valid only at a resource whose canonical URL is exactly one of them.
  */
 export type TokenGrant =
-  | { kind: "first_party" }
-  | { kind: "resource"; audience: readonly string[] };
+  { kind: "first_party" } | { kind: "resource"; audience: readonly string[] };
 
 /** The grant every first-party credential carries. */
 export const FIRST_PARTY_GRANT: TokenGrant = { kind: "first_party" };

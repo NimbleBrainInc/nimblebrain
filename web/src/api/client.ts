@@ -1426,9 +1426,7 @@ export async function tryBootstrap(): Promise<BootstrapResponse | null> {
  * said nothing about whether anyone is signed in.
  */
 export type BootstrapProbe =
-  | { kind: "signedIn"; data: BootstrapResponse }
-  | { kind: "signedOut" }
-  | { kind: "unavailable" };
+  { kind: "signedIn"; data: BootstrapResponse } | { kind: "signedOut" } | { kind: "unavailable" };
 
 export async function probeBootstrap(): Promise<BootstrapProbe> {
   try {

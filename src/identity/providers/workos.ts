@@ -80,10 +80,7 @@ type WorkosRejectReason =
  * routing one through `reject()` would 401 a valid session.
  */
 type WorkosTransientReason =
-  | "jwks_unavailable"
-  | "authkit_jwks_unavailable"
-  | "user_unresolvable"
-  | "org_role_unresolvable";
+  "jwks_unavailable" | "authkit_jwks_unavailable" | "user_unresolvable" | "org_role_unresolvable";
 
 function base64UrlDecode(input: string): Uint8Array {
   let b64 = input.replace(/-/g, "+").replace(/_/g, "/");

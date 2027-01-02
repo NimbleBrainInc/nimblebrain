@@ -55,8 +55,7 @@ export type KernelRequirement =
 
 /** One answer, or one per case the handler tells apart. */
 export type RequirementCases =
-  | KernelRequirement
-  | { readonly [caseName: string]: KernelRequirement };
+  KernelRequirement | { readonly [caseName: string]: KernelRequirement };
 
 /** A tool's requirement: one answer, one per case, or one per action. */
 export type ToolRequirements = RequirementCases | { readonly [action: string]: RequirementCases };

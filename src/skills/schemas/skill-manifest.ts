@@ -153,8 +153,7 @@ export interface SkillManifest {
 // ── Validation + mapping ─────────────────────────────────────────────────
 
 export type FrontmatterValidation =
-  | { ok: true; value: SkillFrontmatter }
-  | { ok: false; errors: string[] };
+  { ok: true; value: SkillFrontmatter } | { ok: false; errors: string[] };
 
 /**
  * Strict-validate raw parsed frontmatter against the canonical schema.

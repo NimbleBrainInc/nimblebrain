@@ -56,8 +56,7 @@ export type DeliveryStatus = "delivered" | "failed" | "denied" | "skipped";
 
 /** Where one attempt left a delivery: a status to record, or another attempt owed. */
 export type AttemptSettlement =
-  | { status: DeliveryStatus; error?: string }
-  | { status: "retry"; error: string };
+  { status: DeliveryStatus; error?: string } | { status: "retry"; error: string };
 
 /**
  * The output's headline: the first sentence of its first non-blank line, a Markdown heading's

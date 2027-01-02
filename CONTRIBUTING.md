@@ -99,7 +99,8 @@ LLM evals (`test/eval/`) send real messages to Claude and assert on agent behavi
 ### Testing conventions
 
 - **Every bun process in the test path passes `--no-env-file`.** Bun auto-loads `.env`, which would otherwise expose local developer keys to test runs and break unconfigured-path assertions. The flag does not propagate to child processes, so pass it on every `test:*` script, spawned `bun` in tests, and ad-hoc runs (`bun test --no-env-file <file>`). Exported shell vars still apply. `test:web` and `test:platform-apps` run in their own directories without credentials. (Tracked repo-wide in #839.)
-- **Biome in `test/`:** lints with the same rules as `src/` except `noExcessiveCognitiveComplexity` (protocol fakes dispatch in one table) and `noTemplateCurlyInString` (literal `${VAR}` is test data).
+- **Biome in `test/`:** lints with the same rules as `src/` except `noExcessiveCognitiveComplexity` (protocol fakes dispatch in one table) and `noTemplateCurlyInString` (literal `${VAR}` is test data). Web tests also turn off `noComponentHookFactories`: a probe component defined inside a test closes over that test's variables and is created once, so it never remounts.
+- **Biome skips Markdown:** the `.md` files under `src/` include skills and prompts, where a reformat changes the text a model reads and the size of a budgeted guide.
 - **One-off data migrations:** write and run from a work branch (dry-run, then apply with runtime stopped), then delete — never commit completed migration scripts. Boot-time reconciles live beside the store that owns the storage.
 - **CHANGELOG entries:** target ~250–350 words per release (`### Highlights` with 3–5 one-sentence bullets, then `Breaking` / `Added` / `Changed` / `Fixed` / `Removed`, one line per bullet, link out for depth). Under `Breaking`, state stored-data changes and the upgrade floor, never a script to run. Omit internal refactors and CI tweaks.
 

@@ -1417,6 +1417,7 @@ function meteredWith(seen: MeteredRun | undefined, record: LlmCallRecord): Meter
     inputTokens: seen.inputTokens + record.usage.inputTokens,
     outputTokens: seen.outputTokens + record.usage.outputTokens,
     costUsd: seen.costUsd + cost,
+    // biome-ignore lint/complexity/useMathMinMax: both are ISO timestamp strings, and Math.min would return NaN
     firstAt: seen.firstAt < record.ts ? seen.firstAt : record.ts,
     toolUsage: [],
   };

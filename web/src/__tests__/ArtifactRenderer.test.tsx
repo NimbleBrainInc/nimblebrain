@@ -77,15 +77,21 @@ describe("ArtifactRenderer — untrusted-render contract", () => {
   });
 
   test("markdown prefixes raw-HTML id/name so they cannot clobber DOM globals", () => {
-    const hostile = `<img src="/v1/workspaces/ws_0123456789abcdef/files/fl_a" name="cookie">\n\n<div id="__SENTRY__">x</div>`;
+    const hostile = `<img src="/v1/workspaces/ws_0123456789abcdef/files/fl_a" name="cookie">\n\n<div id="__SENTRY__" name="body">x</div>`;
     const { host, unmount } = mount(
       React.createElement(ArtifactRenderer, { mimeType: "text/markdown", text: hostile }),
     );
     try {
-      const names = [...host.getElementsByTagName("img")].map((el) => el.getAttribute("name"));
-      const ids = [...host.getElementsByTagName("div")].map((el) => el.getAttribute("id"));
-      expect(names).toContain("user-content-cookie");
-      expect(names).not.toContain("cookie");
+      const images = [...host.getElementsByTagName("img")];
+      const divs = [...host.getElementsByTagName("div")];
+      const ids = divs.map((el) => el.getAttribute("id"));
+      const names = divs.map((el) => el.getAttribute("name"));
+      // Streamdown may prefix an image's name or drop it. Either is safe; the
+      // bare name is not.
+      expect(images.length).toBe(1);
+      expect([null, "user-content-cookie"]).toContain(images[0]?.getAttribute("name") ?? null);
+      expect(names).toContain("user-content-body");
+      expect(names).not.toContain("body");
       expect(ids).toContain("user-content-__SENTRY__");
       expect(ids).not.toContain("__SENTRY__");
     } finally {

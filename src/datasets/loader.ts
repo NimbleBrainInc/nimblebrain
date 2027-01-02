@@ -25,8 +25,7 @@ type Found = Extract<Resolved, { found: true }>;
 
 /** What `begin_load` answers. */
 type Begun =
-  | { held: true }
-  | { held: false; loadId: string; url: string; headers: Record<string, string> };
+  { held: true } | { held: false; loadId: string; url: string; headers: Record<string, string> };
 
 /** The host's own answer to a call it does not send, or sent to no use. */
 interface Failure {

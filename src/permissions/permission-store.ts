@@ -375,5 +375,4 @@ export class PermissionStore {
 }
 
 export type PermissionOwner =
-  | { scope: "user"; userId: string }
-  | { scope: "workspace"; wsId: string };
+  { scope: "user"; userId: string } | { scope: "workspace"; wsId: string };

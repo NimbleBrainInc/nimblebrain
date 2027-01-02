@@ -145,13 +145,7 @@ export type ThinkingEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
 /** How a run ended, or that it has not. */
 export type RunExecution =
-  | "queued"
-  | "running"
-  | "skipped"
-  | "completed"
-  | "incomplete"
-  | "failed"
-  | "cancelled";
+  "queued" | "running" | "skipped" | "completed" | "incomplete" | "failed" | "cancelled";
 
 /** The one label a run reads as, derived from its execution and verdict (`runLabel`). */
 export type RunLabel =

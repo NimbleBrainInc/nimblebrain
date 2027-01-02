@@ -39,8 +39,7 @@ export const OPEN_APP_TOOL = "open_app";
  * optional target.
  */
 export type OpenDestination =
-  | { conversationId: string }
-  | { app: string; name: string; target?: string };
+  { conversationId: string } | { app: string; name: string; target?: string };
 
 type Resolution = { destination: OpenDestination } | { error: string };
 
