@@ -43,7 +43,8 @@ A new setting that reaches a connection from its record belongs in one of those 
   beside old credentials. A retried update still reports the sign-in it owes.
 - **A start under way on the old settings never registers**: taking the source down cancels it
   (`src/connectors/runtime/AGENTS.md`). Where the sign-in goes first, a start made before the new ref
-  is stored still reads the old settings, so the source is taken down again after the write.
+  is stored still reads the old settings, so the connection is signed out again after the write: the
+  source, and the state that start recorded.
 - **A connection with no sign-in starts at once** and is not in `reconnectedConnectors`. A start that
   fails reads `dead`, which a recovery clears.
 - **The supplier changes before the old record goes**, so a stopped removal that is run again finds

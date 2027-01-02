@@ -15,7 +15,10 @@ import { Server, WebStandardStreamableHTTPServerTransport } from "@modelcontextp
 import type { CatalogListing } from "../../src/connectors/catalog/types.ts";
 import type { ConnectorsConfig } from "../../src/connectors/providers/config.ts";
 import { setInBandAuthErrorsCatalog } from "../../src/connectors/runtime/in-band-auth-errors.ts";
-import { ConnectorBusyError } from "../../src/connectors/runtime/lifecycle.ts";
+import {
+  ConnectorAlreadyConnectedError,
+  ConnectorBusyError,
+} from "../../src/connectors/runtime/lifecycle.ts";
 import { resolveStaticOAuthClient } from "../../src/connectors/runtime/oauth-static-client.ts";
 import type { ConnectorRef } from "../../src/connectors/runtime/types.ts";
 import { IdentityConnectorStore } from "../../src/identity/connector-store.ts";
@@ -1939,6 +1942,61 @@ describe("plugin install", () => {
         }
       }, 30_000);
     }
+
+    test("a recovery that finishes while the new settings are written leaves the connection signed out", async () => {
+      const old = watched();
+      const moved = watched();
+      try {
+        const both = await installBoth(
+          "workspace",
+          notion(old.record()),
+          wiki(moved.record({ auth: "dcr" })),
+          { allowInsecureRemotes: true },
+        );
+        const { rt, wsId } = both;
+        const lifecycle = rt.getLifecycle();
+        const state = () =>
+          lifecycle.getInstance(NOTION_SERVER, wsId)?.connections?.get("_workspace")?.state;
+
+        const store = rt.getWorkspaceStore();
+        const update = store.update;
+        const meanwhile: unknown[] = [];
+        store.update = async (...args: Parameters<typeof store.update>) => {
+          if (args[1].connectors && meanwhile.length === 0) {
+            const recovered = await lifecycle.tryRecoverSource(NOTION_SERVER, wsId, workDir);
+            meanwhile.push(recovered, state());
+          }
+          return update.apply(store, args);
+        };
+        const removed = await both.uninstall("notion@test");
+        store.update = update;
+        expect(removed.structuredContent).toMatchObject({
+          ok: true,
+          reconnectedConnectors: [NOTION_SERVER],
+        });
+        expect(meanwhile).toEqual([true, "running"]);
+
+        expect(rt.getRegistryForWorkspace(wsId).hasSource(NOTION_SERVER)).toBe(false);
+        expect(state()).toBe("not_authenticated");
+        expect(await both.listed()).toMatchObject([
+          {
+            address: "wiki@test",
+            servers: [{ serverName: NOTION_SERVER, status: "not_connected" }],
+          },
+        ]);
+        // Connect is not refused as already connected.
+        const connected = await lifecycle
+          .startAuth(NOTION_SERVER, wsId, "_workspace", {
+            workDir,
+            callbackUrl: `${base}/callback`,
+            allowInsecureRemotes: true,
+          })
+          .catch((err: unknown) => err);
+        expect(connected).not.toBeInstanceOf(ConnectorAlreadyConnectedError);
+      } finally {
+        await Promise.all([old.stop(), moved.stop()]);
+      }
+    }, 30_000);
 
     test("a plugin installed again beside the one that took its connection over supplies nothing", async () => {
       const { rt, wsId, call, tokens, ref, uninstall } = await installBoth("workspace");
