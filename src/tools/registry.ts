@@ -93,8 +93,20 @@ export type ConnectorAdminDenial = (
   input: Record<string, unknown>,
 ) => Promise<ToolResult | null>;
 
+/**
+ * One start of a source, from before its settings are read until it is
+ * registered or gives up (`ToolRegistry.beginStart`). Removing the source
+ * supersedes it: what it read may no longer hold, so it is never registered.
+ */
+export interface SourceStart {
+  readonly name: string;
+  readonly superseded: boolean;
+}
+
 export class ToolRegistry implements ToolRouter {
   private sources = new Map<string, ToolSource>();
+  /** Starts under way, by source name, each able to be superseded (`removeSource`). */
+  private starts = new Map<string, Set<{ name: string; superseded: boolean }>>();
   /** Workspace this registry serves (set by Runtime when constructing per-workspace). */
   private wsId: string | null = null;
   /** Permission store for tool-level policy enforcement (set by Runtime). */
@@ -208,22 +220,65 @@ export class ToolRegistry implements ToolRouter {
   }
 
   /**
-   * Remove a source this registry owns and stop it. A shared source is left
+   * Say that a source named `name` is being started. Taken before the start
+   * reads its settings, so a removal from then on supersedes it, whatever it
+   * read. Ended with `endStart`, whatever happens.
+   */
+  beginStart(name: string): SourceStart {
+    const start = { name, superseded: false };
+    const under = this.starts.get(name) ?? new Set();
+    this.starts.set(name, under.add(start));
+    return start;
+  }
+
+  endStart(start: SourceStart): void {
+    const under = this.starts.get(start.name);
+    under?.delete(start);
+    if (under?.size === 0) this.starts.delete(start.name);
+  }
+
+  /** Whether a start of `name` is under way and may still register. */
+  isStarting(name: string): boolean {
+    return this.starts.has(name);
+  }
+
+  /**
+   * Remove a source this registry owns and stop it, and supersede every start of
+   * it under way, registered or not: one that finishes later would bring back a
+   * source built from settings that are gone. A shared source is left
    * registered and running: it sits in every workspace registry at once, and
    * stopping it here would stop it for all of them (see `addSource`).
    */
   async removeSource(name: string): Promise<void> {
     if (this.sharedSources.has(name)) return;
+    for (const start of this.starts.get(name) ?? []) start.superseded = true;
+    this.starts.delete(name);
+    await this.evict(name);
+  }
+
+  /** Supersede every start under way, for a registry that is going away. */
+  supersedeStarts(): void {
+    for (const under of this.starts.values()) for (const start of under) start.superseded = true;
+    this.starts.clear();
+  }
+
+  /** Remove `source` if it still holds its name. A start's own cleanup: it supersedes no other. */
+  async discardSource(source: ToolSource): Promise<void> {
+    if (this.sources.get(source.name) === source) await this.evict(source.name);
+  }
+
+  private async evict(name: string): Promise<void> {
     const source = this.sources.get(name);
-    if (source) {
-      this.toolsChangedUnsubs.get(name)?.();
-      this.toolsChangedUnsubs.delete(name);
-      this.serverNotificationUnsubs.get(name)?.();
-      this.serverNotificationUnsubs.delete(name);
-      await source.stop();
-      this.sources.delete(name);
-      this.fireInvalidation();
-    }
+    if (!source || this.sharedSources.has(name)) return;
+    this.toolsChangedUnsubs.get(name)?.();
+    this.toolsChangedUnsubs.delete(name);
+    this.serverNotificationUnsubs.get(name)?.();
+    this.serverNotificationUnsubs.delete(name);
+    await source.stop();
+    // A source registered while this one stopped is another's to remove.
+    if (this.sources.get(name) !== source) return;
+    this.sources.delete(name);
+    this.fireInvalidation();
   }
 
   async availableTools(): Promise<ToolSchema[]> {
@@ -414,9 +469,12 @@ export class ToolRegistry implements ToolRouter {
    * reviving it with a stale provider (whose failed refresh would delete the
    * on-disk credentials the fresh flow shares).
    */
-  async adoptSource(source: ToolSource): Promise<boolean> {
+  async adoptSource(source: ToolSource, start?: SourceStart): Promise<boolean> {
+    if (start?.superseded) return false;
     if (this.hasLiveSource(source.name)) return this.sources.get(source.name) === source;
-    if (this.sources.has(source.name)) await this.removeSource(source.name);
+    await this.evict(source.name);
+    // The eviction waits for a stop, and either may have happened meanwhile.
+    if (start?.superseded || this.sources.has(source.name)) return false;
     this.addSource(source);
     return true;
   }

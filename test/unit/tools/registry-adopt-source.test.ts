@@ -139,3 +139,66 @@ describe("ToolRegistry.hasEstablishedSource", () => {
     expect(new ToolRegistry().hasEstablishedSource("nope")).toBe(false);
   });
 });
+
+/**
+ * A start reads a connector's settings, then connects, then registers. Removing
+ * the connector in between means what it read may be gone, so it must not
+ * register: the source it built would route calls with the old settings.
+ */
+describe("ToolRegistry starts", () => {
+  it("a removal supersedes a start under way, with nothing registered yet", async () => {
+    const registry = new ToolRegistry();
+    const start = registry.beginStart("people");
+    expect(registry.isStarting("people")).toBe(true);
+    await registry.removeSource("people");
+    expect(start.superseded).toBe(true);
+    expect(registry.isStarting("people")).toBe(false);
+    expect(await registry.adoptSource(fakeSource("people", true), start)).toBe(false);
+    expect(registry.hasSource("people")).toBe(false);
+  });
+
+  it("a start after the removal, or of another source, goes on", async () => {
+    const registry = new ToolRegistry();
+    const other = registry.beginStart("orders");
+    await registry.removeSource("people");
+    const start = registry.beginStart("people");
+    expect(other.superseded).toBe(false);
+    expect(await registry.adoptSource(fakeSource("people", true), start)).toBe(true);
+    registry.endStart(start);
+    registry.endStart(other);
+    expect(registry.isStarting("people")).toBe(false);
+    expect(registry.isStarting("orders")).toBe(false);
+  });
+
+  it("a removal while the fresh source waits for a dead one to stop supersedes it", async () => {
+    const registry = new ToolRegistry();
+    const stopping = Promise.withResolvers<void>();
+    const dead = Object.assign(fakeSource("people", false), { stop: () => stopping.promise });
+    registry.addSource(dead);
+    const start = registry.beginStart("people");
+    const adopting = registry.adoptSource(fakeSource("people", true), start);
+    const removing = registry.removeSource("people");
+    stopping.resolve();
+    await removing;
+    expect(await adopting).toBe(false);
+    expect(registry.hasSource("people")).toBe(false);
+  });
+
+  it("a failed start's cleanup takes only its own source and supersedes no other", async () => {
+    const registry = new ToolRegistry();
+    const failed = fakeSource("people", false);
+    const current = fakeSource("people", true);
+    registry.addSource(current);
+    const start = registry.beginStart("people");
+    await registry.discardSource(failed);
+    expect(registry.getSource("people")).toBe(current);
+    expect(start.superseded).toBe(false);
+  });
+
+  it("a registry that goes away supersedes every start", () => {
+    const registry = new ToolRegistry();
+    const starts = [registry.beginStart("people"), registry.beginStart("orders")];
+    registry.supersedeStarts();
+    expect(starts.map((s) => s.superseded)).toEqual([true, true]);
+  });
+});

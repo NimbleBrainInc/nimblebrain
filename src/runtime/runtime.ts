@@ -5508,6 +5508,7 @@ export class Runtime {
     }
     const registry = this._workspaceRegistries.get(wsId);
     this._workspaceRegistries.delete(wsId);
+    registry?.supersedeStarts();
     for (const name of registry?.sourceNames() ?? []) {
       await registry?.removeSource(name).catch((err: unknown) => {
         log.warn("[workspace] a connector did not stop", {
@@ -7781,6 +7782,7 @@ export class Runtime {
     // system source, the platform apps) is not stopped by a registry; the
     // runtime created them, so it stops them here, each once.
     for (const [_wsId, reg] of this._workspaceRegistries) {
+      reg.supersedeStarts();
       for (const name of reg.sourceNames()) {
         await reg.removeSource(name);
       }

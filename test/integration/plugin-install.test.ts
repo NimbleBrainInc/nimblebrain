@@ -84,7 +84,10 @@ beforeEach(() => {
   listingPath = join(workDir, "ai-catalog.json");
   objects = new Map();
   requests = [];
+  // Bound to the address the tests call: on all addresses, another process could
+  // hold 127.0.0.1 on the same port and answer instead.
   server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch: (req) => {
       const path = new URL(req.url).pathname;
@@ -1429,6 +1432,7 @@ describe("plugin install", () => {
     /** A local MCP server with one tool. */
     const serveMcp = () =>
       Bun.serve({
+        hostname: "127.0.0.1",
         port: 0,
         async fetch(req) {
           const next = new Server({ name: "n", version: "1.0.0" }, { capabilities: { tools: {} } });
@@ -1485,13 +1489,20 @@ describe("plugin install", () => {
     /** A local MCP server, each request's `Authorization` noted, and a record of it with `meta`. */
     function watched() {
       const seen: Array<string | null> = [];
+      /** While set, a request is noted and not answered until it resolves. */
+      const hold: { until?: Promise<void>; reached?: () => void } = {};
       const inner = serveMcp();
       const mcp = Bun.serve({
+        hostname: "127.0.0.1",
         port: 0,
         fetch: async (req) => {
           // Sign-in discovery asks other paths, and may without a token.
           if (new URL(req.url).pathname !== "/mcp") return new Response("", { status: 404 });
           seen.push(req.headers.get("authorization"));
+          if (hold.until) {
+            hold.reached?.();
+            await hold.until;
+          }
           return fetch(`http://127.0.0.1:${inner.port}/mcp`, {
             method: req.method,
             headers: req.headers,
@@ -1505,7 +1516,19 @@ describe("plugin install", () => {
         ...(meta ? { meta } : {}),
       });
       const stop = () => Promise.all([mcp.stop(true), inner.stop(true)]);
-      return { seen, record, stop };
+      /** Hold answers until `release`; `reached` resolves at the first one held. */
+      const pause = () => {
+        const held = Promise.withResolvers<void>();
+        const reached = Promise.withResolvers<void>();
+        hold.until = held.promise;
+        hold.reached = () => reached.resolve();
+        const release = () => {
+          hold.until = undefined;
+          held.resolve();
+        };
+        return { reached: reached.promise, release };
+      };
+      return { seen, record, stop, pause };
     }
 
     // Each stops a handover that named the new supplier and has not replaced the source.
@@ -1677,6 +1700,91 @@ describe("plugin install", () => {
             }
           }, 30_000);
         }
+      }
+    }
+
+    for (const owner of ["workspace", "identity"] as const) {
+      const begin = (both: Awaited<ReturnType<typeof installBoth>>) =>
+        (owner === "workspace"
+          ? both.rt.getLifecycle().ensureSourceRegistered(NOTION_SERVER, both.wsId, workDir)
+          : both.rt.getIdentityConnectorSource(ADMIN.id, NOTION_SERVER)
+        ).then(
+          () => undefined,
+          () => undefined,
+        );
+      // A workspace start that fails stays registered, down, for its next retry.
+      const running = (both: Awaited<ReturnType<typeof installBoth>>) =>
+        owner === "workspace"
+          ? both.rt.getRegistryForWorkspace(both.wsId).hasEstablishedSource(NOTION_SERVER)
+          : both.rt.getLifecycle().isIdentityConnectorRunning(ADMIN.id, NOTION_SERVER);
+
+      for (const how of ["removal", "update"] as const) {
+        test(`${owner} ${how}: a start under way on the old settings never comes back`, async () => {
+          const { seen, record, stop, pause } = watched();
+          const next = record({ auth: "dcr" });
+          try {
+            const both = await installBoth(owner, notion(record()), wiki(next), {
+              allowInsecureRemotes: true,
+            });
+            await both.tokens.deleteAll();
+            const { reached, release } = pause();
+            const starting = begin(both);
+            await reached;
+
+            if (how === "update") {
+              writeListing([publish("notion", notion(next)), publish("wiki", wiki(next))]);
+              await both.rt.getCatalogListings().refresh();
+            }
+            const changed =
+              how === "removal"
+                ? await both.uninstall("notion@test")
+                : await both.call({
+                    action: "update_plugin",
+                    address: "notion@test",
+                    ...both.scope,
+                  });
+            expect(changed.structuredContent).toMatchObject({
+              ok: true,
+              reconnectedConnectors: [NOTION_SERVER],
+            });
+            seen.length = 0;
+            release();
+            await starting;
+            expect(running(both)).toBe(false);
+            await begin(both);
+            // What is left of the old start may close its session; nothing new is asked.
+            expect(running(both)).toBe(false);
+            const settled = seen.length;
+            await begin(both);
+            expect(seen).toHaveLength(settled);
+          } finally {
+            await stop();
+          }
+        }, 30_000);
+      }
+
+      for (const action of ["disconnect", "uninstall"] as const) {
+        test(`${owner}: a start under way when its connection is ${action === "disconnect" ? "signed out" : "removed"} never comes back`, async () => {
+          const { record, stop, pause } = watched();
+          const server = record({ auth: "dcr" });
+          try {
+            const both = await installBoth(owner, notion(server), wiki(server), {
+              allowInsecureRemotes: true,
+            });
+            await both.uninstall("wiki@test");
+            await both.tokens.write("tokens", { access_token: "live", token_type: "Bearer" });
+            const { reached, release } = pause();
+            const starting = begin(both);
+            await reached;
+            const done = await both.call({ action, serverName: NOTION_SERVER, ...both.scope });
+            expect(done.isError).toBe(false);
+            release();
+            await starting;
+            expect(running(both)).toBe(false);
+          } finally {
+            await stop();
+          }
+        }, 30_000);
       }
     }
 

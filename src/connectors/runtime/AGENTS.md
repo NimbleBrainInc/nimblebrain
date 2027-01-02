@@ -46,6 +46,15 @@ teardown is the purge's (`Runtime.purgeWorkspaceConnectors`, `src/workspace/AGEN
 - A personal connector's failed source is dropped instead: its retry is the lazy start on the next dispatch, which runs only while no source holds the name.
 - A restart that reconnects calls `recordSourceRecovered`, which promotes the connection `dead` → `running` and nothing else; a state waiting on the user (`reauth_required`, `not_authenticated`, `pending_auth`, `stopped`) stays until they act.
 
+## Removing a source cancels its starts
+
+A start reads the connector's settings, then connects, then registers. `removeSource` supersedes every start of that name under way (`ToolRegistry.beginStart`), and a superseded start is stopped, never registered (`SourceStartSupersededError`). So a sign-out, uninstall or settings change holds even when a start began just before it.
+
+- Take the start before reading the ref, with no await between, or pass one to `startConnectorSource`. A new path that builds a source itself takes one too.
+- Call `removeSource` without asking `hasSource` first: a start under way has no source yet.
+- A start cleaning up after itself calls `discardSource`, which cancels nothing else.
+- A personal connector's lazy start begins again from what is stored now; a workspace's is started again by whoever changed it.
+
 ## Connection credential re-validation
 
 **Connection credential re-validation (`ConnectionRevalidator`).** The exclusive scheduler job `connections.revalidate` (sibling of `HealthMonitor`'s `connectors.health`, both registered by `startServer` on the runtime's scheduler, `src/scheduling/AGENTS.md`) that detects connectors whose upstream authorization lapsed *without* a transport 401 — a brokered provider's downstream vendor account expiring while the platform→provider key stays valid. It polls each **registered provider's** probe through the generic `ConnectionHealthProbe` seam (`src/connectors/runtime/connection-probe.ts`; impls live per vendor under `src/connectors/providers/<vendor>/connection-probe.ts` — Composio and Smithery today) and flips `running → reauth_required` after N consecutive `credential_lost` verdicts (anti-flap; any API error/timeout is `indeterminate` = no-op; a flap-storm trips a circuit breaker that keeps all state). Dormant unless at least one provider contributes a probe, so a deployment with no brokered provider runs no sweep. Each provider owns its own kill switch — `connectors.providers.composio.monitorEnabled` and `connectors.providers.smithery.monitorEnabled` in `nimblebrain.json` (default on when that provider is configured) — while the sweep *cadence* is provider-agnostic: `NB_CONNECTION_REVALIDATE_INTERVAL_SECONDS` (default 300). A probe reports only what the product can act on: Smithery's returns `indeterminate` for `auth_required`/`input_required` and logs the broker's setup URL, because a `ConnectionLiveness` verdict cannot carry a remedy link and flipping without one strands the user. Does NOT touch transports/restart/`dead` — that stays `HealthMonitor`'s job (liveness-of-process vs. liveness-of-credential, two disjoint loops).

@@ -3467,7 +3467,8 @@ async function rebuildSource(
     const ran = await lifecycle.dropIdentityConnectorSource(owner.userId, serverName);
     return { reconnected: ran && needsSignIn };
   }
-  const ran = ctx.runtime.getRegistryForWorkspace(owner.wsId).hasSource(serverName);
+  const registry = ctx.runtime.getRegistryForWorkspace(owner.wsId);
+  const ran = registry.hasSource(serverName) || registry.isStarting(serverName);
   const connections = lifecycle.getInstance(serverName, owner.wsId)?.connections;
   // One whose credential was rejected already waits for a Reconnect, and keeps
   // saying so: signing it out would make it read as never connected.

@@ -12,7 +12,7 @@ import { log } from "../../observability/log.ts";
 import type { EventSink } from "../../run/types.ts";
 import { personalConnectorWireName } from "../../tools/identity-sources.ts";
 import { type ConnectorMcpContext, McpSource } from "../../tools/mcp-source.ts";
-import type { ToolRegistry } from "../../tools/registry.ts";
+import type { SourceStart, ToolRegistry } from "../../tools/registry.ts";
 import { WorkspaceOAuthProvider } from "../../tools/workspace-oauth-provider.ts";
 import type { WorkspaceContext } from "../../workspace/context.ts";
 import { resolveWorkspaceDisplayName } from "../../workspace/workspace-store.ts";
@@ -78,6 +78,12 @@ interface StartConnectorOpts {
    * omission: a caller that starts no minted connector passes `NO_CATALOG`.
    */
   readCatalog: CatalogEntriesReader;
+  /**
+   * The start this is, for a caller that awaits between taking it and reading
+   * the ref (`ToolRegistry.beginStart`). Absent, it is taken here, which holds
+   * only for a ref read with no await since.
+   */
+  start?: SourceStart;
   /**
    * AbortSignal threaded into the OAuth provider's outbound fetches (the
    * redirect-probe / discovery / DCR chain). A give-up path — a `startAuth`
@@ -312,6 +318,7 @@ async function finalizeUrlSourceStart(
   sourceName: string,
   wsContext: WorkspaceContext | undefined,
   ref: ConnectorRef,
+  start: SourceStart,
 ): Promise<StartConnectorResult> {
   const tools = await source.tools();
   // Evict a dead squatter rather than skipping: a retained boot-failed source
@@ -319,7 +326,11 @@ async function finalizeUrlSourceStart(
   // A `false` return means a LIVE source already holds the name — a concurrent
   // start won the race. This one connected and is now unreachable by name, so
   // stop it rather than leaking its transport.
-  if (!(await registry.adoptSource(source))) {
+  if (!(await registry.adoptSource(source, start))) {
+    if (start.superseded) {
+      await source.stop();
+      throw new SourceStartSupersededError(sourceName);
+    }
     log.warn(
       `[connectors] ${sourceName} lost a registration race to a live source; stopping the duplicate`,
     );
@@ -346,6 +357,18 @@ async function finalizeUrlSourceStart(
     },
     sourceName,
   };
+}
+
+/**
+ * The connector was removed, signed out or given new settings while it was
+ * starting, so the source is stopped and not registered. Whoever did that
+ * starts it again if it should run.
+ */
+export class SourceStartSupersededError extends Error {
+  constructor(readonly serverName: string) {
+    super(`[connectors] "${serverName}" changed while it was starting; that start was dropped`);
+    this.name = "SourceStartSupersededError";
+  }
 }
 
 /**
@@ -456,6 +479,27 @@ export async function resolveRefTransport(
 export async function startConnectorSource(
   ref: ConnectorRef,
   registry: ToolRegistry,
+  eventSink: EventSink,
+  opts: StartConnectorOpts,
+): Promise<StartConnectorResult> {
+  // Taken before anything is awaited: `ref` is current now, and a removal from
+  // here on supersedes this start.
+  const start = opts.start ?? registry.beginStart(ref.serverName);
+  const waiting: { done?: Promise<unknown> } = {};
+  try {
+    return await runConnectorStart(ref, registry, eventSink, opts, start, waiting);
+  } finally {
+    const end = () => registry.endStart(start);
+    // A start waiting for a person's sign-in goes on after this returns.
+    if (waiting.done) void waiting.done.then(end, end);
+    else end();
+  }
+}
+
+/** `startConnectorSource`'s work, for one start. `waiting.done` is set when it goes on after returning. */
+async function runConnectorStart(
+  ref: ConnectorRef,
+  registry: ToolRegistry,
   // Required. The runtime event sink is threaded into the McpSource so
   // task-augmented tool calls can emit `tool.task_status` and a crashed or
   // restarted source its `connector.health`. Callers without a real sink
@@ -463,6 +507,8 @@ export async function startConnectorSource(
   // decision rather than an omission.
   eventSink: EventSink,
   opts: StartConnectorOpts,
+  start: SourceStart,
+  waiting: { done?: Promise<unknown> },
 ): Promise<StartConnectorResult> {
   const wsContext = opts?.workspaceContext;
   const serverName = ref.serverName;
@@ -573,8 +619,12 @@ export async function startConnectorSource(
   // throw cleanly until start() succeeds.
   const startPromise: Promise<StartConnectorResult> = source
     .start()
-    .then(() => finalizeUrlSourceStart(source, registry, sourceName, wsContext, ref))
+    .then(() => finalizeUrlSourceStart(source, registry, sourceName, wsContext, ref, start))
     .catch((err) => {
+      if (start.superseded) {
+        if (err instanceof SourceStartSupersededError) throw err;
+        throw new SourceStartSupersededError(sourceName);
+      }
       log.error(`[connectors] ${sourceName} start failed: ${err}`);
       if (!opts?.identityOwner) {
         // Leave it visible and self-healing; see the function doc.
@@ -591,9 +641,8 @@ export async function startConnectorSource(
       } else {
         // A personal connector: make sure the source isn't left in the
         // registry (the background pending-auth path could have added it), so
-        // the next dispatch starts it again. Best-effort — removeSource is
-        // idempotent.
-        void registry.removeSource(sourceName).catch(() => {});
+        // the next dispatch starts it again. Best-effort.
+        void registry.discardSource(source).catch(() => {});
       }
       throw err;
     });
@@ -613,7 +662,11 @@ export async function startConnectorSource(
     // Register the source so the registry reflects the connector exists.
     // Tool calls against the unstarted source throw cleanly until
     // start() succeeds (which happens after the user completes auth).
-    await registry.adoptSource(source);
+    waiting.done = startPromise;
+    if (!(await registry.adoptSource(source, start)) && start.superseded) {
+      await source.stop();
+      throw new SourceStartSupersededError(sourceName);
+    }
     // Don't await startPromise — it'll resolve when the user finishes
     // auth (could be minutes). Background-protect against unhandled
     // rejection if start ultimately fails.
