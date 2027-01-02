@@ -14,6 +14,8 @@ import { join } from "node:path";
 import { Server, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import type { CatalogListing } from "../../src/connectors/catalog/types.ts";
 import type { ConnectorsConfig } from "../../src/connectors/providers/config.ts";
+import { setInBandAuthErrorsCatalog } from "../../src/connectors/runtime/in-band-auth-errors.ts";
+import { ConnectorBusyError } from "../../src/connectors/runtime/lifecycle.ts";
 import { resolveStaticOAuthClient } from "../../src/connectors/runtime/oauth-static-client.ts";
 import type { ConnectorRef } from "../../src/connectors/runtime/types.ts";
 import { IdentityConnectorStore } from "../../src/identity/connector-store.ts";
@@ -1786,6 +1788,156 @@ describe("plugin install", () => {
           }
         }, 30_000);
       }
+
+      test(`${owner}: a start made while the old sign-in is deleted does not outlive the move`, async () => {
+        const old = watched();
+        const moved = watched();
+        const original = McpOAuthRecords.prototype.deleteAll;
+        try {
+          const both = await installBoth(
+            owner,
+            notion(old.record()),
+            wiki(moved.record({ auth: "dcr" })),
+            { allowInsecureRemotes: true },
+          );
+          await both.tokens.deleteAll();
+          const { reached, release } = old.pause();
+          const starting = begin(both);
+          await reached;
+
+          const ranMeanwhile: boolean[] = [];
+          McpOAuthRecords.prototype.deleteAll = async function (this: McpOAuthRecords) {
+            McpOAuthRecords.prototype.deleteAll = original;
+            await original.call(this);
+            // The start under way is superseded, and the next reads what is stored until now.
+            release();
+            await starting;
+            await begin(both);
+            ranMeanwhile.push(running(both));
+            // A start the old address refuses registers a client there.
+            if (owner === "identity") await both.tokens.write("client", { client_id: "old" });
+          };
+          const removed = await both.uninstall("notion@test");
+          expect(removed.structuredContent).toMatchObject({
+            ok: true,
+            reconnectedConnectors: [NOTION_SERVER],
+          });
+          expect(ranMeanwhile).toEqual([true]);
+          expect((await both.ref())?.url).toBe(moved.record().url);
+          expect(running(both)).toBe(false);
+          expect(await both.tokens.has("client")).toBe(false);
+
+          // What is left of the old source may close its session; nothing new is asked.
+          const settled = [old.seen.length, moved.seen.length];
+          await begin(both);
+          expect(running(both)).toBe(false);
+          expect([old.seen.length, moved.seen.length]).toEqual(settled);
+        } finally {
+          McpOAuthRecords.prototype.deleteAll = original;
+          await Promise.all([old.stop(), moved.stop()]);
+        }
+      }, 30_000);
+
+      test(`${owner}: a start made before an update's record is written runs on the new record`, async () => {
+        const { seen, record, stop } = watched();
+        const next = record({ auth: "dcr" });
+        try {
+          const both = await installBoth(owner, notion(record()), wiki(next), {
+            allowInsecureRemotes: true,
+          });
+          await both.tokens.deleteAll();
+          await begin(both);
+          expect(running(both)).toBe(true);
+
+          writeListing([publish("notion", notion(next)), publish("wiki", wiki(next))]);
+          await both.rt.getCatalogListings().refresh();
+          const records = both.rt.getPluginRecords();
+          const put = records.put;
+          const asked: Array<typeof seen> = [];
+          records.put = async (...args) => {
+            const before = seen.length;
+            await begin(both);
+            asked.push(seen.slice(before));
+            return put(...args);
+          };
+          const updated = await both.call({
+            action: "update_plugin",
+            address: "notion@test",
+            ...both.scope,
+          });
+          records.put = put;
+          expect(updated.structuredContent).toMatchObject({
+            updated: true,
+            reconnectedConnectors: [NOTION_SERVER],
+          });
+          // It needs a sign-in now and has none, so the start sent nothing.
+          expect(asked).toEqual([[]]);
+          expect(running(both)).toBe(false);
+        } finally {
+          await stop();
+        }
+      }, 30_000);
+
+      test(`${owner}: a Connect under way when its connection is signed out registers nothing`, async () => {
+        const { record, stop } = watched();
+        const server = record({ auth: "dcr" });
+        try {
+          const both = await installBoth(owner, notion(server), wiki(server), {
+            allowInsecureRemotes: true,
+          });
+          const lifecycle = both.rt.getLifecycle();
+          const connect = () =>
+            (owner === "workspace"
+              ? lifecycle.startAuth(NOTION_SERVER, both.wsId, "_workspace", {
+                  workDir,
+                  callbackUrl: `${base}/callback`,
+                  allowInsecureRemotes: true,
+                })
+              : lifecycle.startIdentityAuth(NOTION_SERVER, ADMIN.id, {
+                  workDir,
+                  allowInsecureRemotes: true,
+                })
+            ).then(
+              () => undefined,
+              (err: unknown) => err,
+            );
+          // Held at the catalog read: after its ref was read, before it registers.
+          const reached = Promise.withResolvers<void>();
+          const held = Promise.withResolvers<void>();
+          let first = true;
+          setInBandAuthErrorsCatalog(async (of) => {
+            if (first) {
+              first = false;
+              reached.resolve();
+              await held.promise;
+            }
+            return both.rt.getConnectorCatalog(of).catalogEntries();
+          });
+          const connecting = connect();
+          await reached.promise;
+          const out = await both.call({
+            action: "disconnect",
+            serverName: NOTION_SERVER,
+            ...both.scope,
+          });
+          expect(out.isError).toBe(false);
+          held.resolve();
+
+          const refused = await connecting;
+          if (owner === "workspace") {
+            expect(String(refused)).toContain("was changed or started by something else");
+            const registry = both.rt.getRegistryForWorkspace(both.wsId);
+            expect(registry.hasSource(NOTION_SERVER)).toBe(false);
+          } else {
+            expect(refused).toBeInstanceOf(ConnectorBusyError);
+            expect(running(both)).toBe(false);
+            // The refused one let go of the start gate: the next gets past it.
+            expect(await connect()).not.toBeInstanceOf(ConnectorBusyError);
+          }
+        } finally {
+          await stop();
+        }
+      }, 30_000);
     }
 
     test("a plugin installed again beside the one that took its connection over supplies nothing", async () => {

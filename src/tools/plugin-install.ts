@@ -258,7 +258,11 @@ async function conflict(
   return `a connector named "${serverName}" was left by an unfinished install of ${existing.installedBy}; install that plugin again, or remove the connector first`;
 }
 
-/** Connect every server of `contents`; the first refusal stops the install. */
+/**
+ * Connect every server of `contents`; the first refusal stops the install. Run
+ * inside `withPendingServerRecords`: the connect path reads each server from the
+ * connector list, and the plugin's record is not written yet.
+ */
 async function connectAll(
   ctx: PluginInstallContext,
   owner: PluginOwner,
@@ -276,20 +280,17 @@ async function connectAll(
     if (why) return err("SERVER_CONFLICT", `${address} cannot be installed: ${why}.`);
     listings.push({ listing, server: server.detail });
   }
-  const pending = contents.servers.map((s) => ({ address, detail: s.detail }));
-  return ctx.runtime.withPendingServerRecords(owner, pending, async () => {
-    const connected: Connected[] = [];
-    for (const { listing, server } of listings) {
-      const supply = await supplyOf(server);
-      const result = await ctx.ops.connect(owner, listing, {
-        installedBy: address,
-        ...(supply ? { supply } : {}),
-      });
-      if (result.isError) return result;
-      connected.push(connectedBy(result, connectionOf({ name: listing.id })));
-    }
-    return { connected };
-  });
+  const connected: Connected[] = [];
+  for (const { listing, server } of listings) {
+    const supply = await supplyOf(server);
+    const result = await ctx.ops.connect(owner, listing, {
+      installedBy: address,
+      ...(supply ? { supply } : {}),
+    });
+    if (result.isError) return result;
+    connected.push(connectedBy(result, connectionOf({ name: listing.id })));
+  }
+  return { connected };
 }
 
 interface Connected {
@@ -485,7 +486,11 @@ async function installPluginNow(
   if ("isError" in fetched) return fetched;
   const { contents, digest } = fetched;
 
-  const connected = await connectAll(ctx, owner, address, contents, records);
+  const connected = await ctx.runtime.withPendingServerRecords(
+    owner,
+    contents.servers.map((s) => ({ address, detail: s.detail })),
+    () => connectAll(ctx, owner, address, contents, records),
+  );
   if ("isError" in connected) return connected;
   // Converge first, then write the record: a rerun of a stopped install lands here again.
   const skills = materializeSkills(ctx.runtime.getWorkDir(), owner, address, contents);
@@ -801,30 +806,44 @@ async function updatePluginNow(
     const previous = connectorFor(record, serverName)?.server;
     return { address, server, ...(previous ? { previous } : {}) };
   };
-  const connected = await connectAll(ctx, owner, address, contents, records, supplyOf);
-  if ("isError" in connected) return connected;
-  const dropped = record.connectors
-    .map((c) => c.name)
-    .filter((name) => !contents.servers.some((s) => connectionOf(s) === connectionOf({ name })));
-  // An update ends no grant (ADR-0069), and the release ends a dropped connection's.
-  if (contents.servers.length === 0) await carryGrantsToAddress(ctx.runtime, owner, record);
-  const handed = await handOver(ctx, owner, record, dropped, records);
-  handed.warnings.push(...connected.connected.flatMap((c) => c.warning ?? []));
-  removeSkills(ctx.runtime, owner, record);
-  const released = await releaseConnections(ctx, owner, dropped, others);
-  if ("isError" in released) return released;
-  const skills = materializeSkills(ctx.runtime.getWorkDir(), owner, address, contents);
-  await store.put(
-    owner,
-    recordOf(entry, digest, contents, skills, {
-      installedAt: record.installedAt,
-      updatedAt: new Date().toISOString(),
-      required: requiredFor(ctx.runtime, owner, entry),
-    }),
+  const dropped = record.connectors.filter(
+    (c) => !contents.servers.some((s) => connectionOf(s) === connectionOf(c)),
   );
+  const names = dropped.map((c) => c.name);
+  // Read in place of the stored record until the new one is written: a source
+  // started before then on the stored one would keep its settings. A dropped
+  // server stays listed, since removing its connection may read its record.
+  const pending = [...contents.servers.map((s) => s.detail), ...dropped.map((c) => c.server)];
+  const applied = await ctx.runtime.withPendingServerRecords(
+    owner,
+    pending.map((detail) => ({ address, detail })),
+    async () => {
+      const all = await connectAll(ctx, owner, address, contents, records, supplyOf);
+      if ("isError" in all) return all;
+      // An update ends no grant (ADR-0069), and the release ends a dropped connection's.
+      if (contents.servers.length === 0) await carryGrantsToAddress(ctx.runtime, owner, record);
+      const handed = await handOver(ctx, owner, record, names, records);
+      removeSkills(ctx.runtime, owner, record);
+      const released = await releaseConnections(ctx, owner, names, others);
+      if ("isError" in released) return released;
+      const skills = materializeSkills(ctx.runtime.getWorkDir(), owner, address, contents);
+      await store.put(
+        owner,
+        recordOf(entry, digest, contents, skills, {
+          installedAt: record.installedAt,
+          updatedAt: new Date().toISOString(),
+          required: requiredFor(ctx.runtime, owner, entry),
+        }),
+      );
+      return { connected: all.connected, handed, released, skills };
+    },
+  );
+  if ("isError" in applied) return applied;
+  const { connected, handed, released, skills } = applied;
+  handed.warnings.push(...connected.flatMap((c) => c.warning ?? []));
   const warning = handed.warnings.join(" ");
   const reconnected = [
-    ...connected.connected.filter((c) => c.reconnected).map((c) => c.serverName),
+    ...connected.filter((c) => c.reconnected).map((c) => c.serverName),
     ...handed.reconnected,
   ];
   // With a connection, only its owner's grant of that turns the plugin on.
@@ -844,7 +863,7 @@ async function updatePluginNow(
       digest,
       removedConnectors: released.removed,
       reconnectedConnectors: reconnected,
-      serverNames: connected.connected.map((c) => c.serverName),
+      serverNames: connected.map((c) => c.serverName),
       skills: skills.map((s) => s.name),
       ...(warning ? { warning } : {}),
       ...ownerFields(owner),

@@ -3537,7 +3537,11 @@ async function storeConnector(
   await new IdentityConnectorStore({ workDir: ctx.runtime.getWorkDir() }).add(owner.userId, ref);
 }
 
-/** Sign a connection out, then store its new settings. */
+/**
+ * Sign a connection out, then store its new settings. A start made in between
+ * read what was stored until then, so once they are stored its source goes too,
+ * and for a person any client it registered at the old address.
+ */
 async function signOutOnto(
   ctx: ManageConnectorsContext,
   owner: PluginOwner,
@@ -3548,10 +3552,12 @@ async function signOutOnto(
   if (owner.kind === "person") {
     const workDir = ctx.runtime.getWorkDir();
     await lifecycle.signOutIdentityConnector(owner.userId, serverName, { workDir });
-    return storeConnector(ctx, owner, next);
+    await storeConnector(ctx, owner, next);
+    return lifecycle.signOutIdentityConnector(owner.userId, serverName, { workDir });
   }
   await lifecycle.replaceConnectionRef(serverName, owner.wsId, next);
   await storeConnector(ctx, owner, next);
+  await ctx.runtime.getRegistryForWorkspace(owner.wsId).removeSource(serverName);
   if (lifecycle.getInstance(serverName, owner.wsId)) {
     await lifecycle.adoptStoredRef(serverName, owner.wsId, next);
   } else {

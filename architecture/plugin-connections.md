@@ -15,7 +15,8 @@ never makes a plugin the supplier.
 
 Every reader of a server record follows the supplier too: `serverRecordsOf` puts its record before
 another plugin's, so what the connector list answers and what the connection runs on are one record.
-While an update runs, its new record stands in for the stored one.
+While an update runs, its new record stands in for the stored one until it is written, so no start
+in between runs on the old one.
 
 ## One step puts a connection on a record
 
@@ -41,7 +42,8 @@ A new setting that reaches a connection from its record belongs in one of those 
 - **Credentials go before new settings are stored**, so an interruption never leaves new settings
   beside old credentials. A retried update still reports the sign-in it owes.
 - **A start under way on the old settings never registers**: taking the source down cancels it
-  (`src/connectors/runtime/AGENTS.md`).
+  (`src/connectors/runtime/AGENTS.md`). Where the sign-in goes first, a start made before the new ref
+  is stored still reads the old settings, so the source is taken down again after the write.
 - **A connection with no sign-in starts at once** and is not in `reconnectedConnectors`. A start that
   fails reads `dead`, which a recovery clears.
 - **The supplier changes before the old record goes**, so a stopped removal that is run again finds
