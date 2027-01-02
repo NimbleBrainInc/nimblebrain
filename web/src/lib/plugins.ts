@@ -1,4 +1,6 @@
 import type { Plugin, PluginSkill } from "../_generated/platform-schemas/plugins";
+import type { KeptConnectionChanges } from "../api/client";
+import type { Notice } from "../components/notices";
 
 /**
  * A plugin's page, `/w/<slug>/plugins/<ref>`. The ref is the listing's `id`,
@@ -77,6 +79,19 @@ export function isActionableUpdate(plugin: Plugin, canManage: boolean): boolean 
 export function reconnectedSignInNote(reconnected?: readonly string[]): string | undefined {
   if (!reconnected || reconnected.length === 0) return undefined;
   return `${reconnected.join(", ")} ${reconnected.length === 1 ? "uses" : "use"} updated connection settings — sign in again to reconnect.`;
+}
+
+/**
+ * The notice a removal raises when a connection it left in place needs the
+ * person: to sign in again, or to fix what could not be applied. Null when it
+ * left nothing to do.
+ */
+export function removalNotice(displayName: string, changes: KeptConnectionChanges): Notice | null {
+  const signIn = reconnectedSignInNote(changes.reconnectedConnectors);
+  const description = [signIn, changes.warning].filter(Boolean).join(" ");
+  return description
+    ? { level: "warning", title: `${displayName} was removed`, description }
+    : null;
 }
 
 /** The connections removing a plugin leaves in place, and the sentence that says so. */
