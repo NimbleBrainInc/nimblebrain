@@ -503,6 +503,29 @@ UIs included), `web/src/`, `web/test/`, and `test/`.
 
 ---
 
+## Tests
+
+### A test server is bound to the address the test calls
+
+A server on `port: 0` with no `hostname` listens on every address, and the port
+is free only for that.
+
+```ts
+// BAD — another process may hold 127.0.0.1 on this port, and answers instead.
+const server = Bun.serve({ port: 0, fetch });
+const base = `http://127.0.0.1:${server.port}`;
+
+// GOOD
+const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch });
+```
+
+**Rationale.** The test reads another program's answer, usually a 404, now and
+then and only on a busy machine, so it looks like a bug in the code under test.
+
+**Detection.** `bun run check:test-server-address` (in `verify:static`).
+
+---
+
 ## Adding a new rule
 
 1. **Pick the smallest possible rule.** One pattern, one example, one

@@ -16,6 +16,7 @@ test("cancelling while the worker stalls on initialize aborts the request and en
   });
   let requestAborted = false;
   server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch(req) {
       reached();
@@ -74,6 +75,7 @@ test("cancelling while the worker stalls on initialize aborts the request and en
 test("cancelling before the connection opens ends the run without waiting on the worker", async () => {
   let reached = false;
   server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch() {
       reached = true;

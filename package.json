@@ -76,6 +76,7 @@
     "check:catalog-schema": "bun run scripts/check-catalog-schema.ts .environments/plugins-demo/catalog",
     "check:usage-record": "bun run scripts/check-usage-record.ts",
     "check:test-signatures": "bun run scripts/check-test-signatures.ts",
+    "check:test-server-address": "bun run scripts/check-test-server-address.ts",
     "check:platform-apps": "bun run scripts/check-platform-apps.ts",
     "check:core-skill-tool-refs": "bun run scripts/check-core-skill-tool-refs.ts",
     "check:contracts": "bun --no-env-file contracts/scripts/emit-contracts.ts --check",
