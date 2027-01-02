@@ -68,7 +68,9 @@ let elsewhere: string;
 beforeEach(async () => {
   workDir = mkdtempSync(join(tmpdir(), "nb-personal-plugin-grants-"));
   objects = new Map();
+  // The address the tests call, so no other process can answer on this port.
   server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch: (req) => {
       const body = objects.get(new URL(req.url).pathname);

@@ -68,7 +68,9 @@ beforeEach(() => {
   listingPath = join(workDir, "ai-catalog.json");
   objects = new Map();
   requests = [];
+  // The address the tests call, so no other process can answer on this port.
   server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch: (req) => {
       const path = new URL(req.url).pathname;
