@@ -61,26 +61,37 @@ afterEach(() => {
 
 describe("uninstallPlugin", () => {
   test("removes a workspace plugin by address in the workspace it names, whatever is active", async () => {
-    expect(await uninstallPlugin("notes@acme", "workspace", NAMED_WS)).toEqual({ ok: true });
+    expect(await uninstallPlugin("notes@acme", "workspace", NAMED_WS, ["notes"])).toEqual({
+      ok: true,
+    });
     expect(sent).toEqual([
       {
         path: `/v1/workspaces/${NAMED_WS}/tools/call`,
         body: {
           server: "nb",
           tool: "manage_connectors",
-          arguments: { action: "uninstall", address: "notes@acme" },
+          arguments: {
+            action: "uninstall",
+            address: "notes@acme",
+            confirmedConnectors: ["notes"],
+          },
         },
       },
     ]);
   });
 
   test("removes a person's own plugin from their identity", async () => {
-    await uninstallPlugin("notes@acme", "person", NAMED_WS);
+    await uninstallPlugin("notes@acme", "person", NAMED_WS, []);
     expect(sent.map((s) => s.body)).toEqual([
       {
         server: "nb",
         tool: "manage_connectors",
-        arguments: { action: "uninstall", address: "notes@acme", scope: "identity" },
+        arguments: {
+          action: "uninstall",
+          address: "notes@acme",
+          confirmedConnectors: [],
+          scope: "identity",
+        },
       },
     ]);
   });
@@ -90,7 +101,7 @@ describe("uninstallPlugin", () => {
       content: [{ type: "text", text: "notes@acme is required by this instance." }],
       isError: true,
     };
-    await expect(uninstallPlugin("notes@acme", "workspace", NAMED_WS)).rejects.toThrow(
+    await expect(uninstallPlugin("notes@acme", "workspace", NAMED_WS, ["notes"])).rejects.toThrow(
       "notes@acme is required by this instance.",
     );
   });

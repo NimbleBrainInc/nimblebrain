@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  getInstalledConnector,
   type InstalledConnector,
   listWorkspaceSecretKeys,
+  type RemovedSecrets,
   uninstallConnector,
+  uninstallPlugin,
 } from "../../api/client";
+import type { KeptConnections } from "../../lib/plugins";
 import { workspaceKeysDeclaredBy } from "../../lib/secret-headers";
 import { ConfirmDialog } from "../ui/confirm-dialog";
 
@@ -44,7 +48,7 @@ import { ConfirmDialog } from "../ui/confirm-dialog";
  */
 function uninstallNotice(
   displayName: string,
-  res: Awaited<ReturnType<typeof uninstallConnector>>,
+  res: RemovedSecrets,
 ): { text: string; tone: "error" | "info" } | undefined {
   if (res.secretDeleteError) {
     const stranded = res.failedSecretKeys ?? [];
@@ -66,13 +70,49 @@ function uninstallNotice(
   return { tone: "info", text: `${displayName} was removed. ${retained.join(", ")} ${why}.` };
 }
 
+/** The plugin a Remove takes out, and what happens to each of its connections. */
+export interface PluginRemoval {
+  address: string;
+  displayName: string;
+  wsId: string;
+  /** Its connections that go. */
+  leaving: readonly string[];
+  /** Its connections that stay, because another plugin uses them. */
+  kept: KeptConnections | null;
+  /** The removal was refused or failed: read again what it would take. */
+  onFailed: () => void;
+}
+
+/**
+ * What the removal takes. It is the whole plugin, whichever of its connections
+ * the dialog opened from, so each connection that goes is named when it has several.
+ */
+function consequence(plugin: PluginRemoval | undefined): string {
+  if (plugin?.kept?.all) {
+    return `Removes ${plugin.address} for everyone in this workspace. ${plugin.kept.note}`;
+  }
+  if (!plugin || (plugin.leaving.length === 1 && !plugin.kept)) {
+    return "Removes it for everyone in this workspace, along with its tool permissions.";
+  }
+  const noun = plugin.leaving.length === 1 ? "connection" : "connections";
+  const goes = `Removes ${plugin.address} for everyone in this workspace, along with its tool permissions and its ${noun} ${plugin.leaving.join(", ")}.`;
+  return plugin.kept ? `${goes} ${plugin.kept.note}` : goes;
+}
+
 export function UninstallConnectorDialog({
   installed,
+  plugin,
   open,
   onOpenChange,
   onUninstalled,
 }: {
   installed: InstalledConnector;
+  /**
+   * The plugin that owns the connector, removed by its address in `wsId`.
+   * Without one (a connector no plugin installed) the connector is removed by
+   * its name.
+   */
+  plugin?: PluginRemoval;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /**
@@ -86,7 +126,7 @@ export function UninstallConnectorDialog({
   onUninstalled: (notice?: { text: string; tone: "error" | "info" }) => void;
 }) {
   const cat = installed.catalog;
-  const displayName = installed.displayName;
+  const displayName = plugin?.displayName ?? installed.displayName;
   // Every key the entry names, from BOTH declaration sites — `secretHeaders`
   // and, for the built-in `credential` provider, `providerAuth.config.key`.
   // The rotation section reads only the first, which is right for a form that
@@ -99,7 +139,33 @@ export function UninstallConnectorDialog({
   // retained notice says so afterwards. No other auth kind names a key, and
   // naming one uninstall does not delete would make the dialog a worse lie than
   // the silence it replaces.
-  const keys = useMemo(() => (cat ? workspaceKeysDeclaredBy(cat) : []), [cat]);
+  //
+  // A plugin's removal takes every connection in `leaving`, so the keys of each
+  // are named. A connection that stays keeps its credentials, so none is.
+  const goes = plugin?.leaving.includes(installed.serverName) ?? true;
+  const otherNames = (plugin?.leaving ?? []).filter((n) => n !== installed.serverName).join(", ");
+  const [others, setOthers] = useState<InstalledConnector[] | null>(null);
+  const keys = useMemo(() => {
+    const catalogs = [goes ? cat : null, ...(others ?? []).map((c) => c.catalog)];
+    return [...new Set(catalogs.flatMap((c) => (c ? workspaceKeysDeclaredBy(c) : [])))];
+  }, [cat, goes, others]);
+
+  // `others` stays null until they are read, and when they can't be. The dialog
+  // then says their credentials go without naming them.
+  useEffect(() => {
+    setOthers(null);
+    if (!open || !otherNames) return;
+    let cancelled = false;
+    Promise.all(otherNames.split(", ").map((name) => getInstalledConnector(name))).then(
+      (found) => {
+        if (!cancelled) setOthers(found.flatMap((f) => f.installed ?? []));
+      },
+      () => {},
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [open, otherNames]);
 
   const [stored, setStored] = useState<Map<string, string> | null>(null);
   const [listFailed, setListFailed] = useState(false);
@@ -138,14 +204,20 @@ export function UninstallConnectorDialog({
       open={open}
       onOpenChange={onOpenChange}
       title={`Remove ${displayName}?`}
-      description="Removes it for everyone in this workspace, along with its tool permissions."
+      description={consequence(plugin)}
       confirmLabel="Remove"
       pendingLabel="Removing…"
       destructive
       onConfirm={async () => {
-        onUninstalled(
-          uninstallNotice(displayName, await uninstallConnector(installed.serverName, "workspace")),
-        );
+        const removed = plugin
+          ? await uninstallPlugin(plugin.address, "workspace", plugin.wsId, plugin.leaving).catch(
+              (err) => {
+                plugin.onFailed();
+                throw err;
+              },
+            )
+          : await uninstallConnector(installed.serverName, "workspace");
+        onUninstalled(uninstallNotice(displayName, removed));
       }}
     >
       {named.length > 0 && (
@@ -173,6 +245,11 @@ export function UninstallConnectorDialog({
             </p>
           )}
         </div>
+      )}
+      {otherNames && !others && (
+        <p className="text-muted-foreground">
+          Any credentials stored for {otherNames} will be deleted too.
+        </p>
       )}
     </ConfirmDialog>
   );
