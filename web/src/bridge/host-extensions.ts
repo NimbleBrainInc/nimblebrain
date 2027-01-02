@@ -46,8 +46,7 @@ export type WorkspaceForHostContext = {
  * Neither is the permission: the server decides every call on its own.
  */
 export type ConnectorForHostContext =
-  | { canManage?: boolean; allowedTools?: readonly string[] }
-  | undefined;
+  { canManage?: boolean; allowedTools?: readonly string[] } | undefined;
 
 /**
  * The limits a picker upload is held to: the instance's `files` config, which

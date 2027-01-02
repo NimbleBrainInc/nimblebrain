@@ -191,8 +191,7 @@ class PollBudget {
 
 /** What one outbox read did. A failed read carries nothing but its verdict. */
 type ReadOutcome =
-  | { ok: false }
-  | { ok: true; events: number; hasMore: boolean; nextPollMs?: number };
+  { ok: false } | { ok: true; events: number; hasMore: boolean; nextPollMs?: number };
 
 export class NotificationPoller {
   readonly #deps: NotificationPollerDeps;

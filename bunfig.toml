@@ -28,8 +28,11 @@ preload = ["./instrument/sentry.ts", "./test/preload.ts"]
 # carries a copy; test/unit/release-age.test.ts holds them to Renovate's window.
 [install]
 minimumReleaseAge = 1209600
-# `latest` here tracks the installed bun rather than naming a version, and
-# holding it back would pin types older than the runtime they describe.
+# `@types/bun` is not excluded, though it is declared as `latest`. It pins
+# `bun-types` to its own exact version, so excluding it alone resolves a release
+# whose `bun-types` is still held, and the install fails until the window ends.
+# Under the window, `latest` resolves to the newest release old enough to use,
+# and the bun version this repo pins waits out the same window.
 #
 # `@nimblebrain/synapse` is ours. The window buys time for a compromised or
 # typo-squatted publish to be caught and yanked, and neither vector reaches a
@@ -55,7 +58,6 @@ minimumReleaseAge = 1209600
 # built against, and its 2.x line is where the stable v1 API now lives.
 minimumReleaseAgeExcludes = [
   "@agentclientprotocol/sdk",
-  "@types/bun",
   "@nimblebrain/synapse",
   "@modelcontextprotocol/client",
   "@modelcontextprotocol/core",

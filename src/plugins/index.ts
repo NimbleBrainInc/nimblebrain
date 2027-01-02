@@ -90,8 +90,7 @@ export interface PluginError {
 }
 
 export type ResolvePluginsResult =
-  | { ok: true; resolved: ResolvedPlugins }
-  | { ok: false; errors: PluginError[] };
+  { ok: true; resolved: ResolvedPlugins } | { ok: false; errors: PluginError[] };
 
 export interface ResolvePluginsOptions {
   /** What a relative `source` resolves against: the config file's directory. */

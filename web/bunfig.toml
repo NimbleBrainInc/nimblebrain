@@ -16,6 +16,3 @@ preload = ["./test/setup.ts"]
 # carries a copy; test/unit/release-age.test.ts holds them to Renovate's window.
 [install]
 minimumReleaseAge = 1209600
-# `latest` here tracks the installed bun rather than naming a version, and
-# holding it back would pin types older than the runtime they describe.
-minimumReleaseAgeExcludes = ["@types/bun"]

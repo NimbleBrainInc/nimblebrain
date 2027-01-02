@@ -22,11 +22,7 @@ import { SMITHERY_TIMEOUT_MS } from "./config.ts";
 
 /** A connection's last-known state at the broker. */
 export type SmitheryConnectionState =
-  | "connected"
-  | "disconnected"
-  | "auth_required"
-  | "input_required"
-  | "error";
+  "connected" | "disconnected" | "auth_required" | "input_required" | "error";
 
 export interface SmitheryConnectionStatus {
   state: SmitheryConnectionState;

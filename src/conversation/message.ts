@@ -17,12 +17,7 @@
 // ── Shared ──────────────────────────────────────────────────────────
 
 export type JSONValue =
-  | null
-  | string
-  | number
-  | boolean
-  | Readonly<JSONObject>
-  | readonly JSONValue[];
+  null | string | number | boolean | Readonly<JSONObject> | readonly JSONValue[];
 
 export type JSONObject = { [key: string]: JSONValue | undefined };
 

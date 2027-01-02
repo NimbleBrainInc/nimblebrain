@@ -64,8 +64,7 @@ export function showsBatches(f: ActivityFilters): boolean {
 }
 
 export type ActivityRow =
-  | { kind: "run"; at: string; run: TaskRun }
-  | { kind: "batch"; at: string; batch: TaskBatch };
+  { kind: "run"; at: string; run: TaskRun } | { kind: "batch"; at: string; batch: TaskBatch };
 
 /**
  * Runs and batches in one list, newest first. A batch sits at its start

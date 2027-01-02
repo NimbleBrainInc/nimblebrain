@@ -152,9 +152,7 @@ const pathFor = (slug: string, page: TourPage) => `/w/${slug}/${PAGE_PATH[page]}
 const samePath = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
 
 export type TourMove =
-  | { kind: "end"; how: "finished" | "skipped" }
-  | { kind: "go"; to: number }
-  | { kind: "stay" };
+  { kind: "end"; how: "finished" | "skipped" } | { kind: "go"; to: number } | { kind: "stay" };
 
 /**
  * What a tour event means for a controlled tour of `count` steps. Next or Back

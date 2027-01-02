@@ -106,8 +106,7 @@ export const ORIGIN_LABELS: Record<string, string> = {
 
 /** The dimensions the tool usage table can be grouped by (`toolGroupBy`), a label key's included. */
 export type ToolDimension =
-  | Exclude<NonNullable<UsageReportInput["toolGroupBy"]>, "label">
-  | LabelDimension;
+  Exclude<NonNullable<UsageReportInput["toolGroupBy"]>, "label"> | LabelDimension;
 
 export const TOOL_DIMENSION_OPTIONS: { value: ToolDimension; label: string }[] = [
   { value: "server", label: "Server" },

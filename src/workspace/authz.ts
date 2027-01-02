@@ -33,10 +33,7 @@ export type WorkspaceWriteDecision = { allowed: true } | { allowed: false; reaso
 
 /** Why `can` refused. Each caller words its own message from this. */
 export type AccessRefusal =
-  | "unauthenticated"
-  | "no_workspace"
-  | "not_member"
-  | "missing_permission";
+  "unauthenticated" | "no_workspace" | "not_member" | "missing_permission";
 
 /** Outcome of `can`. */
 export type AccessDecision = { allowed: true } | { allowed: false; refusal: AccessRefusal };

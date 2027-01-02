@@ -229,13 +229,7 @@ export interface StatusInputs {
 
 /** The status {@link deriveConnectorStatus} returns. */
 export type ConnectorStatus =
-  | "ready"
-  | "needs_setup"
-  | "not_connected"
-  | "needs_auth"
-  | "connecting"
-  | "failed"
-  | "starting";
+  "ready" | "needs_setup" | "not_connected" | "needs_auth" | "connecting" | "failed" | "starting";
 
 /**
  * Collapse a connector's underlying flags into a generic, type-agnostic

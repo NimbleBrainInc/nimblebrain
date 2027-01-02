@@ -151,8 +151,7 @@ function refusingRedirect(res: Response): Response {
  * response to hand back to the caller, or the next same-origin hop to follow.
  */
 type RedirectOutcome =
-  | { follow: false; response: Response }
-  | { follow: true; url: URL; init: RequestInit };
+  { follow: false; response: Response } | { follow: true; url: URL; init: RequestInit };
 
 /** The request's init: its body as given when nothing replays it, else buffered for replay. */
 async function replayableInit(

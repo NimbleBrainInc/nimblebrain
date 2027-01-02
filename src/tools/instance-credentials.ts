@@ -118,13 +118,7 @@ export async function resolveInstanceCredentialRefs<const T>(
 
 /** Values the walk returns as they are. */
 type Opaque =
-  | number
-  | boolean
-  | bigint
-  | symbol
-  | null
-  | undefined
-  | ((...args: never[]) => unknown);
+  number | boolean | bigint | symbol | null | undefined | ((...args: never[]) => unknown);
 
 /**
  * `T` as an operator may declare it: a credential reference admitted wherever

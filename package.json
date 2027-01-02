@@ -104,7 +104,7 @@
   },
   "devDependencies": {
     "@ai-sdk/provider": "^4.0.17",
-    "@biomejs/biome": "^2.5.14",
+    "@biomejs/biome": "^2.6.11",
     "@nimblebrain/synapse": "0.43.0",
     "@types/bun": "latest",
     "happy-dom": "^20.0.0",
