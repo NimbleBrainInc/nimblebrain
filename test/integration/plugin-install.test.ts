@@ -15,6 +15,7 @@ import { Server, WebStandardStreamableHTTPServerTransport } from "@modelcontextp
 import type { CatalogListing } from "../../src/connectors/catalog/types.ts";
 import type { ConnectorsConfig } from "../../src/connectors/providers/config.ts";
 import { resolveStaticOAuthClient } from "../../src/connectors/runtime/oauth-static-client.ts";
+import type { ConnectorRef } from "../../src/connectors/runtime/types.ts";
 import { IdentityConnectorStore } from "../../src/identity/connector-store.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
 import {
@@ -1338,6 +1339,8 @@ describe("plugin install", () => {
       },
     });
 
+    const NEXT_MINTED = "http://127.0.0.1:2/mcp";
+
     /** Both plugins installed on minted servers, and what reads the connection's live state. */
     async function installMinted(first: FixtureServer, second: FixtureServer) {
       const both = await installBoth("workspace", notion(first), wiki(second), {
@@ -1389,7 +1392,7 @@ describe("plugin install", () => {
       const before = await ref();
       const { removed, audiences } = await removeWithFailingStarts(uninstall);
       expect(removed.isError).toBe(false);
-      expect(await ref()).toEqual(before);
+      expect(await ref()).toEqual({ ...before, suppliedBy: "wiki@test" } as ConnectorRef);
       expect(audiences).toEqual(new Set(["next"]));
     }, 30_000);
 
@@ -1400,8 +1403,11 @@ describe("plugin install", () => {
       expect(audiences).toEqual(new Set());
     }, 30_000);
 
-    test("a connection with no sign-in starts when a stopped removal is run again", async () => {
-      const { rt, wsId, uninstall } = await installMinted(minted(1, "first"), minted(2, "next"));
+    test("a removal stopped after the connection moved leaves it on the next plugin's settings", async () => {
+      const { rt, wsId, ref, uninstall } = await installMinted(
+        minted(1, "first"),
+        minted(2, "next"),
+      );
       const records = rt.getPluginRecords();
       const original = records.remove;
       records.remove = async () => {
@@ -1409,14 +1415,15 @@ describe("plugin install", () => {
       };
       await uninstall("notion@test").catch(() => undefined);
       records.remove = original;
-      const registry = rt.getRegistryForWorkspace(wsId);
-      expect(registry.hasSource(NOTION_SERVER)).toBe(false);
+      expect(await ref()).toMatchObject({ url: NEXT_MINTED, suppliedBy: "wiki@test" });
+      // Registered, so the health monitor retries it.
+      expect(rt.getRegistryForWorkspace(wsId).hasSource(NOTION_SERVER)).toBe(true);
 
+      // It is handed over already, so the retry only finishes the removal.
       const { removed, audiences } = await removeWithFailingStarts(uninstall);
       expect(removed.isError).toBe(false);
-      expect(audiences).toEqual(new Set(["next"]));
-      // Registered, so the health monitor retries it.
-      expect(registry.hasSource(NOTION_SERVER)).toBe(true);
+      expect(audiences).toEqual(new Set());
+      expect((await workspace(rt, wsId)).plugins?.map((r) => r.address)).toEqual(["wiki@test"]);
     }, 30_000);
 
     /** A local MCP server with one tool. */
@@ -1475,6 +1482,142 @@ describe("plugin install", () => {
       }
     }, 30_000);
 
+    /** A local MCP server, each request's `Authorization` noted, and a record of it with `meta`. */
+    function watched() {
+      const seen: Array<string | null> = [];
+      const inner = serveMcp();
+      const mcp = Bun.serve({
+        port: 0,
+        fetch: async (req) => {
+          // Sign-in discovery asks other paths, and may without a token.
+          if (new URL(req.url).pathname !== "/mcp") return new Response("", { status: 404 });
+          seen.push(req.headers.get("authorization"));
+          return fetch(`http://127.0.0.1:${inner.port}/mcp`, {
+            method: req.method,
+            headers: req.headers,
+            body: req.method === "POST" ? await req.text() : undefined,
+          });
+        },
+      });
+      const record = (meta?: Record<string, unknown>): FixtureServer => ({
+        name: NOTION.name,
+        url: `http://127.0.0.1:${mcp.port}/mcp`,
+        ...(meta ? { meta } : {}),
+      });
+      const stop = () => Promise.all([mcp.stop(true), inner.stop(true)]);
+      return { seen, record, stop };
+    }
+
+    // The ref is the same on both records; only what the record says of sign-in
+    // differs, which a running source read when it was built.
+    for (const owner of ["workspace", "identity"] as const) {
+      for (const how of ["removal", "update"] as const) {
+        const change = async (
+          both: Awaited<ReturnType<typeof installBoth>>,
+          next: FixtureServer,
+        ): Promise<ToolResult> => {
+          if (how === "removal") return both.uninstall("notion@test");
+          writeListing([publish("notion", notion(next)), publish("wiki", wiki(next))]);
+          await both.rt.getCatalogListings().refresh();
+          return both.call({ action: "update_plugin", address: "notion@test", ...both.scope });
+        };
+        const start = (both: Awaited<ReturnType<typeof installBoth>>) =>
+          owner === "workspace"
+            ? both.rt
+                .getLifecycle()
+                .ensureSourceRegistered(NOTION_SERVER, both.wsId, workDir)
+                .catch(() => undefined)
+            : both.rt.getIdentityConnectorSource(ADMIN.id, NOTION_SERVER).catch(() => undefined);
+
+        test(`${owner} ${how}: a running connection that now needs a sign-in sends nothing without one`, async () => {
+          const { seen, record, stop } = watched();
+          const next = record({ auth: "dcr" });
+          try {
+            const both = await installBoth(owner, notion(record()), wiki(next), {
+              allowInsecureRemotes: true,
+            });
+            await both.tokens.deleteAll();
+            await start(both);
+            expect(seen.length).toBeGreaterThan(0);
+            expect(seen.every((auth) => auth === null)).toBe(true);
+
+            const changed = await change(both, next);
+            expect(changed.structuredContent).toMatchObject({
+              ok: true,
+              reconnectedConnectors: [NOTION_SERVER],
+            });
+            seen.length = 0;
+            await start(both);
+            expect(seen).toEqual([]);
+          } finally {
+            await stop();
+          }
+        }, 30_000);
+
+        test(`${owner} ${how}: a change only its source reads rebuilds it and keeps the sign-in`, async () => {
+          const { seen, record, stop } = watched();
+          const next = record({ auth: "dcr", inBandAuthErrors: ["token has been revoked"] });
+          try {
+            const both = await installBoth(owner, notion(record({ auth: "dcr" })), wiki(next), {
+              allowInsecureRemotes: true,
+            });
+            await both.tokens.write("tokens", { access_token: "kept", token_type: "Bearer" });
+            await start(both);
+            const live = () =>
+              owner === "workspace"
+                ? Promise.resolve(
+                    both.rt.getRegistryForWorkspace(both.wsId).getSource(NOTION_SERVER),
+                  )
+                : both.rt.getIdentityConnectorSource(ADMIN.id, NOTION_SERVER);
+            const before = (await live()) as McpSource;
+            expect(before.isAlive()).toBe(true);
+
+            seen.length = 0;
+            const changed = await change(both, next);
+            expect(changed.structuredContent).toMatchObject({
+              ok: true,
+              reconnectedConnectors: [],
+            });
+            const after = (await live()) as McpSource;
+            expect(before.isAlive()).toBe(false);
+            expect(after).not.toBe(before);
+            expect(after.isAlive()).toBe(true);
+            expect(new Set(seen)).toEqual(new Set(["Bearer kept"]));
+            expect(await both.tokens.has("tokens")).toBe(true);
+          } finally {
+            await stop();
+          }
+        }, 30_000);
+      }
+    }
+
+    test("a plugin installed again beside the one that took its connection over supplies nothing", async () => {
+      const { rt, wsId, call, tokens, ref, uninstall } = await installBoth("workspace");
+      await uninstall("notion@test");
+      await tokens.write("tokens", { access_token: "next-origin" });
+      expect((await call({ action: "install", address: "notion@test" })).isError).toBe(false);
+      expect(await ref()).toMatchObject({ url: NEXT_URL, suppliedBy: "wiki@test" });
+
+      const removed = await uninstall("notion@test");
+      expect(removed.structuredContent).toMatchObject({ reconnectedConnectors: [] });
+      expect(await ref()).toMatchObject({ url: NEXT_URL, suppliedBy: "wiki@test" });
+      expect(await tokens.has("tokens")).toBe(true);
+      const own = { kind: "workspace" as const, wsId };
+      expect((await rt.installedServerRecords(own)).map((r) => r.address)).toEqual(["wiki@test"]);
+    }, 30_000);
+
+    test("a connection stored before it named its supplier is handed over the same way", async () => {
+      const { rt, wsId, ref, uninstall } = await installBoth("workspace");
+      const { connectors } = await workspace(rt, wsId);
+      await rt.getWorkspaceStore().update(wsId, {
+        connectors: connectors.map(({ suppliedBy: _, ...c }) => c),
+      });
+      expect((await ref())?.suppliedBy).toBeUndefined();
+      const removed = await uninstall("notion@test");
+      expect(removed.structuredContent).toMatchObject({ reconnectedConnectors: [NOTION_SERVER] });
+      expect(await ref()).toMatchObject({ url: NEXT_URL, suppliedBy: "wiki@test" });
+    }, 30_000);
+
     test("a connection with no sign-in that starts reads running", async () => {
       const mcp = serveMcp();
       try {
@@ -1527,7 +1670,9 @@ describe("plugin install", () => {
         } else {
           expect(removed.structuredContent?.warning).toBeUndefined();
         }
-        expect(await ref()).toEqual(before);
+        // Refused, it is still on the removed plugin's settings, and says so.
+        const suppliedBy = warns ? "notion@test" : "wiki@test";
+        expect(await ref()).toEqual({ ...before, suppliedBy } as ConnectorRef);
         expect(await tokens.has("tokens")).toBe(true);
         const left = (await workspace(rt, wsId)).plugins?.map((p) => p.address);
         expect(left).toEqual(["wiki@test"]);

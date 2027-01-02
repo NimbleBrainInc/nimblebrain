@@ -76,7 +76,14 @@ export async function catalogTransportOptions(
   owner?: CatalogOwner,
 ): Promise<CatalogTransportOptions> {
   const binding = await bindingFor(ref, owner);
-  const entry = binding?.kind === "bound" ? binding.entry : undefined;
+  return transportOptionsFrom(ref, binding?.kind === "bound" ? binding.entry : undefined);
+}
+
+/** `catalogTransportOptions` for a ref whose catalog entry, or its absence, is known. */
+export function transportOptionsFrom(
+  ref: ConnectorRef,
+  entry: ConnectorCatalogEntry | undefined,
+): CatalogTransportOptions {
   const inBandAuthErrors = entry?.inBandAuthErrors;
   const requireCredential = requiresCredential(ref, entry);
   return {

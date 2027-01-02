@@ -232,6 +232,13 @@ export type ConnectorRef = {
      */
     installedBy?: string;
     /**
+     * The plugin whose server record this connection's settings come from. The
+     * same as `installedBy` until that plugin stops supplying it and another
+     * that names the server takes over. Read through `supplierOf`, which answers
+     * for a connection stored without it.
+     */
+    suppliedBy?: string;
+    /**
      * `"owner"` on a connection its owner added (by URL, or as a workspace's
      * connector row), stamped by every path that does. A plugin never adopts,
      * takes over or removes a connection with this mark. A connection with

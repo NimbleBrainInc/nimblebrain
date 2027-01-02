@@ -57,7 +57,7 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   `users/<id>/connectors.json#plugins`, in install order, through `Runtime.getPluginRecords()`.
 - **A plugin-supplied server record is its owner's alone.** `Runtime.getConnectorCatalog(owner)`
   reads that owner's records (`installedServerRecords(owner)`) ahead of the connector list, the
-  first record naming a server in its install order supplying the `ServerDetail`. Every read
+  connection's supplier giving the `ServerDetail`. Every read
   about an installed connection (display, placements, hooks, admin tools, notifications, broker
   config, minted transport, in-band auth) names the connection's owner; a read with no owner
   is the connector list alone. Never build one owner's view from another's records.
@@ -76,12 +76,10 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   the owner's record chain (`serializePerWorkspace`, `serializePerPerson` in
   `src/workspace/serialize.ts`), and `WorkspaceStore`'s own mutators hold an inner one, so a
   connector, record, hook or member write never loses another.
-- **A connection runs on one plugin's settings, its supplier's**
-  ([`architecture/plugin-connections.md`](../../architecture/plugin-connections.md)). An update moves
-  only the connections its plugin supplies. When a supplier is removed, or drops the server, the
-  connection moves to the next plugin naming it (`handOver` in `src/tools/plugin-install.ts`).
-  Credentials go before new settings are stored; it signs in again
-  (`reconnectedConnectors`), or restarts if it needs none. A brokered one stays.
+- **A connection names the plugin that supplies its settings** (`suppliedBy`, read through
+  `supplierOf`), **and `supplyConnection` is the one place they follow a record**, for an update and
+  for a supplier that leaves. Read
+  [`architecture/plugin-connections.md`](../../architecture/plugin-connections.md) first.
 - **Existing installs are adopted at boot, before any connector starts** (`src/tools/plugin-adopt.ts`,
   called from `Runtime.start` through `adoptExistingInstalls`, under the owner's lifecycle lock). A
   connector qualifies only when it carries no `installedBy` and no `addedBy: "owner"`, carries

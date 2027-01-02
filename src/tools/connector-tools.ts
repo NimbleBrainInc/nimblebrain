@@ -27,6 +27,7 @@ import { brokeredRef } from "../connectors/runtime/brokered.ts";
 import { WORKSPACE_PRINCIPAL_ID } from "../connectors/runtime/connection.ts";
 import { sanitizePlacements } from "../connectors/runtime/defaults.ts";
 import { isLoopbackHostname, loopbackDial } from "../connectors/runtime/host-loopback.ts";
+import { transportOptionsFrom } from "../connectors/runtime/in-band-auth-errors.ts";
 import {
   InstanceOAuthClientRefusedError,
   isInstanceOAuthClientDeclared,
@@ -102,7 +103,8 @@ import {
   installPlugin,
   type PluginAct,
   type PluginInstallContext,
-  type Resupplied,
+  type Supplied,
+  type Supply,
   uninstallPlugin,
   updatePlugin,
 } from "./plugin-install.ts";
@@ -1848,10 +1850,10 @@ export function kernelConnectorOps(runtime: Runtime): ConnectorOps {
       if (!ws) return errResult(`Workspace "${owner.wsId}" not found.`);
       return handleInstallRemoteOAuth(ctxFor(owner.wsId), owner.wsId, ws, listing, opts);
     },
-    resupply: async (owner, listing, previous) =>
+    supply: async (owner, supply) =>
       owner.kind === "person"
         ? { reconnected: false }
-        : resupplyWorkspaceConnection(ctxFor(owner.wsId), owner.wsId, listing, previous),
+        : supplyConnection(ctxFor(owner.wsId), owner, supply),
     disconnect: async (owner, serverName) => {
       if (owner.kind === "person") return personal();
       const ws = await workspace(owner.wsId);
@@ -1903,10 +1905,7 @@ function pluginConnectorOps(ctx: ManageConnectorsContext, identity: UserIdentity
       if (admission) return admission;
       return handleInstallRemoteOAuth(ctx, owner.wsId, ws, listing, opts);
     },
-    resupply: async (owner, listing, previous) =>
-      owner.kind === "person"
-        ? resupplyIdentityConnection(ctx, owner.userId, listing)
-        : resupplyWorkspaceConnection(ctx, owner.wsId, listing, previous),
+    supply: (owner, supply) => supplyConnection(ctx, owner, supply),
     disconnect: async (owner, serverName) =>
       owner.kind === "person"
         ? handleUninstallIdentity(ctx, identity, serverName)
@@ -2133,8 +2132,9 @@ async function handleInstallIdentity(
   const store = new IdentityConnectorStore({ workDir: ctx.runtime.getWorkDir() });
   const existing = await store.get(callerId, serverName);
   if (existing) {
-    const moved = await reconfigureIdentityConnection(ctx, callerId, entry, action, existing, opts);
-    if (moved) return moved;
+    const owner: PluginOwner = { kind: "person", userId: callerId };
+    const supplied = await supplyInstalled(ctx, owner, entry, serverName, opts);
+    if (supplied) return supplied;
     return {
       content: textContent(
         `"${entry.name}" is already a personal connector. Connect it to authenticate.`,
@@ -2224,36 +2224,6 @@ async function identityConnectorRef(
   );
   delete (ref as { oauthScope?: "workspace" }).oauthScope;
   return ref;
-}
-
-/**
- * Move a personal connection to `entry`'s connection settings when they
- * differ (a plugin update whose server record changed): the row is rewritten
- * in place and the connection signed out, so credentials minted for the old
- * settings never reach the new ones. Null when not asked to, for a brokered
- * connection, or when nothing differs.
- */
-async function reconfigureIdentityConnection(
-  ctx: ManageConnectorsContext,
-  callerId: string,
-  entry: CatalogListing,
-  action: RemoteOAuthInstall,
-  existing: ConnectorRef,
-  opts: PluginConnectOptions,
-): Promise<ToolResult | null> {
-  // A brokered connection's endpoint is its broker's session, not the record's.
-  if (!opts.reconfigure || isBrokeredAuthKind(action.auth)) return null;
-  const candidate = await identityConnectorRef(ctx, callerId, entry, action, undefined);
-  if ("__err" in candidate) return errResult(candidate.__err);
-  const previousAction = remoteInstallOf(opts.previous);
-  const previous =
-    opts.previous && previousAction
-      ? await identityConnectorRef(ctx, callerId, opts.previous, previousAction, undefined)
-      : null;
-  const next = owedMove(existing, candidate, previous && !("__err" in previous) ? previous : null);
-  if (!next) return null;
-  await storeMovedIdentityRef(ctx, callerId, next);
-  return reconnectedResult(entry.name, next.serverName, { scope: "identity" });
 }
 
 /**
@@ -2589,16 +2559,9 @@ async function handleInstallRemoteOAuth(
 
   // Dedup (which self-heals an orphaned workspace.json entry) short-circuits
   // before any expensive wiring so a re-click doesn't burn a brokered session.
-  const moved = await reconfigureWorkspaceConnection(
-    ctx,
-    wsId,
-    ws,
-    entry,
-    action,
-    serverName,
-    opts,
-  );
-  if (moved) return moved;
+  const owner: PluginOwner = { kind: "workspace", wsId };
+  const supplied = await supplyInstalled(ctx, owner, entry, serverName, opts);
+  if (supplied) return supplied;
   const dupResult = await handleDuplicateInstall(ctx, wsId, ws, entry, action, serverName, trusted);
   if (dupResult) return dupResult;
 
@@ -3288,25 +3251,18 @@ export function installedProviderAuth(providerAuth: {
 
 /** How a plugin install connects one server (`ConnectorOps.connect`). */
 interface PluginConnectOptions {
-  /** The plugin's address, stamped on a connection this install creates (`ConnectorRef.installedBy`). */
+  /** The plugin's address, stamped on a connection this install creates. */
   installedBy?: string;
   /**
-   * The plugin supplies this server's record and is being updated: an
-   * existing connection is moved to the record's connection settings.
+   * The plugin supplies this server's record and is being updated: an existing
+   * connection is moved to what the record says now (`supplyConnection`).
    */
-  reconfigure?: boolean;
-  /**
-   * The server's listing as the plugin's current record projects it. When its
-   * settings differ from the update's, the move is owed even where the stored
-   * ref already matches (an update that stopped before its record), so a retry
-   * repeats the sign-out and reports it.
-   */
-  previous?: CatalogListing;
+  supply?: Supply;
 }
 
-/** The `installedBy` mark a plugin install puts on a connection it creates. */
-function provenance(opts: PluginConnectOptions): Pick<ConnectorRef, "installedBy"> {
-  return opts.installedBy ? { installedBy: opts.installedBy } : {};
+/** The marks a plugin install puts on a connection it creates: it made it, and supplies it. */
+function provenance(opts: PluginConnectOptions): Pick<ConnectorRef, "installedBy" | "suppliedBy"> {
+  return opts.installedBy ? { installedBy: opts.installedBy, suppliedBy: opts.installedBy } : {};
 }
 
 /** The ref fields that say how a connection is reached and signed in to. */
@@ -3319,251 +3275,308 @@ const CONNECTION_FIELDS = [
   "headlessAuthProbe",
 ] as const satisfies ReadonlyArray<keyof ConnectorRef>;
 
-/**
- * `existing` with `candidate`'s connection settings, or null when they are the
- * same. Everything else on the ref (its record sources, skills lock,
- * provenance) stays. Any change here needs a new sign-in: credentials were
- * minted for the endpoint, client and scopes they were granted against.
- */
-function reconnectedRef(existing: ConnectorRef, candidate: ConnectorRef): ConnectorRef | null {
+/** Whether two refs reach and sign in to different things, so one's sign-in is no good for the other. */
+function signInDiffers(a: ConnectorRef, b: ConnectorRef): boolean {
   const pick = (ref: ConnectorRef) =>
     Object.fromEntries(CONNECTION_FIELDS.map((k) => [k, ref[k] ?? null]));
-  if (canonicalJson(pick(existing)) === canonicalJson(pick(candidate))) return null;
-  const next: ConnectorRef = { ...existing };
-  for (const key of CONNECTION_FIELDS) {
-    if (candidate[key] === undefined) delete next[key];
-    else Object.assign(next, { [key]: candidate[key] });
-  }
-  return next;
+  return canonicalJson(pick(a)) !== canonicalJson(pick(b));
 }
 
 /**
- * The ref to move `existing` to, or null when no move is owed: the stored
- * settings differ from `candidate`'s, or the plugin's previous record
- * (`previous`, its projected ref) does, which a stopped update leaves behind
- * once it has stored the new settings.
+ * What a running connection takes from its server record besides what its ref
+ * stores: read when its source is built, so a change reaches it only through a
+ * new one. A minted credential's audience and scope, the rejection text, and
+ * whether a request without a token may be sent.
  */
-function owedMove(
-  existing: ConnectorRef,
-  candidate: ConnectorRef,
-  previous: ConnectorRef | null,
-): ConnectorRef | null {
-  const next = reconnectedRef(existing, candidate);
-  if (next) return next;
-  return previous && reconnectedRef(previous, candidate) ? { ...existing } : null;
+function sourceSettings(ref: ConnectorRef, server: ServerDetail | null | undefined): string {
+  const entry = (server && serverDetailToCatalogEntry(server)) || undefined;
+  const { catalogId: _, ...options } = transportOptionsFrom(ref, entry);
+  return canonicalJson({
+    options,
+    providerAuth: entry?.auth === "provider" ? (entry.providerAuth ?? null) : null,
+  });
 }
 
 /** `listing`'s remote install, when it validates as one. */
-function remoteInstallOf(listing: CatalogListing | undefined): RemoteOAuthInstall | null {
+function remoteInstallOf(listing: CatalogListing | null): RemoteOAuthInstall | null {
   if (listing?.install.kind !== "remote-oauth") return null;
   const validated = validateRemoteOAuthInstall(listing, listing.install);
   return "error" in validated ? null : validated.action;
 }
 
-function reconnectedResult(
-  name: string,
-  serverName: string,
-  owner: Record<string, unknown>,
-  warning?: string,
-): ToolResult {
-  return {
-    content: textContent(
-      `"${name}" now connects with its updated settings. Connect it again to sign in.${warning ? ` ${warning}` : ""}`,
-    ),
-    structuredContent: {
-      ok: true,
-      alreadyInstalled: true,
-      reconnected: true,
-      serverName,
-      ...owner,
-      ...(warning ? { warning } : {}),
-    },
-    isError: false,
-  };
-}
-
 /**
- * Move an installed workspace connection to `entry`'s connection settings
- * when they differ (a plugin update whose server record changed): the row is
- * rewritten in place and the connection drops its OAuth records and asks for
- * sign-in, as replacing its OAuth client does. Null when not asked to, when
- * nothing differs, or when the connection is not one this applies to: none
- * installed, or brokered (the broker owns its session's endpoint).
- */
-async function reconfigureWorkspaceConnection(
-  ctx: ManageConnectorsContext,
-  wsId: string,
-  ws: Workspace,
-  entry: CatalogListing,
-  action: RemoteOAuthInstall,
-  serverName: string,
-  opts: PluginConnectOptions,
-): Promise<ToolResult | null> {
-  if (!opts.reconfigure) return null;
-  const existing = ws.connectors.find((b) => matchesServerName(b, serverName));
-  if (!existing || brokeredRef(existing) || isBrokeredAuthKind(action.auth)) return null;
-  const wiring = await resolveInstallWiring(ctx, wsId, ws, entry, action);
-  if ("error" in wiring) return errResult(wiring.error);
-  const settingsOf = (a: RemoteOAuthInstall) =>
-    buildRemoteConnectorRef(a, serverName, undefined, undefined, wiring.staticOAuthClient);
-  const previousAction = remoteInstallOf(opts.previous);
-  const next = owedMove(
-    existing,
-    settingsOf(action),
-    previousAction ? settingsOf(previousAction) : null,
-  );
-  if (!next) return null;
-  await storeMovedWorkspaceRef(ctx, wsId, action, next);
-  const warning =
-    action.auth === "provider"
-      ? await startMovedWorkspaceSource(ctx, wsId, entry, action, next)
-      : undefined;
-  return reconnectedResult(entry.name, serverName, { scope: "workspace", wsId }, warning);
-}
-
-/**
- * `existing` moved to the settings `listing` projects, for the plugin whose
- * record supplies the connection from now on (`ConnectorOps.resupply`): the
- * ref to store, null when it has those settings already, or why they cannot
- * be applied. `workspaceClient` reads the workspace's own OAuth client; a
- * person has none.
+ * The ref a connection has on `server`'s record: `existing` with the record's
+ * connection settings. Null when a broker's session holds them instead, which
+ * stays as it is. `blocked` says the two sign in through different services,
+ * which no rewrite can bridge; `__err` that the record cannot be applied yet.
  *
  * A client the instance's operator declared is named without asking whether
  * the catalogs publish this URL now. Every sign-in asks that
- * (`resolveInstanceOAuthClient`), and while both plugins are listed at
+ * (`resolveInstanceOAuthClient`), and while two plugins are listed at
  * different URLs the answer is no, whichever URL is stored.
  */
-async function resuppliedRef(
+async function refOnRecord(
+  ctx: ManageConnectorsContext,
+  owner: PluginOwner,
   existing: ConnectorRef,
-  listing: CatalogListing,
-  workspaceClient:
-    | ((action: RemoteOAuthInstall) => Promise<OAuthClientConfig | { __err: string }>)
-    | null,
-): Promise<{ action: RemoteOAuthInstall; next: ConnectorRef | null } | { refused: string }> {
-  const action = remoteInstallOf(listing);
-  if (!action) return { refused: "its server record is not installable." };
+  listing: CatalogListing | null,
+  action: RemoteOAuthInstall | null,
+): Promise<{ ref: ConnectorRef | null } | { blocked: string } | { __err: string }> {
+  if (!listing || !action) return { __err: "its server record is not installable." };
   const broker = brokeredRef(existing)?.provider;
   if (broker || isBrokeredAuthKind(action.auth)) {
-    // A broker's session is its own endpoint and sign-in: one broker's stays,
-    // and no other kind of connection can be rewritten into it or from it.
     return broker === action.auth
-      ? { action, next: null }
-      : { refused: "they sign in through a different service." };
+      ? { ref: null }
+      : { blocked: "they sign in through a different service." };
   }
   let client: OAuthClientConfig | undefined;
   if (action.auth === "static") {
-    if (isInstanceOAuthClientDeclared(listing.id)) client = { instanceClient: listing.id };
-    else if (!workspaceClient)
-      return { refused: `"${listing.name}" has no instance OAuth client.` };
-    else {
-      const own = await workspaceClient(action);
-      if ("__err" in own) return { refused: own.__err };
-      client = own;
-    }
+    const own = await supplyClient(ctx, owner, listing, action);
+    if ("__err" in own) return own;
+    client = own;
   }
-  const candidate = buildRemoteConnectorRef(
+  const settings = buildRemoteConnectorRef(
     action,
     existing.serverName,
     undefined,
     undefined,
     client,
   );
-  return { action, next: reconnectedRef(existing, candidate) };
+  const ref: ConnectorRef = { ...existing };
+  for (const key of CONNECTION_FIELDS) {
+    if (settings[key] === undefined) delete ref[key];
+    else Object.assign(ref, { [key]: settings[key] });
+  }
+  return { ref };
 }
 
-/**
- * Move a workspace's connection to `listing`'s settings (`ConnectorOps.resupply`).
- *
- * A connection with no sign-in starts again when the two plugins' settings
- * differ, whatever the stored ref says: a minted connection's audience and
- * scope are in the plugin's record and never on the ref, and a retry of a
- * stopped removal finds the ref moved already and its source gone.
- */
-async function resupplyWorkspaceConnection(
+/** The OAuth client a static record signs in with: the instance's, else the workspace's own. */
+async function supplyClient(
   ctx: ManageConnectorsContext,
-  wsId: string,
+  owner: PluginOwner,
   listing: CatalogListing,
-  previous: CatalogListing | null,
-): Promise<Resupplied> {
-  const serverName = slugifyServerName(listing.id);
-  const ws = await ctx.runtime.getWorkspaceStore().get(wsId);
-  const existing = ws?.connectors.find((r) => matchesServerName(r, serverName));
-  if (!ws || !existing) return { reconnected: false };
-  const resupplied = await resuppliedRef(existing, listing, (action) =>
-    loadStaticOAuthClient(ctx, wsId, ws, listing, action),
-  );
-  if ("refused" in resupplied) return { reconnected: false, refused: resupplied.refused };
-  const { action, next } = resupplied;
-  if (next) await storeMovedWorkspaceRef(ctx, wsId, action, next);
-  if (action.auth !== "provider") return { reconnected: next !== null };
-  const was = remoteInstallOf(previous ?? undefined);
-  if (!next && canonicalJson(was) === canonicalJson(action)) return { reconnected: false };
-  return {
-    reconnected: false,
-    start: () => startMovedWorkspaceSource(ctx, wsId, listing, action, next ?? existing),
-  };
-}
-
-/** Move a person's connection to `listing`'s settings (`ConnectorOps.resupply`). */
-async function resupplyIdentityConnection(
-  ctx: ManageConnectorsContext,
-  userId: string,
-  listing: CatalogListing,
-): Promise<Resupplied> {
-  const store = new IdentityConnectorStore({ workDir: ctx.runtime.getWorkDir() });
-  const existing = await store.get(userId, slugifyServerName(listing.id));
-  if (!existing) return { reconnected: false };
-  const resupplied = await resuppliedRef(existing, listing, null);
-  if ("refused" in resupplied) return { reconnected: false, refused: resupplied.refused };
-  if (!resupplied.next) return { reconnected: false };
-  await storeMovedIdentityRef(ctx, userId, resupplied.next);
-  return { reconnected: true };
-}
-
-/**
- * Store a workspace connection's new settings, signed out. Credentials go
- * before the new settings are stored, so an interruption leaves old or new
- * settings with no credential, never new with old.
- */
-async function storeMovedWorkspaceRef(
-  ctx: ManageConnectorsContext,
-  wsId: string,
   action: RemoteOAuthInstall,
+): Promise<OAuthClientConfig | { __err: string }> {
+  if (isInstanceOAuthClientDeclared(listing.id)) return { instanceClient: listing.id };
+  if (owner.kind === "person") return { __err: `"${listing.name}" has no instance OAuth client.` };
+  const ws = await ctx.runtime.getWorkspaceStore().get(owner.wsId);
+  if (!ws) return { __err: `Workspace "${owner.wsId}" not found.` };
+  return loadStaticOAuthClient(ctx, owner.wsId, ws, listing, action);
+}
+
+/**
+ * Put an existing connection on a plugin's server record: the one place a
+ * connection's settings follow a record, for an update of the plugin that
+ * supplies it and for a plugin that takes over supplying it. The connection
+ * says from then on that this plugin supplies it.
+ *
+ * - Settings its sign-in depends on changed (`signInDiffers`): it is signed out
+ *   first, then the new settings are stored, so an interruption never leaves
+ *   new settings beside the old credentials.
+ * - Only what its source reads from the record changed (`sourceSettings`): the
+ *   source is built again and the sign-in stays, unless the record now requires
+ *   one and there is none.
+ *
+ * Either way a connection nobody signs in to starts again at once. The
+ * connector list must already answer with `server`: the ref names its supplier,
+ * and an update runs inside `withPendingServerRecords`.
+ */
+async function supplyConnection(
+  ctx: ManageConnectorsContext,
+  owner: PluginOwner,
+  supply: Supply,
+): Promise<Supplied> {
+  const { address, server, previous } = supply;
+  const serverName = slugifyServerName(server.name);
+  const existing = await storedConnector(ctx, owner, serverName);
+  if (!existing) return { reconnected: false };
+  const listing = projectServerDetailToCatalogListing(server);
+  const action = remoteInstallOf(listing);
+  const on = await refOnRecord(ctx, owner, existing, listing, action);
+  if ("__err" in on) return { reconnected: false, refused: on.__err };
+  if ("blocked" in on) return { reconnected: false, blocked: on.blocked };
+  const next: ConnectorRef = { ...(on.ref ?? existing), suppliedBy: address };
+
+  if (on.ref && signInDiffers(existing, next)) {
+    await signOutOnto(ctx, owner, next);
+    return startWithoutSignIn(ctx, owner, next, listing, action);
+  }
+  if (existing.suppliedBy !== address) await storeConnector(ctx, owner, next);
+  if (owner.kind === "workspace") {
+    await ctx.runtime.getLifecycle().adoptStoredRef(serverName, owner.wsId, next);
+  }
+  if (!on.ref || !previous) return { reconnected: false };
+  return supplyInPlace(ctx, owner, next, supply, previous);
+}
+
+/**
+ * The rest of `supplyConnection` where the stored settings are the record's
+ * already: what changed since `previous` and is not on the ref.
+ */
+async function supplyInPlace(
+  ctx: ManageConnectorsContext,
+  owner: PluginOwner,
+  ref: ConnectorRef,
+  { server }: Supply,
+  previous: ServerDetail,
+): Promise<Supplied> {
+  const listing = projectServerDetailToCatalogListing(server);
+  const action = remoteInstallOf(listing);
+  const was = projectServerDetailToCatalogListing(previous);
+  const before = await refOnRecord(ctx, owner, ref, was, remoteInstallOf(was));
+  // A stopped run of this already signed it out and stored these settings.
+  const moved = "ref" in before && !!before.ref && signInDiffers(before.ref, ref);
+  const restart = sourceSettings(ref, previous) !== sourceSettings(ref, server);
+  if (!moved && !restart) return { reconnected: false };
+  if (action?.auth === "provider") return startWithoutSignIn(ctx, owner, ref, listing, action);
+  const signedIn = await hasMcpOAuthTokens(recordsOwnerOf(owner), ref.serverName);
+  const rebuilt: Supplied = restart
+    ? await rebuildSource(ctx, owner, ref, server, signedIn)
+    : { reconnected: false };
+  return { ...rebuilt, reconnected: rebuilt.reconnected || (moved && !signedIn) };
+}
+
+/** Build a running connection's source again on settings its sign-in is still good for. */
+async function rebuildSource(
+  ctx: ManageConnectorsContext,
+  owner: PluginOwner,
+  ref: ConnectorRef,
+  server: ServerDetail,
+  signedIn: boolean,
+): Promise<Supplied> {
+  const lifecycle = ctx.runtime.getLifecycle();
+  const { serverName } = ref;
+  const needsSignIn =
+    transportOptionsFrom(ref, serverDetailToCatalogEntry(server) ?? undefined).requireCredential ===
+      true && !signedIn;
+  if (owner.kind === "person") {
+    const ran = await lifecycle.dropIdentityConnectorSource(owner.userId, serverName);
+    return { reconnected: ran && needsSignIn };
+  }
+  if (needsSignIn) {
+    const ran = ctx.runtime.getRegistryForWorkspace(owner.wsId).hasSource(serverName);
+    if (ran) await lifecycle.replaceConnectionRef(serverName, owner.wsId, ref);
+    return { reconnected: ran };
+  }
+  const warning = await lifecycle.rebuildConnectionSource(
+    serverName,
+    owner.wsId,
+    ctx.runtime.getWorkDir(),
+  );
+  return { reconnected: false, ...(warning ? { warning } : {}) };
+}
+
+/**
+ * Start a connection that carries its own credential, or say that one a person
+ * signs in to needs them to. A source still running goes first: a live one
+ * keeps its name.
+ */
+async function startWithoutSignIn(
+  ctx: ManageConnectorsContext,
+  owner: PluginOwner,
+  ref: ConnectorRef,
+  listing: CatalogListing | null,
+  action: RemoteOAuthInstall | null,
+): Promise<Supplied> {
+  if (owner.kind === "person" || action?.auth !== "provider" || !listing) {
+    return { reconnected: true };
+  }
+  const registry = ctx.runtime.getRegistryForWorkspace(owner.wsId);
+  await registry.removeSource(ref.serverName);
+  const warning = await eagerStartRemoteSource(ctx, ref, registry, owner.wsId, listing, action);
+  return { reconnected: false, ...(warning ? { warning } : {}) };
+}
+
+/** The credential-store owner of a plugin owner's connections. */
+function recordsOwnerOf(owner: PluginOwner): ConnectorOwner {
+  return owner.kind === "person"
+    ? { type: "user", userId: owner.userId }
+    : { type: "workspace", wsId: owner.wsId };
+}
+
+/** The owner's stored connector named `serverName`. */
+async function storedConnector(
+  ctx: ManageConnectorsContext,
+  owner: PluginOwner,
+  serverName: string,
+): Promise<ConnectorRef | null> {
+  if (owner.kind === "person") {
+    const store = new IdentityConnectorStore({ workDir: ctx.runtime.getWorkDir() });
+    return store.get(owner.userId, serverName);
+  }
+  const ws = await ctx.runtime.getWorkspaceStore().get(owner.wsId);
+  return ws?.connectors.find((r) => matchesServerName(r, serverName)) ?? null;
+}
+
+/** Store `ref` in place of the owner's connector of the same name. */
+async function storeConnector(
+  ctx: ManageConnectorsContext,
+  owner: PluginOwner,
+  ref: ConnectorRef,
+): Promise<void> {
+  if (owner.kind === "workspace") return putWorkspaceConnector(ctx, owner.wsId, ref);
+  await new IdentityConnectorStore({ workDir: ctx.runtime.getWorkDir() }).add(owner.userId, ref);
+}
+
+/** Sign a connection out, then store its new settings. */
+async function signOutOnto(
+  ctx: ManageConnectorsContext,
+  owner: PluginOwner,
   next: ConnectorRef,
 ): Promise<void> {
   const lifecycle = ctx.runtime.getLifecycle();
-  await lifecycle.replaceConnectionRef(next.serverName, wsId, next);
-  await putWorkspaceConnector(ctx, wsId, next);
-  if (!lifecycle.getInstance(next.serverName, wsId)) {
-    await lifecycle.seedInstance(next.serverName, action.url, next, undefined, wsId);
+  const { serverName } = next;
+  if (owner.kind === "person") {
+    const workDir = ctx.runtime.getWorkDir();
+    await lifecycle.signOutIdentityConnector(owner.userId, serverName, { workDir });
+    return storeConnector(ctx, owner, next);
+  }
+  await lifecycle.replaceConnectionRef(serverName, owner.wsId, next);
+  await storeConnector(ctx, owner, next);
+  if (lifecycle.getInstance(serverName, owner.wsId)) {
+    await lifecycle.adoptStoredRef(serverName, owner.wsId, next);
+  } else {
+    await lifecycle.seedInstance(serverName, next.url, next, undefined, owner.wsId);
   }
 }
 
 /**
- * Start a moved workspace connection that has no sign-in to wait for. A source
- * still running on the old settings goes first: a live one keeps its name.
+ * An update's half of connecting a server: put the connection it has on the
+ * new record (`PluginConnectOptions.supply`). Null to go on as installed: not
+ * an update, or nothing to say about it.
  */
-async function startMovedWorkspaceSource(
+async function supplyInstalled(
   ctx: ManageConnectorsContext,
-  wsId: string,
-  entry: CatalogListing,
-  action: RemoteOAuthInstall,
-  next: ConnectorRef,
-): Promise<string | undefined> {
-  const registry = ctx.runtime.getRegistryForWorkspace(wsId);
-  await registry.removeSource(next.serverName);
-  return eagerStartRemoteSource(ctx, next, registry, wsId, entry, action);
-}
-
-/** Store a personal connection's new settings, signed out first as a workspace's is. */
-async function storeMovedIdentityRef(
-  ctx: ManageConnectorsContext,
-  userId: string,
-  next: ConnectorRef,
-): Promise<void> {
-  const workDir = ctx.runtime.getWorkDir();
-  await ctx.runtime.getLifecycle().signOutIdentityConnector(userId, next.serverName, { workDir });
-  await new IdentityConnectorStore({ workDir }).add(userId, next);
+  owner: PluginOwner,
+  { name }: CatalogListing,
+  serverName: string,
+  opts: PluginConnectOptions,
+): Promise<ToolResult | null> {
+  if (!opts.supply) return null;
+  const supplied = await supplyConnection(ctx, owner, opts.supply);
+  if (supplied.refused) return errResult(supplied.refused);
+  const { reconnected, warning } = supplied;
+  if (!reconnected && !warning) return null;
+  const said = [
+    reconnected
+      ? `"${name}" now connects with its updated settings. Connect it again to sign in.`
+      : "",
+    warning ?? "",
+  ];
+  return {
+    content: textContent(said.filter(Boolean).join(" ")),
+    structuredContent: {
+      ok: true,
+      alreadyInstalled: true,
+      reconnected,
+      serverName,
+      ...(owner.kind === "person"
+        ? { scope: "identity" }
+        : { scope: "workspace", wsId: owner.wsId }),
+      ...(warning ? { warning } : {}),
+    },
+    isError: false,
+  };
 }
 
 /**

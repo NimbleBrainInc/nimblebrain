@@ -1540,6 +1540,63 @@ export class ConnectorLifecycleManager {
   }
 
   /**
+   * Take `ref` as the live instance's copy of what is stored, and read again
+   * which catalog entry it is the server of. For a connection whose supplying
+   * plugin or that plugin's record changed: its sign-in, state and source stay.
+   * An unreadable catalog keeps the last id.
+   */
+  async adoptStoredRef(serverName: string, wsId: string, ref: ConnectorRef): Promise<void> {
+    this.restoreConnectionRef(serverName, wsId, ref);
+    const catalogId = await catalogIdFor(ref, { kind: "workspace", wsId });
+    const instance = this.instances.get(`${serverName}|${wsId}`);
+    if (instance && catalogId) instance.catalogId = catalogId;
+  }
+
+  /**
+   * Build a running workspace connection's source again, with the credentials
+   * it has, so it takes what its catalog entry says now. Nothing to do when no
+   * source is registered: the next start reads the entry. Returns why it did not
+   * start; the source is then kept and retried like any failed start.
+   */
+  async rebuildConnectionSource(
+    serverName: string,
+    wsId: string,
+    workDir: string,
+  ): Promise<string | undefined> {
+    if (!this.workspaceRegistries().get(wsId)?.hasSource(serverName)) return undefined;
+    await this.teardownConnectionSource(serverName, wsId);
+    try {
+      await this.ensureSourceRegistered(serverName, wsId, workDir);
+      return undefined;
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      this.recordInstallStartFailure(serverName, wsId, error);
+      return error;
+    }
+  }
+
+  /**
+   * Stop a personal connection's source and keep its credentials, so its next
+   * use builds it again from what its catalog entry says now. Returns whether
+   * one was running.
+   */
+  async dropIdentityConnectorSource(userId: string, serverName: string): Promise<boolean> {
+    const registry = this.registriesByUser.get(userId);
+    if (!registry?.hasSource(serverName)) return false;
+    try {
+      await registry.getSource(serverName)?.stop();
+    } catch (err) {
+      log.warn(
+        `[lifecycle] identity source.stop() failed for ${userId}|${serverName}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+    await registry.removeSource(serverName);
+    return true;
+  }
+
+  /**
    * Stop and unwire the McpSource for one (connector, workspace-principal)
    * tuple. Stops `source.stop()` and removes the source from the
    * workspace registry.
@@ -1996,19 +2053,7 @@ export class ConnectorLifecycleManager {
     workDir: string,
     ref: ConnectorRef | undefined,
   ): Promise<void> {
-    const registry = this.registriesByUser.get(userId);
-    if (registry?.hasSource(serverName)) {
-      try {
-        await registry.getSource(serverName)?.stop();
-      } catch (err) {
-        log.warn(
-          `[lifecycle] identity source.stop() failed for ${userId}|${serverName}: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-      await registry.removeSource(serverName);
-    }
+    await this.dropIdentityConnectorSource(userId, serverName);
     await clearIdentityConnectorCredentials(workDir, userId, serverName, brokeredRef(ref));
   }
 

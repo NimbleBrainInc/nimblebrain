@@ -67,7 +67,6 @@ import type { CatalogPolicy } from "../config/catalogs.ts";
 import { projectServerDetailToCatalogListing } from "../connectors/catalog/projection.ts";
 import type { ServerDetail } from "../connectors/catalog/server-detail.ts";
 import type { CatalogListing } from "../connectors/catalog/types.ts";
-import { catalogIdFor } from "../connectors/runtime/in-band-auth-errors.ts";
 import { serverNameFromRef } from "../connectors/runtime/paths.ts";
 import type { ConnectorRef } from "../connectors/runtime/types.ts";
 import { IdentityConnectorStore } from "../identity/connector-store.ts";
@@ -82,10 +81,12 @@ import { recordGrantedIn } from "../plugins/installed/grants.ts";
 import {
   boundConnectorOf,
   connectionOf,
+  connectorFor,
   type InstalledPluginRecord,
   type InstalledPluginSkill,
   isUpdate,
   type PluginOwner,
+  supplierOf,
 } from "../plugins/installed/record.ts";
 import { textContent } from "../run/content-helpers.ts";
 import type { ToolResult } from "../run/types.ts";
@@ -109,43 +110,44 @@ export interface ConnectorOps {
   existing(owner: PluginOwner, serverName: string): Promise<ConnectorRef | null>;
   /**
    * Connect one server from its record's projection, marking a new connection
-   * `installedBy`; `alreadyInstalled` when it was connected. With
-   * `reconfigure`, an existing connection is moved to the projection's
-   * connection settings (`reconnected` when it was); `previous` is the
-   * server's listing as the plugin's current record projects it.
+   * `installedBy`; `alreadyInstalled` when it was connected. With `supply`, an
+   * existing connection is put on that record (`reconnected` when it has to be
+   * signed in to again).
    */
   connect(
     owner: PluginOwner,
     listing: CatalogListing,
-    opts: { installedBy: string; reconfigure: boolean; previous?: CatalogListing },
+    opts: { installedBy: string; supply?: Supply },
   ): Promise<ToolResult>;
   /**
-   * Move the owner's existing connection to the settings `listing` projects,
-   * for the plugin whose record now supplies it. Creates nothing and asks no
-   * install permission: the server is connected and its plugin installed.
-   * `previous` is the server's listing as the outgoing record projects it.
+   * Put the owner's existing connection on `supply`'s record, for the plugin
+   * that supplies it from now on. Creates nothing and asks no install
+   * permission: the server is connected and its plugin installed.
    */
-  resupply(
-    owner: PluginOwner,
-    listing: CatalogListing,
-    previous: CatalogListing | null,
-  ): Promise<Resupplied>;
+  supply(owner: PluginOwner, supply: Supply): Promise<Supplied>;
   /** Remove one connection, as the connector's own uninstall does. */
   disconnect(owner: PluginOwner, serverName: string): Promise<ToolResult>;
 }
 
-/** What moving a connection to another plugin's settings did. */
-export interface Resupplied {
-  /** Its settings changed and its sign-in is gone, so a person signs in again. */
+/** A plugin's server record, to put an existing connection on. */
+export interface Supply {
+  /** The plugin. */
+  address: string;
+  server: ServerDetail;
+  /** The record the connection is on until now, when one is known. */
+  previous?: ServerDetail;
+}
+
+/** What putting a connection on a record did. */
+export interface Supplied {
+  /** Its sign-in is gone, or no longer enough, so a person signs in again. */
   reconnected: boolean;
-  /** Why the settings could not be applied; the connection is as it was. */
+  /** Why the record could not be applied; the connection is as it was. */
   refused?: string;
-  /**
-   * Start a connection nobody signs in to on its new settings, returning a
-   * warning when it does not start. Run once the outgoing record is gone: until
-   * then the connector list still answers with that record.
-   */
-  start?: () => Promise<string | undefined>;
+  /** As `refused`, where no setup would change it: a broker holds one side. */
+  blocked?: string;
+  /** Why it did not start again. */
+  warning?: string;
 }
 
 export interface PluginInstallContext {
@@ -173,18 +175,10 @@ function ownerFields(owner: PluginOwner): Record<string, unknown> {
  * Re-derive live workspace connector UI placements after a plugin record
  * changes, so `instance.ui`, `PlacementRegistry`, and open web shells
  * (`placements.changed`) reflect the new record immediately without a restart.
- * The catalog id usage is recorded under follows it too: a connection kept
- * across two spellings of its server's name now belongs to the other one.
  */
 async function reconcileWorkspaceUi(runtime: Runtime, owner: PluginOwner): Promise<void> {
   if (owner.kind !== "workspace") return;
   try {
-    for (const instance of runtime.getLifecycle().getInstances()) {
-      if (instance.wsId !== owner.wsId || !instance.ref?.installedBy) continue;
-      // None also means the catalog could not be read, so the last id stays.
-      const catalogId = await catalogIdFor(instance.ref, owner);
-      if (catalogId) instance.catalogId = catalogId;
-    }
     await runtime.reconcileCatalogUi(owner.wsId);
   } catch (err) {
     log.warn("[plugins] workspace UI reconcile failed", {
@@ -271,36 +265,28 @@ async function connectAll(
   address: string,
   contents: PluginContents,
   records: InstalledPluginRecord[],
-  reconfigure: (name: string) => { reconfigure: boolean; previous?: CatalogListing } = () => ({
-    reconfigure: false,
-  }),
+  supplyOf: (server: ServerDetail) => Promise<Supply | undefined> = async () => undefined,
 ): Promise<{ connected: Connected[] } | ToolResult> {
-  const listings: Array<{ listing: CatalogListing; name: string }> = [];
+  const listings: Array<{ listing: CatalogListing; server: ServerDetail }> = [];
   for (const server of contents.servers) {
     const listing = projectServerDetailToCatalogListing(server.detail);
     if (!listing)
       return err("INVALID", `${address}: its server "${server.key}" is not installable`);
     const why = await conflict(ctx, owner, address, records, listing);
     if (why) return err("SERVER_CONFLICT", `${address} cannot be installed: ${why}.`);
-    listings.push({ listing, name: server.name });
+    listings.push({ listing, server: server.detail });
   }
   const pending = contents.servers.map((s) => ({ address, detail: s.detail }));
   return ctx.runtime.withPendingServerRecords(owner, pending, async () => {
     const connected: Connected[] = [];
-    for (const { listing, name } of listings) {
+    for (const { listing, server } of listings) {
+      const supply = await supplyOf(server);
       const result = await ctx.ops.connect(owner, listing, {
         installedBy: address,
-        ...reconfigure(name),
+        ...(supply ? { supply } : {}),
       });
       if (result.isError) return result;
-      const sc = (result.structuredContent ?? {}) as Record<string, unknown>;
-      connected.push({
-        serverName: String(sc.serverName ?? connectionOf({ name: listing.id })),
-        alreadyInstalled: sc.alreadyInstalled === true,
-        reconnected: sc.reconnected === true,
-        ...(typeof sc.warning === "string" ? { warning: sc.warning } : {}),
-        ...(typeof sc.notice === "string" ? { notice: sc.notice } : {}),
-      });
+      connected.push(connectedBy(result, connectionOf({ name: listing.id })));
     }
     return { connected };
   });
@@ -314,6 +300,18 @@ interface Connected {
   warning?: string;
   /** The connector's own words about what is now happening (its `on_ready`). */
   notice?: string;
+}
+
+/** What connecting `serverName` reported. */
+function connectedBy(result: ToolResult, serverName: string): Connected {
+  const sc = (result.structuredContent ?? {}) as Record<string, unknown>;
+  return {
+    serverName: String(sc.serverName ?? serverName),
+    alreadyInstalled: sc.alreadyInstalled === true,
+    reconnected: sc.reconnected === true,
+    ...(typeof sc.warning === "string" ? { warning: sc.warning } : {}),
+    ...(typeof sc.notice === "string" ? { notice: sc.notice } : {}),
+  };
 }
 
 const lifecycles = keyedChain();
@@ -542,63 +540,39 @@ function installedResult(
   };
 }
 
-/** What handing connections over did, and what is left to do once the record is gone. */
-interface HandOver {
-  /** The connections that moved to new settings and need a new sign-in. */
-  reconnected: string[];
-  /** Start what moved and needs no sign-in, and give every warning, joined. */
-  finish: () => Promise<string>;
-}
-
 /**
- * `record`'s connector for connection `serverName`. By connection, as every
- * comparison between records is: two registry names can share one.
+ * What the next plugin to supply connection `ref` puts it on once `record` no
+ * longer names it, or null when nobody has to: `record` does not supply it, no
+ * other plugin names it, or no plugin created it, which makes it its owner's.
  */
-function connectorFor(
+function nextSupply(
+  ref: ConnectorRef | null,
   record: InstalledPluginRecord,
-  serverName: string,
-): InstalledPluginRecord["connectors"][number] | undefined {
-  return record.connectors.find((c) => connectionOf(c) === serverName);
-}
-
-/** Whether one of `records` uses connection `serverName`. */
-function usesConnection(records: readonly InstalledPluginRecord[], serverName: string): boolean {
-  return records.some((r) => connectorFor(r, serverName) !== undefined);
-}
-
-/**
- * The next plugin to supply the connection to server `name` once `record` no
- * longer does, with its server record; null when `record` did not supply it,
- * no other plugin names it, or no plugin created it (`createdBy`), which makes
- * it its owner's.
- */
-function nextSupplier(
-  record: InstalledPluginRecord,
-  name: string,
   records: InstalledPluginRecord[],
-  createdBy: string | undefined,
-): { address: string; server: ServerDetail } | null {
-  if (!createdBy) return null;
-  const naming = records.flatMap((r) => {
-    const server = connectorFor(r, connectionOf({ name }))?.server;
-    return server ? [{ address: r.address, server }] : [];
-  });
-  const supplied = naming[0]?.address === record.address || createdBy === record.address;
-  return (supplied && naming.find((n) => n.address !== record.address)) || null;
+): Supply | null {
+  if (!ref?.installedBy || supplierOf(ref, records) !== record) return null;
+  const next = records.find((r) => r !== record && connectorFor(r, ref.serverName));
+  const server = next && connectorFor(next, ref.serverName)?.server;
+  if (!server) return null;
+  const previous = connectorFor(record, ref.serverName)?.server;
+  return { address: next.address, server, ...(previous ? { previous } : {}) };
+}
+
+/** What handing connections over did. */
+interface HandOver {
+  /** The connections a person has to sign in to again. */
+  reconnected: string[];
+  warnings: string[];
 }
 
 /**
- * Before `record` stops naming the servers `names`, move each connection it
- * supplied to the settings of the next plugin that names it, in install order
- * (ADR-0077, *Several catalogs side by side*). It supplied a connection when
- * it is the first record naming it, or the plugin that created it: a plugin
- * installed earlier can come to name a server later, by an update that leaves
- * the connection alone.
+ * Before `record` stops naming the servers `names`, put each connection it
+ * supplies on the next plugin that names it, in install order (ADR-0077,
+ * *Several catalogs side by side*). The connection names its new supplier from
+ * then on, so a stopped run that is run again finds nothing left to hand over.
  *
- * Run before the record changes, so a stopped run does it again; a connection
- * already at the next plugin's settings is left signed in. Settings that
- * cannot be applied never stop the removal: the connection stays as it was,
- * and the warning says how to fix it.
+ * A record that cannot be applied never stops the removal: the connection stays
+ * as it was, and the warning says how to fix it.
  */
 async function handOver(
   ctx: PluginInstallContext,
@@ -607,46 +581,46 @@ async function handOver(
   names: string[],
   records: InstalledPluginRecord[],
 ): Promise<HandOver> {
-  const reconnected: string[] = [];
-  const warnings: string[] = [];
-  const starts: Array<() => Promise<string | undefined>> = [];
-  for (const { name, server } of record.connectors.filter((c) => names.includes(c.name))) {
+  const out: HandOver = { reconnected: [], warnings: [] };
+  for (const name of names) {
     const serverName = connectionOf({ name });
-    const createdBy = (await ctx.ops.existing(owner, serverName))?.installedBy;
-    const next = nextSupplier(record, name, records, createdBy);
+    const ref = await ctx.ops.existing(owner, serverName);
+    const next = nextSupply(ref, record, records);
     if (!next) continue;
-    const listing = projectServerDetailToCatalogListing(next.server);
-    const previous = projectServerDetailToCatalogListing(server);
-    const moved: Resupplied = listing
-      ? await ctx.ops.resupply(owner, listing, previous)
-      : { reconnected: false, refused: "its server record is not installable." };
-    if (moved.reconnected) reconnected.push(serverName);
-    if (moved.start) starts.push(moved.start);
-    if (moved.refused) {
-      // Logged too: a removal the required reconcile makes has nobody to read its result.
-      log.warn("[plugins] a shared connection keeps the removed plugin's settings", {
-        ...ownerFields(owner),
-        ...(owner.kind === "person" ? { userId: owner.userId } : {}),
-        serverName,
-        from: record.address,
-        to: next.address,
-        reason: moved.refused,
-      });
-      warnings.push(
-        `${serverName} keeps the settings ${record.address} gave it, because those of ${next.address} could not be applied: ${moved.refused} Remove ${next.address} and install it again to use its settings.`,
-      );
+    const supplied = await ctx.ops.supply(owner, next);
+    if (supplied.reconnected) out.reconnected.push(serverName);
+    if (supplied.warning) out.warnings.push(supplied.warning);
+    const reason = supplied.refused ?? supplied.blocked;
+    if (reason) {
+      out.warnings.push(keepsSettings(owner, serverName, record.address, next.address, reason));
     }
   }
-  return {
-    reconnected,
-    finish: async () => {
-      for (const start of starts) {
-        const warning = await start();
-        if (warning) warnings.push(warning);
-      }
-      return warnings.join(" ");
-    },
-  };
+  return out;
+}
+
+/** Say that a connection stays on the removed plugin's settings, and log it. */
+function keepsSettings(
+  owner: PluginOwner,
+  serverName: string,
+  from: string,
+  to: string,
+  reason: string,
+): string {
+  // Logged too: a removal the required reconcile makes has nobody to read its result.
+  log.warn("[plugins] a shared connection keeps the removed plugin's settings", {
+    ...ownerFields(owner),
+    ...(owner.kind === "person" ? { userId: owner.userId } : {}),
+    serverName,
+    from,
+    to,
+    reason,
+  });
+  return `${serverName} keeps the settings ${from} gave it, because those of ${to} could not be applied: ${reason} Remove ${to} and install it again to use its settings.`;
+}
+
+/** Whether one of `records` uses connection `serverName`. */
+function usesConnection(records: readonly InstalledPluginRecord[], serverName: string): boolean {
+  return records.some((r) => connectorFor(r, serverName) !== undefined);
 }
 
 /** Remove one connection this record lists unless `others` name it; reports what happened. */
@@ -747,7 +721,7 @@ async function uninstallPluginNow(
   const released = await releaseConnections(ctx, owner, names, others);
   if ("isError" in released) return released;
   await store.remove(owner, address);
-  const warning = await handed.finish();
+  const warning = handed.warnings.join(" ");
   await reconcileWorkspaceUi(ctx.runtime, owner);
 
   const parts = [`Uninstalled ${address}.`, ...released.reports.map(reportText)];
@@ -818,18 +792,16 @@ async function updatePluginNow(
   const { contents, digest } = fetched;
   const others = records.filter((r) => r !== record);
 
-  // A server's record is its first supplier's in install order: this plugin
-  // moves a connection only where that is itself (or nobody yet). Its current
-  // record says what the connection was set up from until the new one lands.
-  const suppliesIt = (name: string) => {
-    const serverName = connectionOf({ name });
-    const supplier = records.find((r) => connectorFor(r, serverName));
-    if (supplier && supplier !== record) return { reconfigure: false };
-    const was = connectorFor(record, serverName);
-    const previous = was ? projectServerDetailToCatalogListing(was.server) : null;
-    return { reconfigure: true, ...(previous ? { previous } : {}) };
+  // This plugin moves a connection only where it supplies it, or nobody does yet.
+  const supplyOf = async (server: ServerDetail): Promise<Supply | undefined> => {
+    const serverName = connectionOf(server);
+    const ref = await ctx.ops.existing(owner, serverName);
+    const supplier = ref && supplierOf(ref, records);
+    if (supplier && supplier !== record) return undefined;
+    const previous = connectorFor(record, serverName)?.server;
+    return { address, server, ...(previous ? { previous } : {}) };
   };
-  const connected = await connectAll(ctx, owner, address, contents, records, suppliesIt);
+  const connected = await connectAll(ctx, owner, address, contents, records, supplyOf);
   if ("isError" in connected) return connected;
   const dropped = record.connectors
     .map((c) => c.name)
@@ -837,6 +809,7 @@ async function updatePluginNow(
   // An update ends no grant (ADR-0069), and the release ends a dropped connection's.
   if (contents.servers.length === 0) await carryGrantsToAddress(ctx.runtime, owner, record);
   const handed = await handOver(ctx, owner, record, dropped, records);
+  handed.warnings.push(...connected.connected.flatMap((c) => c.warning ?? []));
   removeSkills(ctx.runtime, owner, record);
   const released = await releaseConnections(ctx, owner, dropped, others);
   if ("isError" in released) return released;
@@ -849,7 +822,7 @@ async function updatePluginNow(
       required: requiredFor(ctx.runtime, owner, entry),
     }),
   );
-  const warning = await handed.finish();
+  const warning = handed.warnings.join(" ");
   const reconnected = [
     ...connected.connected.filter((c) => c.reconnected).map((c) => c.serverName),
     ...handed.reconnected,
