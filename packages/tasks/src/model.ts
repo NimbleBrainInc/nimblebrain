@@ -146,14 +146,7 @@ export interface TaskDef extends DefinitionFields {
 
 /** How a run ended, in the stored vocabulary execution and label are derived from. */
 export type RunStatus =
-  | "queued"
-  | "running"
-  | "success"
-  | "degraded"
-  | "failure"
-  | "timeout"
-  | "cancelled"
-  | "skipped";
+  "queued" | "running" | "success" | "degraded" | "failure" | "timeout" | "cancelled" | "skipped";
 
 export type Trigger = "scheduled" | "manual" | "event";
 

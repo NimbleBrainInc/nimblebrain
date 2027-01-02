@@ -13,6 +13,7 @@
 - Signing out of a connector, removing it or changing its settings while it is still starting holds: the start no longer finishes and brings it back.
 - The skills of a plugin of your own load only in workspaces where you turned the plugin on. Those bound to none of its servers loaded in every workspace you are in ([docs](https://docs.nimblebrain.ai/using/personal-connectors/#plugins-that-bring-only-skills)).
 - Leaving a workspace, or being removed from it, turns your own connectors and plugins off there, so coming back turns nothing on by itself.
+- **Remove** works on a plugin that shares a connection with another plugin: the plugin goes, and the connection stays for the other one ([docs](https://docs.nimblebrain.ai/using/connectors/#sign-out-and-remove)).
 
 ## [0.106.0] - 2026-12-31
 

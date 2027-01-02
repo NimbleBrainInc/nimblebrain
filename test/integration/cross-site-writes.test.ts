@@ -136,9 +136,7 @@ afterAll(async () => {
 
 /** Where a browser request came from, as the browser labels it. */
 type Source =
-  | { site: "same-site" | "cross-site"; origin: string }
-  | { site: "same-origin" }
-  | { site: "none" };
+  { site: "same-site" | "cross-site"; origin: string } | { site: "same-origin" } | { site: "none" };
 
 const SAME_ORIGIN: Source = { site: "same-origin" };
 const FOREIGN_SOURCES: Source[] = [

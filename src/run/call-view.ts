@@ -89,8 +89,7 @@ export function declaredLayouts(meta: Meta): string[] | undefined {
  * the result names one.
  */
 export type CallView =
-  | { kind: "layout"; uris: readonly string[]; surfaceId?: string }
-  | { kind: "app"; uri: string };
+  { kind: "layout"; uris: readonly string[]; surfaceId?: string } | { kind: "app"; uri: string };
 
 const SURFACE_KEY = "structuredContentSurfaceId";
 

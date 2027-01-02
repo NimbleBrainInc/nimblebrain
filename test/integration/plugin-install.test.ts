@@ -31,6 +31,7 @@ import { log } from "../../src/observability/log.ts";
 import type { PluginsListOutput } from "../../src/platform/schemas/plugins.ts";
 import type { ToolResult } from "../../src/run/types.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { readConnectorSkillCandidates } from "../../src/skills/connector-skill-store.ts";
 import { createManageConnectorsTool } from "../../src/tools/connector-tools.ts";
 import { registerCredentialProvider } from "../../src/tools/credential-provider.ts";
 import { McpOAuthRecords, setMcpOAuthAuthLost } from "../../src/tools/mcp-oauth-records.ts";
@@ -554,6 +555,213 @@ describe("plugin install", () => {
     ws = await workspace(rt, wsId);
     expect(ws.connectors).toEqual([]);
     expect(existsSync(wikiSkill)).toBe(false);
+  }, 30_000);
+
+  test("a person's two plugins share one connection; uninstalling one by address keeps it signed in and on", async () => {
+    writeListing([
+      publish("notion", pluginZip({ name: "notion", servers: { notion: NOTION } })),
+      publish("wiki", pluginZip({ name: "wiki", servers: { docs: NOTION } })),
+    ]);
+    const { rt, wsId, call } = await boot();
+    const scope = "identity";
+    await call({ action: "install", address: "notion@test", scope, wsId });
+    await call({ action: "install", address: "wiki@test", scope, wsId });
+    const tokens = new McpOAuthRecords({
+      owner: { type: "user", userId: ADMIN.id },
+      serverName: NOTION_SERVER,
+    });
+    await tokens.write("tokens", { access_token: "kept" });
+
+    const byName = await call({ action: "uninstall", serverName: NOTION_SERVER, scope });
+    expect(byName.structuredContent).toMatchObject({ error: "SHARED_CONNECTOR" });
+    const removed = await call({ action: "uninstall", address: "notion@test", scope });
+    expect(removed.structuredContent).toMatchObject({ keptConnectors: [NOTION_SERVER] });
+
+    const store = new IdentityConnectorStore({ workDir });
+    expect((await store.list(ADMIN.id)).map((c) => c.serverName)).toEqual([NOTION_SERVER]);
+    expect((await store.listPlugins(ADMIN.id)).map((p) => p.address)).toEqual(["wiki@test"]);
+    expect(await tokens.has("tokens")).toBe(true);
+    expect(await rt.getPermissionStore().getConnectorGrants(ADMIN.id, NOTION_SERVER)).toEqual([
+      wsId,
+    ]);
+  }, 30_000);
+
+  for (const owner of ["workspace", "identity"] as const) {
+    test(`${owner}: of two overlapping removals, the second takes no connection it said would stay`, async () => {
+      const LINEAR = { ...NOTION, name: "app.linear/mcp", url: "https://mcp.linear.test/mcp" };
+      writeListing([
+        publish("suite", pluginZip({ name: "suite", servers: { n: NOTION, l: LINEAR } })),
+        publish(
+          "wiki",
+          pluginZip({ name: "wiki", servers: { n: NOTION }, skills: { a: skillMd("a") } }),
+        ),
+      ]);
+      const { rt, wsId, call } = await boot();
+      const scope = owner === "identity" ? { scope: "identity" } : {};
+      for (const address of ["suite@test", "wiki@test"]) {
+        expect((await call({ action: "install", address, ...scope })).isError).toBe(false);
+      }
+      const tokens = new McpOAuthRecords({
+        owner:
+          owner === "workspace" ? { type: "workspace", wsId } : { type: "user", userId: ADMIN.id },
+        serverName: NOTION_SERVER,
+      });
+      await tokens.write("tokens", { access_token: "kept" });
+      const home = owner === "workspace" ? join("workspaces", wsId) : join("users", ADMIN.id);
+      const skill = join(workDir, home, "plugin-skills", "wiki@test", "a.md");
+      expect(existsSync(skill)).toBe(true);
+
+      // The first removal is held just before its record goes.
+      let reached!: () => void;
+      let release!: () => void;
+      const held = new Promise<void>((r) => {
+        reached = r;
+      });
+      const gate = new Promise<void>((r) => {
+        release = r;
+      });
+      const records = rt.getPluginRecords();
+      const original = records.remove;
+      records.remove = async (...args) => {
+        reached();
+        await gate;
+        return original(...args);
+      };
+      const remove = (address: string, confirmedConnectors: string[]) =>
+        call({ action: "uninstall", address, confirmedConnectors, ...scope });
+      const first = remove("suite@test", [LINEAR_SERVER]);
+      await held;
+      // Confirmed while both are installed, so it was told the connection stays.
+      const second = remove("wiki@test", []);
+      release();
+      expect((await first).structuredContent).toMatchObject({ keptConnectors: [NOTION_SERVER] });
+      records.remove = original;
+
+      const refused = await second;
+      expect(refused.isError).toBe(true);
+      expect(refused.structuredContent).toMatchObject({ error: "REMOVAL_CHANGED" });
+      const installed = async () =>
+        owner === "workspace"
+          ? await workspace(rt, wsId).then((ws) => [ws.connectors, ws.plugins ?? []] as const)
+          : await Promise.all([
+              new IdentityConnectorStore({ workDir }).list(ADMIN.id),
+              new IdentityConnectorStore({ workDir }).listPlugins(ADMIN.id),
+            ]);
+      const [connectors, plugins] = await installed();
+      expect(connectors.map((c) => c.serverName)).toEqual([NOTION_SERVER]);
+      expect(plugins.map((p) => [p.address, p.skills.length])).toEqual([["wiki@test", 1]]);
+      expect(await tokens.has("tokens")).toBe(true);
+      expect(existsSync(skill)).toBe(true);
+
+      // Told that it goes, the removal takes it.
+      const again = await remove("wiki@test", [NOTION_SERVER]);
+      expect(again.structuredContent).toMatchObject({ removedConnectors: [NOTION_SERVER] });
+      expect(await tokens.has("tokens")).toBe(false);
+      expect(existsSync(skill)).toBe(false);
+    }, 30_000);
+
+    for (const [goes, stays, gone] of [
+      ["new", "old", false],
+      ["old", "new", false],
+      ["new", "old", true],
+    ] as const) {
+      test(`${owner}: two plugins bind one skill name to a shared connection; removing ${goes} leaves ${stays}'s${gone ? ", from its cached artifact" : ""}`, async () => {
+        const plugin = (name: string) =>
+          publish(
+            name,
+            pluginZip({
+              name,
+              servers: { main: NOTION },
+              skills: { guide: skillMd("guide", { server: "main", body: `From ${name}.` }) },
+            }),
+          );
+        writeListing([plugin("old"), plugin("new")]);
+        const { rt, wsId, call } = await boot();
+        const scope = owner === "identity" ? { scope: "identity" } : {};
+        for (const address of ["old@test", "new@test"]) {
+          expect((await call({ action: "install", address, ...scope })).isError).toBe(false);
+        }
+        const home = owner === "workspace" ? join("workspaces", wsId) : join("users", ADMIN.id);
+        // What a run loads as the connection's guidance.
+        const guides = () =>
+          readConnectorSkillCandidates(join(workDir, home, "connector-skills")).map((s) =>
+            s.body.trim(),
+          );
+        expect(guides()).toEqual(["From new."]);
+        if (gone) {
+          // No listing names either plugin, and neither artifact can be fetched:
+          // only the copy cached at the installed digest is left.
+          writeListing([]);
+          await rt.getCatalogListings().refresh();
+          objects.clear();
+        }
+
+        const remove = (name: string) =>
+          call({ action: "uninstall", address: `${name}@test`, ...scope });
+        expect((await remove(goes)).structuredContent).toMatchObject({
+          keptConnectors: [NOTION_SERVER],
+        });
+        expect(guides()).toEqual([`From ${stays}.`]);
+        // It is the remaining plugin's own, so it goes with that plugin.
+        expect((await remove(stays)).isError).toBe(false);
+        expect(guides()).toEqual([]);
+      }, 30_000);
+    }
+  }
+
+  test("confirmedConnectors that is not a list of names is refused", async () => {
+    writeListing([publish("notion", notionPlugin())]);
+    const { rt, wsId, call } = await boot();
+    await call({ action: "install", address: "notion@test" });
+    const bad = { action: "uninstall", address: "notion@test", confirmedConnectors: "notion" };
+    expect((await call(bad)).isError).toBe(true);
+    expect((await workspace(rt, wsId)).plugins).toHaveLength(1);
+  }, 30_000);
+
+  test("two registry names that make one connection share it; uninstalling one plugin keeps it", async () => {
+    const plugin = (name: string, server: string) =>
+      publish(name, pluginZip({ name, servers: { main: { ...NOTION, name: server } } }));
+    writeListing([plugin("old", "com.acme/git-hub")]);
+    const { rt, wsId, call } = await boot();
+    expect((await call({ action: "install", address: "old@test" })).isError).toBe(false);
+    // One listing can't hold both names, so the second replaces the first.
+    writeListing([plugin("new", "com.acme/git_hub")]);
+    await rt.getCatalogListings().refresh();
+    expect((await call({ action: "install", address: "new@test" })).isError).toBe(false);
+
+    const removed = await call({ action: "uninstall", address: "old@test" });
+    expect(removed.structuredContent).toMatchObject({
+      removedConnectors: [],
+      keptConnectors: ["com-acme-git-hub"],
+    });
+    const ws = await workspace(rt, wsId);
+    expect(ws.connectors.map((c) => c.serverName)).toEqual(["com-acme-git-hub"]);
+    expect(ws.plugins?.map((p) => p.address)).toEqual(["new@test"]);
+  }, 30_000);
+
+  test("an update that only respells its server's name keeps the connection and its sign-in", async () => {
+    const plugin = (server: string) =>
+      publish("hub", pluginZip({ name: "hub", servers: { main: { ...NOTION, name: server } } }));
+    writeListing([plugin("com.acme/git-hub")]);
+    const { rt, wsId, call } = await boot();
+    expect((await call({ action: "install", address: "hub@test" })).isError).toBe(false);
+    const tokens = new McpOAuthRecords({
+      owner: { type: "workspace", wsId },
+      serverName: "com-acme-git-hub",
+    });
+    await tokens.write("tokens", { access_token: "kept" });
+
+    writeListing([plugin("com.acme/git_hub")]);
+    await rt.getCatalogListings().refresh();
+    const updated = await call({ action: "update_plugin", address: "hub@test" });
+    expect(updated.structuredContent).toMatchObject({
+      updated: true,
+      removedConnectors: [],
+      reconnectedConnectors: [],
+    });
+    const ws = await workspace(rt, wsId);
+    expect(ws.connectors.map((c) => c.serverName)).toEqual(["com-acme-git-hub"]);
+    expect(await tokens.has("tokens")).toBe(true);
   }, 30_000);
 
   test("update replaces what the plugin owns when its digest moves, and only then", async () => {

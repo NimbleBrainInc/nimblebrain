@@ -95,8 +95,7 @@ export type OutputSchema = TSchema & { type: "object" };
 
 /** What the handler of a tool declaring output schema `O` returns. */
 export type TypedToolResult<O extends OutputSchema> =
-  | ToolSuccessResult<Static<O>>
-  | ToolErrorResult;
+  ToolSuccessResult<Static<O>> | ToolErrorResult;
 
 /**
  * An {@link InProcessTool} whose handler reads the static type of its TypeBox

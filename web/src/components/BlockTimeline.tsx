@@ -74,8 +74,7 @@ function isArtifactUri(uri: string): boolean {
 
 /** One row inside an `activity` segment's chip body. */
 type ActivityRow =
-  | { kind: "reasoning"; text: string }
-  | { kind: "tool"; name: string; calls: ToolCallDisplay[] };
+  { kind: "reasoning"; text: string } | { kind: "tool"; name: string; calls: ToolCallDisplay[] };
 
 /**
  * One renderable item after segmentation + within-segment tool folding.

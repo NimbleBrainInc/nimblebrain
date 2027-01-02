@@ -161,10 +161,7 @@ export type CredentialSealFailure =
  * parsing prose.
  */
 export type SealFailureReason =
-  | CredentialSealFailure
-  | "no_sealer"
-  | "plaintext_refused"
-  | "reseal_skipped";
+  CredentialSealFailure | "no_sealer" | "plaintext_refused" | "reseal_skipped";
 
 /** `notifications/resources/list_changed`, typed from the SDK so a spec rename fails the build. */
 export const RESOURCES_LIST_CHANGED: ResourceListChangedNotification["method"] =

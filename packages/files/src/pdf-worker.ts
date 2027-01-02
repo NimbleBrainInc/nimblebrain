@@ -30,9 +30,7 @@ export type WorkerRequest =
   | { path: string; mode: "pages"; pages: number[]; maxBytes: number };
 
 export type WorkerAnswer =
-  | { ok: true; result: Extracted }
-  | { ok: true; result: ExtractedPages }
-  | { ok: false };
+  { ok: true; result: Extracted } | { ok: true; result: ExtractedPages } | { ok: false };
 
 interface PdfTextItem {
   str?: string;

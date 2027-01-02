@@ -847,8 +847,7 @@ export interface DeletedWorkspaceRow {
 
 /** What {@link Runtime.restoreWorkspace} did. */
 export type WorkspaceRestoreResult =
-  | { restored: true; workspace: Workspace }
-  | { restored: false; reason: "not_found" | "purging" };
+  { restored: true; workspace: Workspace } | { restored: false; reason: "not_found" | "purging" };
 
 /**
  * How long `shutdown` waits for the scheduler's runs in flight to settle
@@ -8200,8 +8199,7 @@ const PROBE_TIMEOUT_MS = 1500;
 
 /** A runtime's probe, asked within `PROBE_TIMEOUT_MS`: what its agent said, or why it said nothing. */
 type Probed =
-  | { answered: true; described: RuntimeDescription }
-  | { answered: false; error: unknown };
+  { answered: true; described: RuntimeDescription } | { answered: false; error: unknown };
 
 async function probeWithin(runtime: AgentRuntime): Promise<Probed> {
   if (!runtime.probe) return { answered: false, error: new Error("the runtime has no probe") };
@@ -8503,11 +8501,7 @@ function withSpendStop(
 
 /** The fields that say why a run stopped, beyond its stop reason. */
 type StopDetailField =
-  | "finishReason"
-  | "finishReasonRaw"
-  | "spendAccountId"
-  | "spendStop"
-  | "wrapUpLimit";
+  "finishReason" | "finishReasonRaw" | "spendAccountId" | "spendStop" | "wrapUpLimit";
 
 /**
  * Why a run stopped, beyond its stop reason: the fields an engine result, a run

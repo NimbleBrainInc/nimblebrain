@@ -37,7 +37,8 @@
  * another plugin names stays, and its server record is then that plugin's
  * (the first remaining in the owner's install order): when this plugin
  * supplied it, the connection moves to that record's settings first, and signs
- * in again when they differ (`handOver`). The record goes last, so an
+ * in again when they differ (`handOver`). A skill
+ * of the same name both bound to it is written again as the other plugin's. The record goes last, so an
  * uninstall that stops can be run again.
  *
  * **Update** is an admin's act when the listing's digest differs from the
@@ -61,6 +62,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { ListedEntry } from "../catalogs/listing.ts";
 import type { CatalogPolicy } from "../config/catalogs.ts";
@@ -73,6 +75,7 @@ import { IdentityConnectorStore } from "../identity/connector-store.ts";
 import { log } from "../observability/log.ts";
 import {
   ArtifactError,
+  type ArtifactSelection,
   obtainArtifact,
   type PluginContents,
   readArtifact,
@@ -218,7 +221,7 @@ export async function findListedEntry(
 /** The verified contents of `entry`'s artifact, or the refusal. */
 async function fetchContents(
   ctx: PluginInstallContext,
-  entry: ListedEntry,
+  entry: ArtifactSelection,
 ): Promise<{ contents: PluginContents; digest: string } | ToolResult> {
   try {
     const { bytes, digest } = await obtainArtifact(entry, {
@@ -421,6 +424,53 @@ function removeSkills(runtime: Runtime, owner: PluginOwner, record: InstalledPlu
       });
     } catch (e) {
       log.warn(`[plugins] ${record.address}: skill "${skill.name}" could not be removed: ${e}`);
+    }
+  }
+}
+
+/**
+ * After `record`'s skills are removed, write again each one another plugin also
+ * binds to the same connection under the same name: the two share one file, held
+ * by whichever was written last. It comes from the artifact at that plugin's own
+ * digest: the cached copy, else the listed one while it is still that digest.
+ * One that cannot be read is logged, and the uninstall goes on.
+ */
+async function restoreSharedSkills(
+  ctx: PluginInstallContext,
+  owner: PluginOwner,
+  record: InstalledPluginRecord,
+  others: readonly InstalledPluginRecord[],
+): Promise<void> {
+  const workDir = ctx.runtime.getWorkDir();
+  const { connectorSkills } = managedSkillRoots(workDir, owner);
+  const fileOf = (r: InstalledPluginRecord, skill: InstalledPluginSkill): string | null => {
+    const connector = boundConnectorOf(r, skill);
+    return connector ? join(connectorSkills, connectionOf(connector), `${skill.name}.md`) : null;
+  };
+  for (const removed of record.skills) {
+    const file = fileOf(record, removed);
+    if (!file || existsSync(file)) continue;
+    const other = others.findLast((r) => r.skills.some((s) => fileOf(r, s) === file));
+    const skill = other?.skills.find((s) => fileOf(other, s) === file);
+    if (!other || !skill) continue;
+    const { address, type, digest } = other;
+    try {
+      const listed = await findListedEntry(ctx.runtime, address);
+      const read = await fetchContents(
+        ctx,
+        listed?.digest === digest ? listed : { address, name: address, type, digest },
+      );
+      if ("isError" in read) throw new Error(reportText(read));
+      materializeSkills(workDir, owner, address, {
+        ...read.contents,
+        skills: read.contents.skills.filter(
+          (s) =>
+            s.server === skill.server &&
+            createHash("sha256").update(s.body).digest("hex") === skill.sha,
+        ),
+      });
+    } catch (e) {
+      log.warn(`[plugins] ${address}: skill "${skill.name}" could not be restored: ${e}`);
     }
   }
 }
@@ -628,7 +678,23 @@ function usesConnection(records: readonly InstalledPluginRecord[], serverName: s
   return records.some((r) => connectorFor(r, serverName) !== undefined);
 }
 
-/** Remove one connection this record lists unless `others` name it; reports what happened. */
+/** Of the connections `names`, those removing them takes: installed by a plugin, and used by none of `others`. */
+async function departingConnections(
+  ctx: PluginInstallContext,
+  owner: PluginOwner,
+  names: readonly string[],
+  others: readonly InstalledPluginRecord[],
+): Promise<string[]> {
+  const departing: string[] = [];
+  for (const name of names) {
+    const serverName = connectionOf({ name });
+    if (usesConnection(others, serverName)) continue;
+    if ((await ctx.ops.existing(owner, serverName))?.installedBy) departing.push(serverName);
+  }
+  return departing;
+}
+
+/** Remove each connection this record lists unless `others` use it; reports what happened. */
 async function releaseConnections(
   ctx: PluginInstallContext,
   owner: PluginOwner,
@@ -686,6 +752,18 @@ function reportText(report: ToolResult): string {
     .join(" ");
 }
 
+export interface UninstallOptions {
+  /** The required reconcile's own removal, which a required item allows. */
+  asReconcile?: boolean;
+  /**
+   * The connections the caller was told would go. When the removal would take
+   * any other, it is refused with nothing removed. It is checked here, inside
+   * the owner's lifecycle lock, because another removal can end a sharing
+   * between any read a caller makes and this one. Absent, nothing is checked.
+   */
+  confirmed?: readonly string[];
+}
+
 /**
  * Uninstall the plugin at `address` from `owner`. A required item is removed
  * only by the required reconcile (`asReconcile`), never at a person's request.
@@ -694,7 +772,7 @@ export function uninstallPlugin(
   ctx: PluginInstallContext,
   owner: PluginOwner,
   address: string,
-  opts: { asReconcile?: boolean } = {},
+  opts: UninstallOptions = {},
 ): Promise<ToolResult> {
   return oneAtATime(owner, () => uninstallPluginNow(ctx, owner, address, opts));
 }
@@ -703,7 +781,7 @@ async function uninstallPluginNow(
   ctx: PluginInstallContext,
   owner: PluginOwner,
   address: string,
-  opts: { asReconcile?: boolean },
+  opts: UninstallOptions,
 ): Promise<ToolResult> {
   const refused = await ctx.ops.admit(owner, "uninstall");
   if (refused) return refused;
@@ -718,11 +796,23 @@ async function uninstallPluginNow(
     );
   }
   const others = records.filter((r) => r !== record);
-
   const names = record.connectors.map((c) => c.name);
+
+  const { confirmed } = opts;
+  if (confirmed) {
+    const departing = await departingConnections(ctx, owner, names, others);
+    const unconfirmed = departing.filter((serverName) => !confirmed.includes(serverName));
+    if (unconfirmed.length > 0) {
+      return err(
+        "REMOVAL_CHANGED",
+        `Nothing was removed. Removing ${address} would now also remove ${unconfirmed.join(", ")}, which no other plugin uses any more. Check what it removes, then confirm again.`,
+      );
+    }
+  }
 
   const handed = await handOver(ctx, owner, record, names, records);
   removeSkills(ctx.runtime, owner, record);
+  await restoreSharedSkills(ctx, owner, record, others);
   const released = await releaseConnections(ctx, owner, names, others);
   if ("isError" in released) return released;
   await store.remove(owner, address);

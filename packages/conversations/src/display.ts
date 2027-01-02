@@ -360,8 +360,7 @@ function projectSkillsLoaded(evt: SkillsLoadedEvent): DisplaySkillsContext | und
 }
 
 type RunBoundary =
-  | { kind: "terminal"; endTs: string; stopReason: string }
-  | { kind: "foreign"; ts: string };
+  { kind: "terminal"; endTs: string; stopReason: string } | { kind: "foreign"; ts: string };
 
 function classifyRunBoundary(inner: ReadEvent, runId: string): RunBoundary | null {
   if (isRunDone(inner) && inner.runId === runId) {

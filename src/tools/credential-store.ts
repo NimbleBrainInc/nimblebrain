@@ -49,9 +49,7 @@ export type { SealFailureReason } from "../run/event-fields.ts";
  * silent fall back to a pooled directory.
  */
 export type CredentialScope =
-  | { kind: "instance" }
-  | { kind: "workspace"; wsId: string }
-  | { kind: "user"; userId: string };
+  { kind: "instance" } | { kind: "workspace"; wsId: string } | { kind: "user"; userId: string };
 
 /** Stable, loggable rendering of a scope — `instance`, `workspace:ws_…`, `user:usr_…`. */
 export function credentialScopeLabel(scope: CredentialScope): string {

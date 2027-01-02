@@ -99,7 +99,8 @@ LLM evals (`test/eval/`) send real messages to Claude and assert on agent behavi
 ### Testing conventions
 
 - **Every bun process in the test path passes `--no-env-file`.** Bun auto-loads `.env`, which would otherwise expose local developer keys to test runs and break unconfigured-path assertions. The flag does not propagate to child processes, so pass it on every `test:*` script, spawned `bun` in tests, and ad-hoc runs (`bun test --no-env-file <file>`). Exported shell vars still apply. `test:web` and `test:platform-apps` run in their own directories without credentials. (Tracked repo-wide in #839.)
-- **Biome in `test/`:** lints with the same rules as `src/` except `noExcessiveCognitiveComplexity` (protocol fakes dispatch in one table) and `noTemplateCurlyInString` (literal `${VAR}` is test data).
+- **Biome in `test/`:** lints with the same rules as `src/` except `noExcessiveCognitiveComplexity` (protocol fakes dispatch in one table) and `noTemplateCurlyInString` (literal `${VAR}` is test data). Web tests also turn off `noComponentHookFactories`: a probe component defined inside a test closes over that test's variables and is created once, so it never remounts.
+- **Biome skips Markdown:** the `.md` files under `src/` include skills and prompts, where a reformat changes the text a model reads and the size of a budgeted guide.
 - **One-off data migrations:** write and run from a work branch (dry-run, then apply with runtime stopped), then delete — never commit completed migration scripts. Boot-time reconciles live beside the store that owns the storage.
 - **CHANGELOG entries:** target ~250–350 words per release (`### Highlights` with 3–5 one-sentence bullets, then `Breaking` / `Added` / `Changed` / `Fixed` / `Removed`, one line per bullet, link out for depth). Under `Breaking`, state stored-data changes and the upgrade floor, never a script to run. Omit internal refactors and CI tweaks.
 
@@ -155,6 +156,27 @@ Use [GitHub Issues](https://github.com/NimbleBrainInc/nimblebrain/issues). Inclu
 - What actually happened
 - Steps to reproduce
 - Bun version (`bun --version`) and OS
+
+Do not open an issue for a security vulnerability. Follow [SECURITY.md](SECURITY.md) instead.
+
+### How we prioritize
+
+A new issue starts with the `needs-triage` label. A maintainer reads it, then either accepts it
+and gives it a priority, or closes it and says why. If we close yours and you disagree, reply on
+the issue with who is affected and we will look again.
+
+Priority says when we plan to do the work. It is the **Priority** field on the issue:
+
+| Priority | When we do it | Typical reason |
+|---|---|---|
+| `P0` | Now, before anything else | Harm is happening: an outage, or data being lost or leaked |
+| `P1` | Next, before planned work | Someone is blocked with no workaround, or data or security is exposed |
+| `P2` | In its turn | There is a workaround, or it is ordinary planned work |
+| `P3` | When there is room | Worth doing, and nobody is hurt by waiting |
+
+Maintainers set the priority. You can help by saying who is affected, how often it happens, and
+whether you found a workaround. A priority is not a promise of a date, and a `P3` is a good one to
+pick up yourself: comment on the issue first so we can tell you if someone has started.
 
 ## License
 

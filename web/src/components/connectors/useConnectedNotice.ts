@@ -46,9 +46,7 @@ export interface ConnectedTarget {
 }
 
 export type ReturnOutcome =
-  | { kind: "connected" | "failed"; name: string }
-  | { kind: "wait" }
-  | { kind: "absent" };
+  { kind: "connected" | "failed"; name: string } | { kind: "wait" } | { kind: "absent" };
 
 /** The listed connector `target` names, if any: same server, and same owner when both say. */
 function findTarget(

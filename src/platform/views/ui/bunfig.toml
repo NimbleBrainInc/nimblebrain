@@ -4,4 +4,4 @@
 # carries a copy.
 [install]
 minimumReleaseAge = 1209600
-minimumReleaseAgeExcludes = ["@types/bun", "@nimblebrain/synapse"]
+minimumReleaseAgeExcludes = ["@nimblebrain/synapse"]

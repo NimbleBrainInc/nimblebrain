@@ -52,12 +52,7 @@ import { approxTokens } from "./tokens.ts";
  * reads as coverage that does not exist.
  */
 export type SkillLoadedBy =
-  | "always"
-  | "tool_affinity"
-  | "trigger"
-  | "before_call"
-  | "tool_use"
-  | "activation";
+  "always" | "tool_affinity" | "trigger" | "before_call" | "tool_use" | "activation";
 
 /** One skill reaching the model once. */
 export interface SkillLoadRow {

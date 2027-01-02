@@ -66,8 +66,7 @@ import { WORKSPACE_ID_RE } from "../workspace/workspace-store.ts";
  * identity. No `me-`-style sentinel — a bare name is identity by construction.
  */
 export type ToolScope =
-  | { readonly kind: "workspace"; readonly wsId: string }
-  | { readonly kind: "identity" };
+  { readonly kind: "workspace"; readonly wsId: string } | { readonly kind: "identity" };
 
 // ── Errors ─────────────────────────────────────────────────────────
 

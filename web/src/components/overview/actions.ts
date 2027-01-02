@@ -51,14 +51,7 @@ export type ActionTarget =
 
 /** What an action is about; the row's icon follows it. */
 export type ActionKind =
-  | "connector"
-  | "review"
-  | "facet"
-  | "plugin"
-  | "ask"
-  | "invite"
-  | "resume"
-  | "starter";
+  "connector" | "review" | "facet" | "plugin" | "ask" | "invite" | "resume" | "starter";
 
 export interface OverviewAction {
   key: string;

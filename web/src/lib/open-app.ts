@@ -67,8 +67,7 @@ export function resolveAppRouteIn(
  * an optional target.
  */
 export type OpenDestination =
-  | { conversationId: string }
-  | { app: string; name: string; target?: string };
+  { conversationId: string } | { app: string; name: string; target?: string };
 
 /** The destination in a tool answer's `structuredContent`, or `null` when it carries none. */
 export function destinationFrom(structured: unknown): OpenDestination | null {

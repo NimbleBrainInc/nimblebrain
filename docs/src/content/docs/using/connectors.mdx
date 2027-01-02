@@ -66,6 +66,8 @@ For a workspace OAuth connection, Sign out gives the vendor up to 15 seconds to 
 
 Sign out is shared: it signs the connector out for everyone in the workspace, and asks you to confirm first. The connector stays installed with its tool permissions and settings, and reads **Not signed in** with a **Connect** action — a resting state, not an error. The agent can't use it until someone signs in again; an automatic health retry already in progress cannot reconnect the signed-out source. To take it out entirely, use **Remove**, which removes it for everyone in the workspace. A connection that stops working without anyone signing it out (the vendor revoked or expired its access) reads **Reconnect** in amber instead, because someone needs to act on it. **provider** and **smithery** connectors have no interactive sign-in: their credential is held by the platform or the broker, so they reconnect without prompting you.
 
+Two plugins can use one connection, for example a plugin and its renamed replacement. **Remove** on either takes that plugin out and keeps the connection for the other one; the confirmation says so and names the plugin that still uses it. A plugin with several connections is removed whole, from whichever one you open **Remove**; the confirmation names the connections that go and the stored credentials deleted with them.
+
 If a sealed OAuth credential can no longer be opened, Sign out still clears the local records so Connect can start fresh. The old token cannot be revoked upstream in that case; revoke it at the vendor if needed.
 
 If the workspace connector is already connected, sign out before connecting a different account. A Connect request made while it is still connected is refused without changing the existing connection.

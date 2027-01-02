@@ -21,8 +21,7 @@ import type { SkillManifest } from "./schemas/skill-manifest.ts";
  * `unverified` (it answered with content that does not match what it listed).
  */
 export type SkillBodyLoad =
-  | { ok: true; body: string }
-  | { ok: false; reason: "unreachable" | "unverified" };
+  { ok: true; body: string } | { ok: false; reason: "unreachable" | "unverified" };
 
 export interface Skill {
   manifest: SkillManifest;

@@ -16,12 +16,7 @@
 export const FAILURE_META_KEY = "nimblebrain-subscription/failure";
 
 export type FailureCode =
-  | "signed_out"
-  | "plan_limit"
-  | "model_unavailable"
-  | "api_key"
-  | "cli_missing"
-  | "cli_failed";
+  "signed_out" | "plan_limit" | "model_unavailable" | "api_key" | "cli_missing" | "cli_failed";
 
 /** A turn that failed for a reason the person can act on. */
 export class TurnFailed extends Error {

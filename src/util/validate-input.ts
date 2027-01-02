@@ -6,8 +6,7 @@ import { compileJsonSchema } from "./json-schema-dialect.ts";
 const cache = new WeakMap<object, ValidateFunction | { uncompilable: string }>();
 
 export type ValidationResult =
-  | { valid: true }
-  | { valid: false; error: string; errors: ErrorObject[] };
+  { valid: true } | { valid: false; error: string; errors: ErrorObject[] };
 
 /**
  * Validate tool input against its declared JSON Schema.
